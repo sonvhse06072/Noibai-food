@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Testing & reports
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# TypeScript
+*.tsbuildinfo
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+
+# OS / Editor
+.DS_Store
+*.log
+npm-debug.log*

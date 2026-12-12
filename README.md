@@ -1,7 +1,53 @@
-# Nội Bài food
+# Nội Bài Food
 
-Dự án đang ở giai đoạn lên kế hoạch. Phạm vi sản phẩm và công nghệ sẽ được chốt qua plan (Claude Duet soạn, PCP phản biện, Owner duyệt).
+Ứng dụng web cho **Nội Bài Food**, xây dựng trên khung **Next.js (App Router) + TypeScript + Tailwind CSS**, kiểm thử bằng **Vitest** và **Playwright**.
 
-- Repo này do PCP điều phối: cấu hình ở `pcp.yml`, quy tắc cho agent ở `AGENTS.md`.
-- Gửi plan: issue theo mẫu **Plan** (nhãn `plan:new`) hoặc bài `[Plan] …` trong kênh Telegram "PCP Plan" kèm dòng `Repo: sonvhse06072/Noibai-food`.
-- Kiểm tra: `scripts/test` (tạm thời, sẽ thay khi chọn xong công nghệ).
+## Yêu cầu môi trường
+
+- Node.js >= 20 và npm.
+
+## Chạy local
+
+1. Sao chép biến môi trường mẫu (không commit file `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Cài đặt dependencies:
+   ```bash
+   npm ci
+   ```
+   *(Nếu lần đầu chưa có `package-lock.json`, dùng `npm install`.)*
+3. Khởi chạy server phát triển:
+   ```bash
+   npm run dev
+   ```
+   Mở `http://localhost:3000`.
+
+## Chạy kiểm thử
+
+- Lint:
+  ```bash
+  npm run lint
+  ```
+- Kiểm tra kiểu TypeScript:
+  ```bash
+  npm run typecheck
+  ```
+- Unit test (Vitest):
+  ```bash
+  npm test
+  ```
+- E2E smoke test (Playwright, viewport `360x740`):
+  ```bash
+  npx playwright install chromium
+  npm run test:e2e
+  ```
+- Gate tổng hợp (chạy lint + typecheck + vitest, và tự chạy thêm e2e nếu đã cài Chromium):
+  ```bash
+  ./scripts/test
+  ```
+
+## Ghi chú điều phối (PCP)
+
+- Cấu hình điều phối ở `pcp.yml`, quy tắc cho agent ở `AGENTS.md`.
+- Gửi plan mới: issue theo mẫu **Plan** (nhãn `plan:new`) hoặc bài `[Plan] …` trong kênh Telegram "PCP Plan" kèm dòng `Repo: sonvhse06072/Noibai-food`.

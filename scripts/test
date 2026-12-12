@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
-# Gate placeholder (pcp.yml gates.test) until the stack is chosen.
-# Replace with the project's real test command in the WorkOrder that picks the stack.
+# Project test gate (referenced by pcp.yml gates.test).
+# Runs lint, typecheck, Vitest unit tests, and Playwright E2E if Chromium is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for f in pcp.yml AGENTS.md README.md .github/ISSUE_TEMPLATE/plan.md; do
-  [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
-done
-python3 -m unittest discover -s tests -t . -q
+
+if [ ! -d node_modules ]; then
+  echo "missing node_modules: run 'npm ci' (requires network / pcp.yml environment.setup approval) before running scripts/test" >&2
+  exit 1
+fi
+
+npm run lint
+npm run typecheck
+npm test
+
+if node -e 'const fs=require("node:fs"), path=require("node:path"); const {chromium}=require("@playwright/test"); const p=chromium.executablePath(); const cacheDir=path.resolve(p,"../../.."); const hasShell=fs.existsSync(cacheDir)&&fs.readdirSync(cacheDir).some((d)=>d.startsWith("chromium_headless_shell-")); process.exit(fs.existsSync(p)||hasShell ? 0 : 1)' 2>/dev/null; then
+  npm run test:e2e
+else
+  echo "[scripts/test] Skipping e2e: Playwright Chromium is not installed (run: npx playwright install --only-shell chromium)" >&2
+fi

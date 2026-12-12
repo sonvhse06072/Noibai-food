@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Project test gate (referenced by pcp.yml gates.test).
-# Runs lint, typecheck, Vitest unit tests, and Playwright E2E if Chromium is installed.
+# Runs lint, typecheck, production build, Vitest unit tests, and Playwright E2E.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,10 +11,12 @@ fi
 
 npm run lint
 npm run typecheck
+npm run build
 npm test
 
 if node -e 'const fs=require("node:fs"), path=require("node:path"); const {chromium}=require("@playwright/test"); const p=chromium.executablePath(); const cacheDir=path.resolve(p,"../../.."); const hasShell=fs.existsSync(cacheDir)&&fs.readdirSync(cacheDir).some((d)=>d.startsWith("chromium_headless_shell-")); process.exit(fs.existsSync(p)||hasShell ? 0 : 1)' 2>/dev/null; then
   npm run test:e2e
 else
-  echo "[scripts/test] Skipping e2e: Playwright Chromium is not installed (run: npx playwright install --only-shell chromium)" >&2
+  echo "[scripts/test] Missing Playwright Chromium: install it (npx playwright install --only-shell chromium) before running scripts/test" >&2
+  exit 1
 fi

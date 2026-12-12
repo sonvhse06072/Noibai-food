@@ -5,8 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -d node_modules ]; then
-  echo "missing node_modules: run 'npm ci' (or 'npm install') before running scripts/test" >&2
-  exit 1
+  if [ -f package-lock.json ]; then
+    npm ci
+  else
+    npm install --no-audit --no-fund --no-package-lock
+  fi
 fi
 
 npm run lint

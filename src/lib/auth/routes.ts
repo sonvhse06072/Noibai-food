@@ -1,0 +1,26 @@
+import { Role } from "@prisma/client";
+
+export const LOGIN_PATH = "/dang-nhap";
+export const ADMIN_PATH = "/admin";
+export const SELLER_PATH = "/quan";
+
+/** Where a signed-in account of this role lands (and is sent back to when it strays). */
+export function homePathForRole(role: Role): string {
+  return role === Role.ADMIN ? ADMIN_PATH : SELLER_PATH;
+}
+
+/** Section of the site that needs a given role, or null for public paths. */
+export function requiredRoleForPath(pathname: string): Role | null {
+  const isUnder = (base: string) =>
+    pathname === base || pathname.startsWith(`${base}/`);
+  if (isUnder(ADMIN_PATH)) return Role.ADMIN;
+  if (isUnder(SELLER_PATH)) return Role.SELLER;
+  return null;
+}
+
+/** Vietnamese message for the "blocked for a while" state, e.g. "5 phút". */
+export function formatRetryAfter(seconds: number): string {
+  const safe = Math.max(1, Math.ceil(seconds));
+  if (safe < 60) return `${safe} giây`;
+  return `${Math.ceil(safe / 60)} phút`;
+}

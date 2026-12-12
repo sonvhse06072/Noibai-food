@@ -23,7 +23,16 @@
    npm run db:migrate
    ```
    *(Chạy `npx prisma migrate deploy` để áp dụng các migration trong `prisma/migrations/`.)*
-4. Khởi chạy server phát triển:
+4. Khởi tạo tài khoản quản trị (`ADMIN`) từ biến môi trường `ADMIN_USERNAME` và `ADMIN_PASSWORD` trong `.env` (bắt buộc phải khai báo, không có giá trị mặc định trong code):
+   ```bash
+   npx prisma db seed
+   ```
+   Nếu muốn thêm dữ liệu mẫu (quán, điểm giao, khung giờ), chạy kèm cờ `--demo`:
+   ```bash
+   npx prisma db seed -- --demo
+   ```
+   *(Có thể chạy lại nhiều lần mà không tạo trùng dữ liệu.)*
+5. Khởi chạy server phát triển:
    ```bash
    npm run dev
    ```

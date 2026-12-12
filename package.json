@@ -12,7 +12,11 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "db:migrate": "prisma migrate deploy",
+    "db:seed": "prisma db seed",
     "postinstall": "node -e \"process.exit(require('fs').existsSync('prisma/schema.prisma')?0:1)\" && prisma generate || true"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

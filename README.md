@@ -4,7 +4,8 @@
 
 ## Yêu cầu môi trường
 
-- Node.js >= 20 và npm.
+- Node.js >= 20 và npm (nếu chạy local trực tiếp).
+- Docker và Docker Compose (nếu chạy bằng container).
 
 ## Chạy local
 
@@ -22,6 +23,22 @@
    npm run dev
    ```
    Mở `http://localhost:3000`.
+
+## Chạy bằng Docker Compose
+
+1. Sao chép biến môi trường mẫu (không commit file `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Build và khởi động `app` cùng `postgres` (dữ liệu Postgres lưu tại volume `postgres_data`):
+   ```bash
+   docker compose up --build
+   ```
+   Ứng dụng khởi động tại cổng `3000`: mở `http://localhost:3000`.
+3. Dừng các container khi không dùng nữa:
+   ```bash
+   docker compose down
+   ```
 
 ## Chạy kiểm thử
 

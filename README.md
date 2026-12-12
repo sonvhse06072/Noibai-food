@@ -18,7 +18,12 @@
    npm ci
    ```
    *(Nếu lần đầu chưa có `package-lock.json`, dùng `npm install`.)*
-3. Khởi chạy server phát triển:
+3. Áp dụng migration cơ sở dữ liệu (yêu cầu PostgreSQL đang chạy khớp `DATABASE_URL` trong `.env`):
+   ```bash
+   npm run db:migrate
+   ```
+   *(Chạy `npx prisma migrate deploy` để áp dụng các migration trong `prisma/migrations/`.)*
+4. Khởi chạy server phát triển:
    ```bash
    npm run dev
    ```

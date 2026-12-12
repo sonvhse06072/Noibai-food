@@ -52,6 +52,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Build
+        run: npm run build
+
       - name: Unit tests
         run: npm test
 
@@ -60,3 +63,35 @@ jobs:
 
       - name: E2E tests
         run: npm run test:e2e
+
+  docker-compose:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start stack with Docker Compose
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+
+      - name: Verify app responds on port 3000
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://localhost:3000/ >/dev/null
+
+      - name: Dump compose logs on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v

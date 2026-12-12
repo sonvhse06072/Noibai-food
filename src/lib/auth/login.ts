@@ -3,11 +3,14 @@ import { db as defaultDb } from "@/lib/db";
 import { verifyAgainstDummy, verifyPassword } from "./password";
 import {
   checkLoginAllowed,
+  normalizeUsername,
   recordLoginFailure,
   recordLoginSuccess,
   type RateLimitDeps,
 } from "./ratelimit";
 import type { SessionUser } from "./session";
+
+export { normalizeUsername };
 
 export type LoginDb = Pick<PrismaClient, "account" | "loginAttempt">;
 
@@ -33,7 +36,7 @@ export async function authenticate(
 ): Promise<LoginResult> {
   const db = deps?.db ?? defaultDb;
   const rlDeps: RateLimitDeps = { db, now: deps?.now };
-  const name = username.trim();
+  const name = normalizeUsername(username);
 
   const gate = await checkLoginAllowed(name, rlDeps);
   if (!gate.allowed) {

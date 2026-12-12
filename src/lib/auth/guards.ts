@@ -1,5 +1,5 @@
 import { Role } from "@prisma/client";
-import { readSessionToken, type CookieStore } from "./cookie";
+import { readSessionToken, type ReadonlyCookieStore } from "./cookie";
 import { validateSession, type SessionDeps, type ValidSession } from "./session";
 
 export class AuthError extends Error {
@@ -18,7 +18,7 @@ export interface GuardDeps extends SessionDeps {
    * via next/headers (only works inside a Next.js request scope).
    */
   token?: string | null;
-  cookies?: CookieStore;
+  cookies?: ReadonlyCookieStore;
 }
 
 export type SellerSession = ValidSession & {

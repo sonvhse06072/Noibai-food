@@ -16,11 +16,18 @@ export interface SessionCookie {
   options: SessionCookieOptions;
 }
 
-/** Minimal subset of Next.js' cookie store used by this module. */
-export interface CookieStore {
+/** Minimal read-only cookie interface (matches NextRequest.cookies and cookies()). */
+export interface ReadonlyCookieStore {
   get(name: string): { value: string } | undefined;
+}
+
+/** Minimal writable cookie interface (matches NextResponse.cookies and cookies()). */
+export interface WritableCookieStore {
   set(name: string, value: string, options: SessionCookieOptions): unknown;
 }
+
+/** Minimal subset of Next.js' cookie store supporting both reading and writing. */
+export interface CookieStore extends ReadonlyCookieStore, WritableCookieStore {}
 
 export function getSessionCookieName(): string {
   const fromEnv = process.env.SESSION_COOKIE_NAME?.trim();
@@ -68,7 +75,7 @@ export function buildClearedSessionCookie(): SessionCookie {
 }
 
 export function setSessionCookie(
-  store: CookieStore,
+  store: WritableCookieStore,
   token: string,
   maxAge?: number,
 ): void {
@@ -76,12 +83,12 @@ export function setSessionCookie(
   store.set(cookie.name, cookie.value, cookie.options);
 }
 
-export function clearSessionCookie(store: CookieStore): void {
+export function clearSessionCookie(store: WritableCookieStore): void {
   const cookie = buildClearedSessionCookie();
   store.set(cookie.name, cookie.value, cookie.options);
 }
 
-export function readSessionToken(store: CookieStore): string | null {
+export function readSessionToken(store: ReadonlyCookieStore): string | null {
   const value = store.get(getSessionCookieName())?.value;
   return value ? value : null;
 }

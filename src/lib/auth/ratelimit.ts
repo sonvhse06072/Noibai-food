@@ -26,10 +26,13 @@ function resolve(deps: RateLimitDeps | undefined) {
   };
 }
 
-/** Usernames are matched case-insensitively and without surrounding spaces. */
-export function loginIdentifier(username: string): string {
+/** Canonical username form: trimmed and lowercased. Store and look up accounts with this. */
+export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
 }
+
+/** Alias of normalizeUsername used as the LoginAttempt identifier. */
+export const loginIdentifier = normalizeUsername;
 
 function blocked(lockedUntil: Date, now: Date): LoginGate {
   return {
@@ -62,7 +65,7 @@ export async function checkLoginAllowed(
 
   // Lockout has expired: start counting again from zero.
   await db.loginAttempt.updateMany({
-    where: { identifier },
+    where: { identifier, lockedUntil: { lte: current } },
     data: { failedCount: 0, lockedUntil: null },
   });
   return { allowed: true };
@@ -86,9 +89,10 @@ export async function recordLoginFailure(
         existing.lockedUntil.getTime() <= current.getTime()));
 
   const row = stale
-    ? await db.loginAttempt.update({
+    ? await db.loginAttempt.upsert({
         where: { identifier },
-        data: { failedCount: 1, lastFailedAt: current, lockedUntil: null },
+        create: { identifier, failedCount: 1, lastFailedAt: current, lockedUntil: null },
+        update: { failedCount: 1, lastFailedAt: current, lockedUntil: null },
       })
     : await db.loginAttempt.upsert({
         where: { identifier },
@@ -102,8 +106,8 @@ export async function recordLoginFailure(
 
   if (row.failedCount >= MAX_FAILED_ATTEMPTS) {
     const lockedUntil = new Date(current.getTime() + LOCKOUT_MS);
-    await db.loginAttempt.update({
-      where: { identifier },
+    await db.loginAttempt.updateMany({
+      where: { identifier, failedCount: { gte: MAX_FAILED_ATTEMPTS } },
       data: { lockedUntil },
     });
     return blocked(lockedUntil, current);

@@ -1,6 +1,8 @@
 import type { Account, LoginAttempt, Session } from "@prisma/client";
+import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_SESSION_COOKIE_NAME,
   buildClearedSessionCookie,
   buildSessionCookie,
   readSessionToken,
@@ -8,12 +10,14 @@ import {
   type SessionCookieOptions,
 } from "@/lib/auth/cookie";
 import { AuthError, requireAdmin, requireSeller, requireSession } from "@/lib/auth/guards";
-import { authenticate, type LoginDb } from "@/lib/auth/login";
+import { authenticate, normalizeUsername, type LoginDb } from "@/lib/auth/login";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import {
   LOCKOUT_MS,
   MAX_FAILED_ATTEMPTS,
   checkLoginAllowed,
+  loginIdentifier,
+  normalizeUsername as normalizeUsernameFromRateLimit,
   recordLoginFailure,
   recordLoginSuccess,
   type RateLimitDb,
@@ -32,7 +36,24 @@ import {
 
 type Where = Record<string, unknown>;
 const matches = (row: Record<string, unknown>, where: Where) =>
-  Object.entries(where).every(([k, v]) => row[k] === v);
+  Object.entries(where).every(([k, v]) => {
+    const actual = row[k];
+    if (v && typeof v === "object" && !(v instanceof Date)) {
+      const cond = v as { lte?: Date | number; gte?: Date | number };
+      if ("lte" in cond && cond.lte !== undefined) {
+        const a = actual instanceof Date ? actual.getTime() : actual;
+        const b = cond.lte instanceof Date ? cond.lte.getTime() : cond.lte;
+        if (typeof a !== "number" || a > b) return false;
+      }
+      if ("gte" in cond && cond.gte !== undefined) {
+        const a = actual instanceof Date ? actual.getTime() : actual;
+        const b = cond.gte instanceof Date ? cond.gte.getTime() : cond.gte;
+        if (typeof a !== "number" || a < b) return false;
+      }
+      return true;
+    }
+    return actual === v;
+  });
 
 function applyData<T extends Record<string, unknown>>(row: T, data: Where): T {
   for (const [k, v] of Object.entries(data)) {
@@ -92,11 +113,6 @@ function createFakeDb() {
       async findUnique({ where }: { where: Where }) {
         const row = attempts.find((r) => matches(r, where));
         return row ? { ...row } : null;
-      },
-      async update({ where, data }: { where: Where; data: Where }) {
-        const row = attempts.find((r) => matches(r, where));
-        if (!row) throw new Error("Record not found");
-        return { ...applyData(row, data) };
       },
       async updateMany({ where, data }: { where: Where; data: Where }) {
         const rows = attempts.filter((r) => matches(r, where));
@@ -372,12 +388,15 @@ describe("guards", () => {
     await expect(requireSeller({ token: orphan.token, db: fake.db, now: c.now })).rejects.toMatchObject({ status: 403 });
   });
 
-  it("reads the token from a cookie store and rejects locked accounts", async () => {
+  it("reads the token from a read-only cookie store (including NextRequest.cookies) and rejects locked accounts", async () => {
     const seller = await tokenFor({ username: "ban", passwordHash: "x", shopId: "s1" });
-    const cookies = { get: () => ({ value: seller.token }), set: () => undefined };
-    await expect(requireSeller({ cookies, db: fake.db, now: c.now })).resolves.toBeTruthy();
+    const req = new NextRequest("https://noibai.example/seller", {
+      headers: { cookie: `${DEFAULT_SESSION_COOKIE_NAME}=${seller.token}` },
+    });
+    expect(readSessionToken(req.cookies)).toBe(seller.token);
+    await expect(requireSeller({ cookies: req.cookies, db: fake.db, now: c.now })).resolves.toBeTruthy();
     seller.acc.isLocked = true;
-    await expect(requireSeller({ cookies, db: fake.db, now: c.now })).rejects.toMatchObject({ status: 401 });
+    await expect(requireSeller({ cookies: req.cookies, db: fake.db, now: c.now })).rejects.toMatchObject({ status: 401 });
   });
 });
 
@@ -399,6 +418,15 @@ describe("failed-login limit", () => {
 
   it("correct password logs in", async () => {
     const res = await login("ban1", PASSWORD);
+    expect(res).toMatchObject({ ok: true, user: { username: "ban1" } });
+  });
+
+  it("normalizes username case and whitespace on login", async () => {
+    expect(normalizeUsername).toBe(loginIdentifier);
+    expect(normalizeUsernameFromRateLimit).toBe(loginIdentifier);
+    expect(normalizeUsername(" Ban1 ")).toBe("ban1");
+
+    const res = await login(" Ban1 ", PASSWORD);
     expect(res).toMatchObject({ ok: true, user: { username: "ban1" } });
   });
 
@@ -482,5 +510,65 @@ describe("failed-login limit", () => {
     c.advance(16 * 60_000);
     expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
     expect(fake.attempts[0].failedCount).toBe(1);
+  });
+
+  it("checkLoginAllowed does not clear a newer lock written concurrently", async () => {
+    for (let i = 0; i < 5; i++) await login("ban1", "sai");
+    c.advance(LOCKOUT_MS);
+    const newerLock = new Date(c.now().getTime() + LOCKOUT_MS);
+    const racingDb: RateLimitDb = {
+      loginAttempt: {
+        ...fake.db.loginAttempt,
+        async findUnique(args) {
+          const row = await fake.db.loginAttempt.findUnique(args);
+          // Simulate another request locking the account again right after our read.
+          fake.attempts[0].failedCount = MAX_FAILED_ATTEMPTS;
+          fake.attempts[0].lockedUntil = newerLock;
+          return row;
+        },
+      } as RateLimitDb["loginAttempt"],
+    };
+
+    await checkLoginAllowed("ban1", { db: racingDb, now: c.now });
+    expect(fake.attempts[0].lockedUntil).toEqual(newerLock);
+    expect(fake.attempts[0].failedCount).toBe(MAX_FAILED_ATTEMPTS);
+  });
+
+  it("recordLoginFailure tolerates a concurrent recordLoginSuccess deleting the row", async () => {
+    // Race 1: row is stale, then deleted before upsert runs.
+    for (let i = 0; i < 4; i++) await login("ban1", "sai");
+    c.advance(16 * 60_000);
+    const racingStaleDb: RateLimitDb = {
+      loginAttempt: {
+        ...fake.db.loginAttempt,
+        async findUnique(args) {
+          const row = await fake.db.loginAttempt.findUnique(args);
+          await recordLoginSuccess("ban1", { db: fake.db, now: c.now });
+          return row;
+        },
+      } as RateLimitDb["loginAttempt"],
+    };
+    await expect(
+      recordLoginFailure("ban1", { db: racingStaleDb, now: c.now }),
+    ).resolves.toEqual({ allowed: true });
+    expect(fake.attempts[0].failedCount).toBe(1);
+
+    // Race 2: 5th failure hits MAX_FAILED_ATTEMPTS, row deleted before lockout updateMany.
+    for (let i = 0; i < 3; i++) {
+      await recordLoginFailure("ban1", { db: fake.db, now: c.now });
+    }
+    const racingLockDb: RateLimitDb = {
+      loginAttempt: {
+        ...fake.db.loginAttempt,
+        async upsert(args) {
+          const row = await fake.db.loginAttempt.upsert(args);
+          await recordLoginSuccess("ban1", { db: fake.db, now: c.now });
+          return row;
+        },
+      } as RateLimitDb["loginAttempt"],
+    };
+    const gate = await recordLoginFailure("ban1", { db: racingLockDb, now: c.now });
+    expect(gate.allowed).toBe(false);
+    expect(fake.attempts).toHaveLength(0);
   });
 });

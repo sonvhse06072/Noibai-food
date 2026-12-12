@@ -13,8 +13,8 @@ npm run lint
 npm run typecheck
 npm test
 
-if node -e 'const fs=require("node:fs"); const {chromium}=require("@playwright/test"); process.exit(fs.existsSync(chromium.executablePath()) ? 0 : 1)' 2>/dev/null; then
+if node -e 'const fs=require("node:fs"), path=require("node:path"); const {chromium}=require("@playwright/test"); const p=chromium.executablePath(); const cacheDir=path.resolve(p,"../../.."); const hasShell=fs.existsSync(cacheDir)&&fs.readdirSync(cacheDir).some((d)=>d.startsWith("chromium_headless_shell-")); process.exit(fs.existsSync(p)||hasShell ? 0 : 1)' 2>/dev/null; then
   npm run test:e2e
 else
-  echo "[scripts/test] Skipping e2e: Playwright Chromium is not installed (run: npx playwright install chromium)" >&2
+  echo "[scripts/test] Skipping e2e: Playwright Chromium is not installed (run: npx playwright install --only-shell chromium)" >&2
 fi

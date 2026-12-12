@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Gate placeholder (pcp.yml gates.test) until the stack is chosen.
+# Replace with the project's real test command in the WorkOrder that picks the stack.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for f in pcp.yml AGENTS.md README.md .github/ISSUE_TEMPLATE/plan.md; do
+  [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+python3 -m unittest discover -s tests -t . -q

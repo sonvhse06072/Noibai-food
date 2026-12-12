@@ -1,0 +1,84 @@
+# pcp.yml for Nội Bài food — onboarding skeleton (12/12/2026).
+# The product scope and stack are NOT decided yet: the plan written by Claude Duet and
+# critiqued by PCP decides them. Every value marked GUESS must be revisited by the first
+# WorkOrder that picks the stack (that PR touches pcp.yml, so it is R3 and needs the Owner).
+schema_version: 1
+
+project:
+  id: noibai-food
+  repo: sonvhse06072/Noibai-food
+  default_branch: main
+  owner_language: vi
+  commit_language: en              # GUESS: same as Cảm Âm AI
+  docs:
+    t0: [AGENTS.md]
+    t1: [README.md]
+  agent_conflicts: []
+
+environment:
+  kind: none                       # GUESS: no stack yet; becomes venv_node/container once chosen
+  setup: []
+  reinstall_when_changed: []
+  shared_caches: []
+  start: []
+  stop: []
+  isolation:
+    unique_name_per_slot: false
+    test_database: none
+    forbidden_targets: []          # add the Owner's own checkout path once it exists
+
+gates:
+  - id: test
+    # Placeholder until the stack exists: checks the repo skeleton and runs the
+    # stdlib unittest suite under tests/. Replace with the real test command.
+    run: scripts/test
+    required: true
+    timeout_s: 600
+
+external_ci:
+  provider: none                   # no GitHub CI; the orchestrator re-run is the gate
+
+verification: []
+
+risk:
+  size_tiers: {S: R0, M: R1, L: R2}
+  flags:
+    - id: new_dependency
+      new_dependency: true
+      min_tier: R2                 # #935 decision 4
+    - id: large_diff
+      diff_lines_over: 600         # GUESS: copied from Cảm Âm AI
+      min_tier: R2
+  protected_paths:
+    - pcp.yml
+    - AGENTS.md
+    - CLAUDE.md
+    - scripts/test
+    - .github/**
+
+approvals:
+  owner_required_for:
+    - product_scope_or_business_rule
+    - choose_or_change_stack
+    - payment_or_real_customer_data
+    - public_deployment
+  auto_merge_tiers: []             # off until the project has a track record (#935 decision 7)
+  merge_method: merge
+
+secrets:
+  never_read: [.env, .env.*]
+  outside_git: []
+
+budget:
+  per_size:                        # GUESS: copied from Cảm Âm AI
+    S: {max_sessions: 1, max_wall_min: 45, max_repair_rounds: 2}
+    M: {max_sessions: 2, max_wall_min: 150, max_repair_rounds: 3}
+    L: {max_sessions: 4, max_wall_min: 360, max_repair_rounds: 4}
+  quota_wait_switch_after_min: null
+  basis: unknown
+
+resources:
+  slots: 1
+  min_free_disk_gb: null
+  min_free_ram_gb: null
+  basis: unknown

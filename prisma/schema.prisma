@@ -1,0 +1,258 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  SELLER
+}
+
+enum MealType {
+  LUNCH
+  DINNER
+}
+
+enum OrderStatus {
+  NEW
+  COOKING
+  READY
+  SHIPPED
+  CANCELLED
+}
+
+model Shop {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  description String?
+  imageUrl    String?
+  theme       String   @default("default")
+  isLocked    Boolean  @default(false)
+  phone       String?
+  address     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  accounts      Account[]
+  dishes        Dish[]
+  setMeals      SetMeal[]
+  shopMeals     ShopMeal[]
+  orders        Order[]
+  notifications Notification[]
+}
+
+model Account {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  displayName  String
+  passwordHash String
+  role         Role     @default(SELLER)
+  isLocked     Boolean  @default(false)
+  shopId       String?
+  shop         Shop?    @relation(fields: [shopId], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions      Session[]
+  notifications Notification[]
+
+  @@index([shopId])
+  @@index([role])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  accountId  String
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([accountId])
+  @@index([expiresAt])
+}
+
+model Dish {
+  id          String   @id @default(cuid())
+  shopId      String
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  imageUrl    String?
+  priceVnd    Int
+  isAvailable Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  setMealItems SetMealItem[]
+  orderItems   OrderItem[]
+
+  @@index([shopId])
+  @@index([shopId, isAvailable])
+}
+
+model SetMeal {
+  id          String   @id @default(cuid())
+  shopId      String
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  imageUrl    String?
+  priceVnd    Int
+  isAvailable Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items      SetMealItem[]
+  orderItems OrderItem[]
+
+  @@index([shopId])
+}
+
+model SetMealItem {
+  id        String  @id @default(cuid())
+  setMealId String
+  setMeal   SetMeal @relation(fields: [setMealId], references: [id], onDelete: Cascade)
+  dishId    String
+  dish      Dish    @relation(fields: [dishId], references: [id], onDelete: Cascade)
+  quantity  Int     @default(1)
+
+  @@unique([setMealId, dishId])
+  @@index([dishId])
+}
+
+model DeliveryPoint {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  isHidden    Boolean  @default(false)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  orders Order[]
+
+  @@index([isHidden, sortOrder])
+}
+
+model MealWindow {
+  id        String   @id @default(cuid())
+  mealType  MealType @unique
+  startTime String
+  endTime   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ShopMeal {
+  id          String   @id @default(cuid())
+  shopId      String
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  serviceDate DateTime @db.Date
+  mealType    MealType
+  openAt      DateTime
+  closeAt     DateTime
+  isOpen      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  orders Order[]
+
+  @@unique([shopId, serviceDate, mealType])
+  @@index([serviceDate, mealType])
+}
+
+model Order {
+  id              String        @id @default(cuid())
+  code            String        @unique
+  shopId          String
+  shop            Shop          @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  shopMealId      String
+  shopMeal        ShopMeal      @relation(fields: [shopMealId], references: [id], onDelete: Restrict)
+  deliveryPointId String
+  deliveryPoint   DeliveryPoint @relation(fields: [deliveryPointId], references: [id], onDelete: Restrict)
+  status          OrderStatus   @default(NEW)
+  phoneNormalized String
+  customerNote    String?
+  totalVnd        Int
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items         OrderItem[]
+  notifications Notification[]
+
+  @@index([shopId, status])
+  @@index([shopMealId])
+  @@index([deliveryPointId])
+  @@index([phoneNormalized])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dishId       String?
+  dish         Dish?    @relation(fields: [dishId], references: [id], onDelete: SetNull)
+  setMealId    String?
+  setMeal      SetMeal? @relation(fields: [setMealId], references: [id], onDelete: SetNull)
+  ordererName  String
+  itemName     String
+  unitPriceVnd Int
+  quantity     Int      @default(1)
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([orderId])
+}
+
+model KnownPhone {
+  id                  String    @id @default(cuid())
+  phoneNormalized     String    @unique
+  lastCustomerName    String?
+  lastDeliveryPointId String?
+  orderCount          Int       @default(0)
+  lastOrderAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  accountId String?
+  account   Account?  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  shopId    String?
+  shop      Shop?     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId   String?
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  type      String
+  title     String
+  body      String
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([accountId, isRead])
+  @@index([shopId, isRead])
+  @@index([createdAt])
+}
+
+model LoginAttempt {
+  id           String    @id @default(cuid())
+  identifier   String    @unique
+  failedCount  Int       @default(0)
+  lastFailedAt DateTime?
+  lockedUntil  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([lockedUntil])
+}

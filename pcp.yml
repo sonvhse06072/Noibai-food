@@ -16,10 +16,14 @@ project:
   agent_conflicts: []
 
 environment:
-  kind: none                       # GUESS: no stack yet; becomes venv_node/container once chosen
-  setup: []
-  reinstall_when_changed: []
-  shared_caches: []
+  kind: venv_node                  # Plan #1 picked Next.js (Node); Owner approved this change 12/12
+  # Setup has network; the gate itself runs offline, so node_modules and Chromium must come
+  # from here. Both commands are no-ops while main has no package.json (slot setup runs on main).
+  setup:
+    - "if [ -f package.json ]; then if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi; fi"
+    - "if [ -x node_modules/.bin/playwright ]; then node_modules/.bin/playwright install --only-shell chromium; fi"
+  reinstall_when_changed: [package.json, package-lock.json]
+  shared_caches: [npm, playwright]
   start: []
   stop: []
   isolation:

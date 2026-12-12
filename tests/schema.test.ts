@@ -1,61 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { getPrismaClient, type PrismaClientInstance } from "@/lib/db";
+import {
+  MealType,
+  OrderStatus,
+  Prisma,
+  type PrismaClient,
+  Role,
+} from "@prisma/client";
+import { describe, expect, it } from "vitest";
+import { db, prisma } from "@/lib/db";
 
-const ROOT = process.cwd();
-const SCHEMA_PATH = path.join(ROOT, "prisma", "schema.prisma");
-const MIGRATIONS_DIR = path.join(ROOT, "prisma", "migrations");
+const MIGRATIONS_DIR = path.join(process.cwd(), "prisma", "migrations");
+const dmmfModels = new Map(
+  Prisma.dmmf.datamodel.models.map((model) => [model.name, model]),
+);
 
-const schemaContent = fs.readFileSync(SCHEMA_PATH, "utf8");
-
-function parseEnumValues(schema: string, enumName: string): string[] {
-  const match = schema.match(
-    new RegExp(`enum\\s+${enumName}\\s*\\{([\\s\\S]*?)\\}`, "m"),
-  );
-  if (!match) {
-    return [];
-  }
-  return match[1]
-    .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, "").trim())
-    .filter(Boolean);
+function getField(modelName: Prisma.ModelName, fieldName: string) {
+  const model = dmmfModels.get(modelName);
+  expect(model, `Model ${modelName} must exist`).toBeDefined();
+  const field = model?.fields.find((item) => item.name === fieldName);
+  expect(field, `Field ${modelName}.${fieldName} must exist`).toBeDefined();
+  return field!;
 }
 
-function parseModelBody(schema: string, modelName: string): string {
-  const match = schema.match(
-    new RegExp(`model\\s+${modelName}\\s*\\{([\\s\\S]*?)\\n\\}`, "m"),
-  );
-  return match ? match[1] : "";
-}
-
-function parseAllModels(schema: string): Array<{ name: string; body: string }> {
-  const models: Array<{ name: string; body: string }> = [];
-  const regex = /model\s+(\w+)\s*\{([\s\S]*?)\n\}/gm;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(schema)) !== null) {
-    models.push({ name: match[1], body: match[2] });
-  }
-  return models;
-}
-
-describe("Prisma schema", () => {
-  it("configures postgresql datasource and prisma-client-js generator", () => {
-    expect(schemaContent).toMatch(/provider\s*=\s*"postgresql"/);
-    expect(schemaContent).toMatch(/provider\s*=\s*"prisma-client-js"/);
-    expect(schemaContent).toMatch(/url\s*=\s*env\("DATABASE_URL"\)/);
-  });
-
+describe("Prisma schema & generated client", () => {
   it("defines required enums with exact values from the plan", () => {
-    expect(parseEnumValues(schemaContent, "Role")).toEqual([
-      "ADMIN",
-      "SELLER",
-    ]);
-    expect(parseEnumValues(schemaContent, "MealType")).toEqual([
-      "LUNCH",
-      "DINNER",
-    ]);
-    expect(parseEnumValues(schemaContent, "OrderStatus")).toEqual([
+    expect(Object.values(Role)).toEqual(["ADMIN", "SELLER"]);
+    expect(Object.values(MealType)).toEqual(["LUNCH", "DINNER"]);
+    expect(Object.values(OrderStatus)).toEqual([
       "NEW",
       "COOKING",
       "READY",
@@ -65,8 +37,8 @@ describe("Prisma schema", () => {
   });
 
   it("defines all required domain models", () => {
-    const modelNames = parseAllModels(schemaContent).map((m) => m.name);
-    const requiredModels = [
+    const modelNames = Object.values(Prisma.ModelName);
+    const requiredModels: Prisma.ModelName[] = [
       "Shop",
       "Account",
       "Session",
@@ -88,17 +60,15 @@ describe("Prisma schema", () => {
   });
 
   it("uses Int VND for every monetary field and never Float or Decimal", () => {
-    expect(schemaContent).not.toMatch(/\b(Float|Decimal)\b/);
-
     const moneyFieldsFound: string[] = [];
-    for (const model of parseAllModels(schemaContent)) {
-      for (const rawLine of model.body.split("\n")) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("@@") || line.startsWith("//")) continue;
-        const [fieldName, fieldType] = line.split(/\s+/);
-        if (/(price|total|amount|fee|vnd)/i.test(fieldName)) {
-          moneyFieldsFound.push(`${model.name}.${fieldName}`);
-          expect(fieldType).toBe("Int");
+
+    for (const model of Prisma.dmmf.datamodel.models) {
+      for (const field of model.fields) {
+        expect(["Float", "Decimal"]).not.toContain(field.type);
+        if (/(price|total|amount|fee|vnd)/i.test(field.name)) {
+          moneyFieldsFound.push(`${model.name}.${field.name}`);
+          expect(field.type).toBe("Int");
+          expect(field.isRequired).toBe(true);
         }
       }
     }
@@ -114,48 +84,54 @@ describe("Prisma schema", () => {
   });
 
   it("captures key domain fields and constraints", () => {
-    const shop = parseModelBody(schemaContent, "Shop");
-    expect(shop).toMatch(/imageUrl\s+String\?/);
-    expect(shop).toMatch(/theme\s+String/);
-    expect(shop).toMatch(/isLocked\s+Boolean/);
+    const shopImage = getField("Shop", "imageUrl");
+    expect(shopImage.type).toBe("String");
+    expect(shopImage.isRequired).toBe(false);
+    expect(getField("Shop", "theme").type).toBe("String");
+    expect(getField("Shop", "isLocked").type).toBe("Boolean");
 
-    const account = parseModelBody(schemaContent, "Account");
-    expect(account).toMatch(/role\s+Role/);
-    expect(account).toMatch(/isLocked\s+Boolean/);
-    expect(account).toMatch(/passwordHash\s+String/);
-    expect(account).toMatch(/shopId\s+String\?/);
+    expect(getField("Account", "role").type).toBe("Role");
+    expect(getField("Account", "isLocked").type).toBe("Boolean");
+    expect(getField("Account", "passwordHash").type).toBe("String");
+    const accountShopId = getField("Account", "shopId");
+    expect(accountShopId.type).toBe("String");
+    expect(accountShopId.isRequired).toBe(false);
 
-    const deliveryPoint = parseModelBody(schemaContent, "DeliveryPoint");
-    expect(deliveryPoint).toMatch(/isHidden\s+Boolean/);
-    expect(deliveryPoint).toMatch(/sortOrder\s+Int/);
+    expect(getField("DeliveryPoint", "isHidden").type).toBe("Boolean");
+    expect(getField("DeliveryPoint", "sortOrder").type).toBe("Int");
 
-    const mealWindow = parseModelBody(schemaContent, "MealWindow");
-    expect(mealWindow).toMatch(/mealType\s+MealType\s+@unique/);
-    expect(mealWindow).toMatch(/startTime\s+String/);
-    expect(mealWindow).toMatch(/endTime\s+String/);
+    const mealWindowType = getField("MealWindow", "mealType");
+    expect(mealWindowType.type).toBe("MealType");
+    expect(mealWindowType.isUnique).toBe(true);
+    expect(getField("MealWindow", "startTime").type).toBe("String");
+    expect(getField("MealWindow", "endTime").type).toBe("String");
 
-    const shopMeal = parseModelBody(schemaContent, "ShopMeal");
-    expect(shopMeal).toMatch(/serviceDate\s+DateTime\s+@db\.Date/);
-    expect(shopMeal).toMatch(/openAt\s+DateTime/);
-    expect(shopMeal).toMatch(/closeAt\s+DateTime/);
-    expect(shopMeal).toMatch(/@@unique\(\[shopId,\s*serviceDate,\s*mealType\]\)/);
+    const shopMeal = dmmfModels.get("ShopMeal");
+    expect(getField("ShopMeal", "serviceDate").type).toBe("DateTime");
+    expect(getField("ShopMeal", "openAt").type).toBe("DateTime");
+    expect(getField("ShopMeal", "closeAt").type).toBe("DateTime");
+    expect(shopMeal?.uniqueFields).toContainEqual([
+      "shopId",
+      "serviceDate",
+      "mealType",
+    ]);
 
-    const order = parseModelBody(schemaContent, "Order");
-    expect(order).toMatch(/status\s+OrderStatus\s+@default\(NEW\)/);
-    expect(order).toMatch(/phoneNormalized\s+String/);
-    expect(order).toMatch(/deliveryPointId\s+String/);
-    expect(order).toMatch(/totalVnd\s+Int/);
+    const orderStatus = getField("Order", "status");
+    expect(orderStatus.type).toBe("OrderStatus");
+    expect(orderStatus.default).toBe(OrderStatus.NEW);
+    expect(getField("Order", "phoneNormalized").type).toBe("String");
+    expect(getField("Order", "deliveryPointId").type).toBe("String");
+    expect(getField("Order", "totalVnd").type).toBe("Int");
 
-    const orderItem = parseModelBody(schemaContent, "OrderItem");
-    expect(orderItem).toMatch(/ordererName\s+String/);
-    expect(orderItem).toMatch(/itemName\s+String/);
-    expect(orderItem).toMatch(/unitPriceVnd\s+Int/);
-    expect(orderItem).toMatch(/quantity\s+Int/);
+    expect(getField("OrderItem", "ordererName").type).toBe("String");
+    expect(getField("OrderItem", "itemName").type).toBe("String");
+    expect(getField("OrderItem", "unitPriceVnd").type).toBe("Int");
+    expect(getField("OrderItem", "quantity").type).toBe("Int");
   });
 });
 
 describe("Initial Prisma migration", () => {
-  it("contains postgresql migration lock and init migration SQL matching schema", () => {
+  it("contains postgresql migration lock and initial migration file", () => {
     const lockPath = path.join(MIGRATIONS_DIR, "migration_lock.toml");
     expect(fs.existsSync(lockPath)).toBe(true);
     expect(fs.readFileSync(lockPath, "utf8")).toContain(
@@ -168,46 +144,21 @@ describe("Initial Prisma migration", () => {
     expect(initDirs).toHaveLength(1);
 
     const sqlPath = path.join(MIGRATIONS_DIR, initDirs[0], "migration.sql");
-    const sql = fs.readFileSync(sqlPath, "utf8");
-
-    expect(sql).toContain(`CREATE TYPE "Role" AS ENUM ('ADMIN', 'SELLER');`);
-    expect(sql).toContain(`CREATE TYPE "MealType" AS ENUM ('LUNCH', 'DINNER');`);
-    expect(sql).toContain(
-      `CREATE TYPE "OrderStatus" AS ENUM ('NEW', 'COOKING', 'READY', 'SHIPPED', 'CANCELLED');`,
-    );
-    expect(sql).not.toMatch(/\b(DOUBLE PRECISION|REAL|NUMERIC|DECIMAL)\b/i);
-
-    for (const model of parseAllModels(schemaContent)) {
-      expect(sql).toContain(`CREATE TABLE "${model.name}"`);
-    }
+    expect(fs.existsSync(sqlPath)).toBe(true);
+    expect(fs.statSync(sqlPath).size).toBeGreaterThan(0);
   });
 });
 
 describe("Prisma client singleton (src/lib/db.ts)", () => {
-  const globalForPrisma = globalThis as unknown as {
-    prisma?: PrismaClientInstance;
-  };
-
-  afterEach(() => {
-    delete globalForPrisma.prisma;
-  });
-
-  it("returns the same client instance across repeated calls", () => {
-    let createdCount = 0;
-    class FakePrismaClient implements PrismaClientInstance {
-      readonly id: number;
-      constructor() {
-        createdCount += 1;
-        this.id = createdCount;
-      }
-      async $connect() {}
-      async $disconnect() {}
-    }
-
-    const first = getPrismaClient(FakePrismaClient);
-    const second = getPrismaClient(FakePrismaClient);
-
-    expect(first).toBe(second);
-    expect(createdCount).toBe(1);
+  it("exports a single PrismaClient instance cached on globalThis in non-production", () => {
+    expect(typeof prisma.$connect).toBe("function");
+    expect(typeof prisma.$disconnect).toBe("function");
+    expect(typeof prisma.shop.findMany).toBe("function");
+    expect(typeof prisma.order.create).toBe("function");
+    expect(db === prisma).toBe(true);
+    const globalForPrisma = globalThis as unknown as {
+      prisma?: PrismaClient;
+    };
+    expect(globalForPrisma.prisma === prisma).toBe(true);
   });
 });

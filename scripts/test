@@ -5,11 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -d node_modules ]; then
-  if [ -f package-lock.json ]; then
-    npm ci
-  else
-    npm install --no-audit --no-fund --no-package-lock
-  fi
+  echo "missing node_modules: run 'npm ci' (requires network / pcp.yml environment.setup approval) before running scripts/test" >&2
+  exit 1
 fi
 
 npm run lint

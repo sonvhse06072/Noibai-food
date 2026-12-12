@@ -31,7 +31,7 @@
    ```bash
    npx prisma db seed -- --demo
    ```
-   *(Có thể chạy lại nhiều lần mà không tạo trùng dữ liệu.)*
+   *(Có thể chạy lại nhiều lần mà không tạo trùng dữ liệu; chạy lại seed sẽ đặt lại mật khẩu admin theo `.env`.)*
 5. Khởi chạy server phát triển:
    ```bash
    npm run dev

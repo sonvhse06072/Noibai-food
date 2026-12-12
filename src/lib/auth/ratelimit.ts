@@ -1,5 +1,8 @@
 import type { PrismaClient } from "@prisma/client";
 import { db as defaultDb } from "@/lib/db";
+import { normalizeUsername } from "./username";
+
+export { normalizeUsername };
 
 /** Consecutive failed logins for one username before it is blocked. */
 export const MAX_FAILED_ATTEMPTS = 5;
@@ -24,11 +27,6 @@ function resolve(deps: RateLimitDeps | undefined) {
     db: deps?.db ?? defaultDb,
     now: deps?.now ?? (() => new Date()),
   };
-}
-
-/** Canonical username form: trimmed and lowercased. Store and look up accounts with this. */
-export function normalizeUsername(username: string): string {
-  return username.trim().toLowerCase();
 }
 
 /** Alias of normalizeUsername used as the LoginAttempt identifier. */

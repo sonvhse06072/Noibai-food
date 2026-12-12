@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MealType, PrismaClient, Role } from "@prisma/client";
 import { hashPassword } from "../src/lib/auth/password";
-import { normalizeUsername } from "../src/lib/auth/ratelimit";
+import { normalizeUsername } from "../src/lib/auth/username";
 import { DEFAULT_MEAL_WINDOWS } from "../src/lib/time";
 
 export type SeedEnv = Record<string, string | undefined>;
@@ -15,7 +15,11 @@ export class SeedConfigError extends Error {
 }
 
 export interface SeedDb {
-  account: Pick<PrismaClient["account"], "upsert">;
+  account: Pick<
+    PrismaClient["account"],
+    "findUnique" | "findMany" | "create" | "update"
+  >;
+  session: Pick<PrismaClient["session"], "deleteMany">;
   shop: Pick<PrismaClient["shop"], "upsert">;
   deliveryPoint: Pick<PrismaClient["deliveryPoint"], "upsert">;
   mealWindow: Pick<PrismaClient["mealWindow"], "upsert">;
@@ -26,10 +30,13 @@ export interface SeedOptions {
   demo?: boolean;
   db: SeedDb;
   log?: (message: string) => void;
+  warn?: (message: string) => void;
 }
 
 export interface SeedResult {
   adminUsername: string;
+  adminAction: "created" | "reset";
+  otherAdmins: string[];
   demoSeeded: boolean;
   shopsCount: number;
   deliveryPointsCount: number;
@@ -42,21 +49,21 @@ export const DEMO_SHOPS = [
     name: "Cơm Nhà Nội Bài",
     description: "Cơm văn phòng, món mặn truyền thống giao nhanh khu vực sân bay.",
     address: "Khu dịch vụ Nội Bài, Sóc Sơn, Hà Nội",
-    phone: "0901000001",
+    phone: null,
   },
   {
     slug: "bun-pho-san-bay",
     name: "Bún Phở Sân Bay",
     description: "Bún bò, phở bò, bún chả nóng hổi phục vụ trưa và tối.",
     address: "Đường Võ Văn Kiệt, Nội Bài, Sóc Sơn, Hà Nội",
-    phone: "0901000002",
+    phone: null,
   },
   {
     slug: "bep-xanh-healthy",
     name: "Bếp Xanh Healthy",
     description: "Cơm gạo lứt, salad, ức gà cho nhân viên hàng không.",
     address: "Cổng A Nhà ga T1, Nội Bài, Sóc Sơn, Hà Nội",
-    phone: "0901000003",
+    phone: null,
   },
 ] as const;
 
@@ -115,7 +122,7 @@ export function readAdminCredentials(env: SeedEnv): {
 
   if (missing.length > 0) {
     throw new SeedConfigError(
-      `Missing required environment variable(s): ${missing.join(", ")}`,
+      `Thiếu biến môi trường bắt buộc: ${missing.join(", ")}.`,
     );
   }
 
@@ -126,33 +133,68 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
   const env = options.env ?? process.env;
   const demo = options.demo ?? false;
   const log = options.log ?? ((msg: string) => console.log(msg));
+  const warn = options.warn ?? ((msg: string) => console.warn(msg));
   const { db } = options;
 
   const { username, password } = readAdminCredentials(env);
-  const passwordHash = await hashPassword(password);
 
-  await db.account.upsert({
-    where: { username },
-    update: {
-      displayName: "Quản trị viên",
-      passwordHash,
-      role: Role.ADMIN,
-      isLocked: false,
-    },
-    create: {
-      username,
-      displayName: "Quản trị viên",
-      passwordHash,
-      role: Role.ADMIN,
-      isLocked: false,
-    },
+  const existing = await db.account.findUnique({ where: { username } });
+  if (existing && existing.role !== Role.ADMIN) {
+    throw new SeedConfigError(
+      `Tài khoản "${username}" đã tồn tại với vai trò ${existing.role}, không thể ghi đè thành ADMIN.`,
+    );
+  }
+
+  const allAdmins = await db.account.findMany({
+    where: { role: Role.ADMIN },
+    select: { username: true },
   });
+  const otherAdmins = allAdmins
+    .map((a) => a.username)
+    .filter((u) => u !== username);
 
-  log(`Seeded ADMIN account: ${username}`);
+  if (otherAdmins.length > 0) {
+    warn(
+      `Cảnh báo: Đã tồn tại tài khoản ADMIN khác trong hệ thống: ${otherAdmins.join(", ")}.`,
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+  let adminAction: "created" | "reset";
+
+  if (existing) {
+    await db.account.update({
+      where: { id: existing.id },
+      data: {
+        displayName: "Quản trị viên",
+        passwordHash,
+        isLocked: false,
+      },
+    });
+    await db.session.deleteMany({ where: { accountId: existing.id } });
+    adminAction = "reset";
+    log(
+      `Đã đặt lại mật khẩu cho tài khoản ADMIN: ${username} (và đã xóa các phiên đăng nhập cũ).`,
+    );
+  } else {
+    await db.account.create({
+      data: {
+        username,
+        displayName: "Quản trị viên",
+        passwordHash,
+        role: Role.ADMIN,
+        isLocked: false,
+      },
+    });
+    adminAction = "created";
+    log(`Đã tạo tài khoản ADMIN mới: ${username}.`);
+  }
 
   if (!demo) {
     return {
       adminUsername: username,
+      adminAction,
+      otherAdmins,
       demoSeeded: false,
       shopsCount: 0,
       deliveryPointsCount: 0,
@@ -212,11 +254,13 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
   }
 
   log(
-    `Seeded demo data: ${DEMO_SHOPS.length} shops, ${DEMO_DELIVERY_POINTS.length} delivery points, ${DEMO_MEAL_WINDOWS.length} meal windows`,
+    `Đã khởi tạo dữ liệu mẫu: ${DEMO_SHOPS.length} quán, ${DEMO_DELIVERY_POINTS.length} điểm giao, ${DEMO_MEAL_WINDOWS.length} khung giờ.`,
   );
 
   return {
     adminUsername: username,
+    adminAction,
+    otherAdmins,
     demoSeeded: true,
     shopsCount: DEMO_SHOPS.length,
     deliveryPointsCount: DEMO_DELIVERY_POINTS.length,

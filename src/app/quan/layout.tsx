@@ -1,9 +1,43 @@
+import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { logoutAction } from "@/app/dang-nhap/actions";
+import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
+import { QuanTabs } from "./quan-tabs";
+
+export const metadata: Metadata = {
+  title: `Quán - ${APP_NAME}`,
+};
 
 export const dynamic = "force-dynamic";
 
 export default async function SellerLayout({ children }: { children: ReactNode }) {
-  await requireRolePage("SELLER");
-  return children;
+  const session = await requireRolePage("SELLER");
+
+  return (
+    <div className="mx-auto flex min-h-screen w-full max-w-md flex-col bg-stone-50">
+      <header className="border-b border-stone-200 bg-white px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+          Khu vực quán
+        </p>
+        <h1 className="mt-1 break-words text-lg font-bold text-stone-900">
+          Xin chào, {session.user.displayName}
+        </h1>
+        <div className="mt-3 flex items-center gap-2">
+          {/* Chỗ trống cho nút mở/đóng bữa (W6). */}
+          <div id="quan-meal-toggle" className="min-w-0 flex-1" />
+          <form action={logoutAction}>
+            <button
+              type="submit"
+              className="min-h-[44px] rounded-lg border border-stone-300 bg-white px-4 text-base font-semibold text-stone-800 hover:bg-stone-100"
+            >
+              Đăng xuất
+            </button>
+          </form>
+        </div>
+      </header>
+      <QuanTabs />
+      <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
+    </div>
+  );
 }

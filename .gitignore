@@ -29,3 +29,6 @@ __pycache__/
 .DS_Store
 *.log
 npm-debug.log*
+
+# Uploaded images (stored in the uploads volume)
+/uploads/

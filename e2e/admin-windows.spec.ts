@@ -91,6 +91,21 @@ test.describe("admin khung giờ (cần database)", () => {
     );
     await assertNoHorizontalOverflow(page);
 
+    // Khung trưa và tối chồng nhau: báo lỗi, dữ liệu cũ không đổi
+    const before = await prisma!.mealWindow.findMany({ orderBy: { mealType: "asc" } });
+    await page.getByLabel(/Giờ bắt đầu bữa trưa/).fill("10:00");
+    await page.getByLabel(/Giờ kết thúc bữa trưa/).fill("15:00");
+    await page.getByLabel(/Giờ bắt đầu bữa tối/).fill("14:00");
+    await page.getByLabel(/Giờ kết thúc bữa tối/).fill("20:00");
+    await submit.click();
+    await expect(
+      form.getByText("Khung giờ bữa trưa và bữa tối không được chồng nhau.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const after = await prisma!.mealWindow.findMany({ orderBy: { mealType: "asc" } });
+    expect(after).toEqual(before);
+
     // Giá trị hợp lệ
     await page.getByLabel(/Giờ bắt đầu bữa trưa/).fill("10:30");
     await page.getByLabel(/Giờ kết thúc bữa trưa/).fill("13:15");

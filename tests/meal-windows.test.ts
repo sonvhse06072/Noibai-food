@@ -69,4 +69,37 @@ describe("meal windows", () => {
     expect(r.ok).toBe(true);
     expect(await getMealWindows({ db })).toEqual(ok);
   });
+
+  it("từ chối khung trưa và tối chồng nhau, không ghi DB", async () => {
+    const overlap = {
+      lunch: { start: "10:00", end: "15:00" },
+      dinner: { start: "14:00", end: "20:00" },
+    };
+    expect(validateMealWindows(overlap).dinner).toBe(
+      "Khung giờ bữa trưa và bữa tối không được chồng nhau.",
+    );
+    const { db, rows } = fakeDb();
+    const r = await saveMealWindows(overlap, { db });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("MEAL_WINDOWS_OVERLAP");
+    expect(rows.size).toBe(0);
+  });
+
+  it("kết thúc trưa = bắt đầu tối là không chồng (nửa mở), lưu bình thường", async () => {
+    const touching = {
+      lunch: { start: "10:00", end: "15:00" },
+      dinner: { start: "15:00", end: "20:00" },
+    };
+    expect(validateMealWindows(touching)).toEqual({});
+    const { db } = fakeDb();
+    expect((await saveMealWindows(touching, { db })).ok).toBe(true);
+  });
+
+  it("bữa tối nằm trước bữa trưa mà chồng nhau vẫn bị chặn", () => {
+    const e = validateMealWindows({
+      lunch: { start: "16:00", end: "18:00" },
+      dinner: { start: "10:00", end: "17:00" },
+    });
+    expect(e.dinner).toBeTruthy();
+  });
 });

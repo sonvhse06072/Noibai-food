@@ -104,9 +104,17 @@ export async function toggleShopLockAction(formData: FormData): Promise<void> {
   const shopId = readString(formData, "shopId").trim();
   const nextLocked = readString(formData, "nextLocked") === "true";
 
-  if (!shopId) return;
+  if (!shopId) {
+    redirect(`/admin/quan?loi=${encodeURIComponent("Không tìm thấy quán.")}`);
+  }
 
-  await setShopLocked(shopId, nextLocked);
+  const result = await setShopLocked(shopId, nextLocked);
   revalidatePath("/admin/quan");
   revalidatePath(`/admin/quan/${shopId}/sua`);
+
+  if (!result.ok) {
+    redirect(`/admin/quan?loi=${encodeURIComponent(result.message)}`);
+  }
+
+  redirect("/admin/quan");
 }

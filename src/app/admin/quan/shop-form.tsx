@@ -166,6 +166,7 @@ export function ShopForm({ mode, shopId, initialValues }: ShopFormProps) {
               />
               <span
                 aria-hidden="true"
+                data-theme-swatch={theme.id}
                 className={`h-4 w-4 shrink-0 rounded-full ${theme.swatchClass}`}
               />
               <span className="min-w-0">

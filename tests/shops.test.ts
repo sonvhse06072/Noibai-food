@@ -174,6 +174,36 @@ describe("validateShopInput", () => {
     expect(badPhone.ok).toBe(false);
     if (!badPhone.ok) expect(badPhone.fieldErrors.phone).toBeTruthy();
   });
+
+  it("accepts formatted phone numbers with 8 to 15 digits", () => {
+    for (const phone of [
+      "12345678",
+      "0912 345 678",
+      "+84 (912) 345-678",
+      "024.3884.0008",
+      "123456789012345",
+    ]) {
+      const res = validateShopInput({ name: "Quán A", phone });
+      expect(res.ok, phone).toBe(true);
+      if (res.ok) expect(res.data.phone).toBe(phone);
+    }
+  });
+
+  it("rejects phone values with no digits or outside 8 to 15 digits", () => {
+    for (const phone of [
+      "--------",
+      "((((((((",
+      "+-().   ",
+      "1234567",
+      "---1234---",
+      "1234567890123456",
+      "091234567a",
+    ]) {
+      const res = validateShopInput({ name: "Quán A", phone });
+      expect(res.ok, phone).toBe(false);
+      if (!res.ok) expect(res.fieldErrors.phone, phone).toBeTruthy();
+    }
+  });
 });
 
 describe("shop admin CRUD service", () => {

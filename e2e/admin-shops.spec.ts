@@ -126,6 +126,20 @@ test.describe("admin quản lý quán (cần database)", () => {
     await page.waitForLoadState("networkidle");
     await assertNoHorizontalOverflow(page);
 
+    // Kiểm tra mỗi chủ đề đều có màu swatch hiển thị (không bị trong suốt).
+    const themeIds = ["default", "emerald", "crimson", "ocean", "slate"];
+    await expect(page.locator("[data-theme-swatch]")).toHaveCount(themeIds.length);
+    for (const themeId of themeIds) {
+      const swatch = page.locator(`[data-theme-swatch="${themeId}"]`);
+      await expect(swatch).toBeVisible();
+      const bgColor = await swatch.evaluate(
+        (el) => window.getComputedStyle(el).backgroundColor,
+      );
+      expect(bgColor, `theme swatch ${themeId}`).not.toBe("rgba(0, 0, 0, 0)");
+      expect(bgColor, `theme swatch ${themeId}`).not.toBe("transparent");
+      expect(bgColor, `theme swatch ${themeId}`).toMatch(/^rgba?\(/);
+    }
+
     const slug = unique("e2e-quan-moi");
     createdShopSlugs.push(slug);
     const initialName = `Cơm Tấm ${slug}`;
@@ -192,5 +206,13 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(card).toContainText("Đang hoạt động");
     const unlockedInDb = await prisma!.shop.findUnique({ where: { slug } });
     expect(unlockedInDb?.isLocked).toBe(false);
+
+    // 4. Tạm khóa quán đã bị xóa hiển thị thông báo lỗi tiếng Việt.
+    await prisma!.shop.delete({ where: { id: createdInDb!.id } });
+    await card.getByRole("button", { name: "Tạm khóa" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan\?loi=/);
+    const alert = page.getByRole("alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("Không tìm thấy quán.");
   });
 });

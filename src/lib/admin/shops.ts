@@ -114,7 +114,15 @@ export interface ShopServiceDeps {
 }
 
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const PHONE_REGEX = /^[0-9+\-\s().]{8,20}$/;
+const PHONE_CHARS_REGEX = /^[0-9+\-\s().]+$/;
+
+function isValidPhone(phone: string): boolean {
+  if (phone.length > 25 || !PHONE_CHARS_REGEX.test(phone)) {
+    return false;
+  }
+  const digits = phone.replace(/[\s+\-().]/g, "");
+  return /^\d{8,15}$/.test(digits);
+}
 
 export function slugifyShopName(value: string): string {
   return value
@@ -191,8 +199,8 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
   }
 
   const phone = normalizeOptionalText(raw.phone);
-  if (phone && !PHONE_REGEX.test(phone)) {
-    fieldErrors.phone = "Số điện thoại không hợp lệ (8-20 ký tự số).";
+  if (phone && !isValidPhone(phone)) {
+    fieldErrors.phone = "Số điện thoại không hợp lệ (cần từ 8 đến 15 chữ số).";
   }
 
   const address = normalizeOptionalText(raw.address);

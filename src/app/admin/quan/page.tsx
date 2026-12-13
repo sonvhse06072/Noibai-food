@@ -11,8 +11,17 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminShopsPage() {
+export default async function AdminShopsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ loi?: string | string[] }>;
+}) {
   await requireRolePage("ADMIN");
+  const resolvedParams = searchParams ? await searchParams : {};
+  const rawError = Array.isArray(resolvedParams.loi)
+    ? resolvedParams.loi[0]
+    : resolvedParams.loi;
+  const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
   const shops = await listShops();
 
   return (
@@ -31,6 +40,15 @@ export default async function AdminShopsPage() {
           Thêm quán mới
         </Link>
       </div>
+
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+        >
+          {errorMessage}
+        </div>
+      ) : null}
 
       {shops.length === 0 ? (
         <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm">

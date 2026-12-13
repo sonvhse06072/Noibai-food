@@ -1,0 +1,151 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { AuthError, requireSeller } from "@/lib/auth/guards";
+import { LOGIN_PATH } from "@/lib/auth/routes";
+import {
+  createDish,
+  DISH_ERROR_MESSAGES,
+  hideDish,
+  setDishAvailability,
+  updateDish,
+  validateDishInput,
+  type DishErrorCode,
+  type DishFieldErrors,
+} from "@/lib/quan/dishes";
+import { saveUploadedImage } from "@/lib/upload";
+
+export interface DishFormValues {
+  name: string;
+  description: string;
+  price: string;
+}
+
+export interface DishFormState {
+  error: string | null;
+  fieldErrors: DishFieldErrors;
+  values: DishFormValues;
+}
+
+export type DishActionResult =
+  | { ok: true; isAvailable: boolean }
+  | { ok: false; code: DishErrorCode | "chua-dang-nhap"; message: string };
+
+/** shopId luôn lấy từ phiên, không bao giờ từ dữ liệu client gửi lên. */
+async function sellerShopIdOrRedirect(): Promise<string> {
+  try {
+    const session = await requireSeller();
+    return session.user.shopId;
+  } catch (err) {
+    if (err instanceof AuthError) redirect(LOGIN_PATH);
+    throw err;
+  }
+}
+
+function readString(formData: FormData, key: string): string {
+  const value = formData.get(key);
+  return typeof value === "string" ? value : "";
+}
+
+function readValues(formData: FormData): DishFormValues {
+  return {
+    name: readString(formData, "name"),
+    description: readString(formData, "description"),
+    price: readString(formData, "price"),
+  };
+}
+
+/** Lưu ảnh nếu người dùng có chọn; trả lỗi hiển thị được hoặc tên file. */
+async function saveOptionalImage(
+  formData: FormData,
+): Promise<{ ok: true; name: string | null } | { ok: false; message: string }> {
+  const file = formData.get("image");
+  if (!(file instanceof Blob) || file.size === 0) return { ok: true, name: null };
+  const saved = await saveUploadedImage(file);
+  if (!saved.ok) return { ok: false, message: saved.message };
+  return { ok: true, name: saved.name };
+}
+
+async function saveDish(
+  dishId: string | null,
+  formData: FormData,
+): Promise<DishFormState> {
+  const shopId = await sellerShopIdOrRedirect();
+  const values = readValues(formData);
+  const input = { name: values.name, description: values.description, price: values.price };
+
+  // Kiểm tra dữ liệu trước khi lưu ảnh để không để lại file thừa.
+  const checked = validateDishInput(input);
+  if (!checked.ok) {
+    return { error: checked.message, fieldErrors: checked.fieldErrors, values };
+  }
+
+  const image = await saveOptionalImage(formData);
+  if (!image.ok) {
+    return {
+      error: DISH_ERROR_MESSAGES["anh-khong-hop-le"],
+      fieldErrors: { image: image.message },
+      values,
+    };
+  }
+
+  const result = dishId
+    ? await updateDish(shopId, dishId, input, { imageName: image.name })
+    : await createDish(shopId, input, { imageName: image.name });
+  if (!result.ok) {
+    return { error: result.message, fieldErrors: result.fieldErrors, values };
+  }
+
+  revalidatePath("/quan/mon");
+  redirect("/quan/mon");
+}
+
+export async function createDishAction(
+  _prev: DishFormState,
+  formData: FormData,
+): Promise<DishFormState> {
+  return saveDish(null, formData);
+}
+
+export async function updateDishAction(
+  dishId: string,
+  _prev: DishFormState,
+  formData: FormData,
+): Promise<DishFormState> {
+  return saveDish(typeof dishId === "string" ? dishId : "", formData);
+}
+
+/** Báo hết / Làm đầy: gọi từ client, không tải lại trang. */
+export async function setDishAvailabilityAction(
+  dishId: string,
+  isAvailable: boolean,
+): Promise<DishActionResult> {
+  let shopId: string;
+  try {
+    shopId = (await requireSeller()).user.shopId;
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return { ok: false, code: "chua-dang-nhap", message: "Phiên đăng nhập đã hết hạn." };
+    }
+    throw err;
+  }
+  if (typeof dishId !== "string" || typeof isAvailable !== "boolean") {
+    return {
+      ok: false,
+      code: "du-lieu-khong-hop-le",
+      message: DISH_ERROR_MESSAGES["du-lieu-khong-hop-le"],
+    };
+  }
+  const result = await setDishAvailability(shopId, dishId, isAvailable);
+  if (!result.ok) return { ok: false, code: result.code, message: result.message };
+  return { ok: true, isAvailable: result.dish.isAvailable };
+}
+
+export async function hideDishAction(formData: FormData): Promise<void> {
+  const shopId = await sellerShopIdOrRedirect();
+  const result = await hideDish(shopId, readString(formData, "dishId"));
+  revalidatePath("/quan/mon");
+  if (!result.ok) redirect(`/quan/mon?loi=${result.code}`);
+  redirect("/quan/mon");
+}

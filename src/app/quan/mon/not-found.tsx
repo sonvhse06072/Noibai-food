@@ -1,0 +1,16 @@
+import Link from "next/link";
+
+export default function DishNotFound() {
+  return (
+    <section className="rounded-2xl border border-stone-200 bg-white p-6 text-center">
+      <h2 className="text-lg font-bold text-stone-900">Không tìm thấy món</h2>
+      <p className="mt-2 text-sm text-stone-600">Món không tồn tại hoặc đã bị ẩn.</p>
+      <Link
+        href="/quan/mon"
+        className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white hover:bg-amber-700"
+      >
+        Về danh sách món
+      </Link>
+    </section>
+  );
+}

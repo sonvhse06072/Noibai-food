@@ -211,7 +211,7 @@ test.describe("admin quản lý quán (cần database)", () => {
     await prisma!.shop.delete({ where: { id: createdInDb!.id } });
     await card.getByRole("button", { name: "Tạm khóa" }).click();
     await expect(page).toHaveURL(/\/admin\/quan\?loi=/);
-    const alert = page.getByRole("alert");
+    const alert = page.getByRole("alert").filter({ hasText: "Không tìm thấy quán." });
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("Không tìm thấy quán.");
   });

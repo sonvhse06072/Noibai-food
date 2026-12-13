@@ -82,9 +82,13 @@ test.describe("admin khung giờ (cần database)", () => {
     await page.getByLabel(/Giờ bắt đầu bữa trưa/).fill("14:00");
     await page.getByLabel(/Giờ kết thúc bữa trưa/).fill("10:00");
     await submit.click();
+    const form = page.locator("form");
     await expect(
-      page.getByText("Giờ bắt đầu phải nhỏ hơn giờ kết thúc."),
+      form.getByText("Giờ bắt đầu phải nhỏ hơn giờ kết thúc.", { exact: true }),
     ).toBeVisible();
+    await expect(form.getByRole("alert")).toContainText(
+      "Vui lòng kiểm tra lại các khung giờ.",
+    );
     await assertNoHorizontalOverflow(page);
 
     // Giá trị hợp lệ
@@ -93,7 +97,9 @@ test.describe("admin khung giờ (cần database)", () => {
     await page.getByLabel(/Giờ bắt đầu bữa tối/).fill("16:45");
     await page.getByLabel(/Giờ kết thúc bữa tối/).fill("20:30");
     await submit.click();
-    await expect(page.getByText("Đã lưu khung giờ.")).toBeVisible();
+    await expect(
+      form.getByText("Đã lưu khung giờ.", { exact: true }),
+    ).toBeVisible();
 
     const rows = await prisma!.mealWindow.findMany();
     const by = Object.fromEntries(rows.map((r) => [r.mealType, r]));

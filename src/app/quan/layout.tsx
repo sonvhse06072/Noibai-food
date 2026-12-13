@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { logoutAction } from "@/app/dang-nhap/actions";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
+import { getShopMealStatus } from "@/lib/quan/shop-meal";
+import { MealToggle } from "./meal-toggle";
 import { QuanTabs } from "./quan-tabs";
 
 export const metadata: Metadata = {
@@ -13,6 +15,8 @@ export const dynamic = "force-dynamic";
 
 export default async function SellerLayout({ children }: { children: ReactNode }) {
   const session = await requireRolePage("SELLER");
+  const shopId = session.user.shopId;
+  const status = shopId ? await getShopMealStatus(shopId) : null;
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-md flex-col bg-stone-50">
@@ -24,8 +28,15 @@ export default async function SellerLayout({ children }: { children: ReactNode }
           Xin chào, {session.user.displayName}
         </h1>
         <div className="mt-3 flex items-center gap-2">
-          {/* Chỗ trống cho nút mở/đóng bữa (W6). */}
-          <div id="quan-meal-toggle" className="min-w-0 flex-1" />
+          <div id="quan-meal-toggle" className="min-w-0 flex-1">
+            {status?.meal ? (
+              <MealToggle
+                key={`${status.meal}-${status.state?.isOpen ? "open" : "closed"}`}
+                meal={status.meal}
+                isOpen={status.state?.isOpen ?? false}
+              />
+            ) : null}
+          </div>
           <form action={logoutAction}>
             <button
               type="submit"

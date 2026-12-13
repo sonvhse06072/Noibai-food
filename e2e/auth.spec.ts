@@ -114,7 +114,7 @@ test.describe("đăng nhập (cần database)", () => {
   test("quán đăng nhập vào /quan, đăng xuất rồi bị chặn lại", async ({ page }) => {
     const seller = await createAccount({ role: Role.SELLER });
     await login(page, seller.username);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
     await expect(page.getByRole("heading", { name: /Xin chào/ })).toBeVisible();
 
     const logout = page.getByRole("button", { name: "Đăng xuất" });
@@ -133,10 +133,10 @@ test.describe("đăng nhập (cần database)", () => {
   test("quán không vào được /admin", async ({ page }) => {
     const seller = await createAccount({ role: Role.SELLER });
     await login(page, seller.username);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
     await page.goto("/admin");
     await expect(page).not.toHaveURL(/\/admin/);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
   test("quản trị đăng nhập vào /admin, không vào được /quan", async ({ page }) => {
@@ -166,7 +166,7 @@ test.describe("đăng nhập (cần database)", () => {
   test("đang đăng nhập mà bị khóa thì lần tải trang kế tiếp bị đăng xuất", async ({ page }) => {
     const seller = await createAccount({ role: Role.SELLER });
     await login(page, seller.username);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await prisma!.account.update({ where: { id: seller.id }, data: { isLocked: true } });
 

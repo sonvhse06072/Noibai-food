@@ -116,13 +116,13 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
   }) => {
     const seller = await createSeedAccount(Role.SELLER);
     await login(page, seller.username, ADMIN_PASSWORD);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/tai-khoan");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/tai-khoan/them");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
   test("admin tạo quán + tài khoản, quán đăng nhập /quan, đặt lại mật khẩu hủy phiên cũ, khóa/mở tài khoản trên 360px", async ({
@@ -215,7 +215,7 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
 
     try {
       await login(sellerPage, sellerUsername, initialPassword);
-      await expect(sellerPage).toHaveURL(/\/quan$/);
+      await expect(sellerPage).toHaveURL(/\/quan\/mon$/);
       await expect(
         sellerPage.getByRole("heading", {
           name: `Xin chào, ${sellerDisplayName}`,
@@ -262,7 +262,7 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
 
       // Mật khẩu mới đăng nhập thành công vào /quan.
       await login(sellerPage, sellerUsername, newPassword);
-      await expect(sellerPage).toHaveURL(/\/quan$/);
+      await expect(sellerPage).toHaveURL(/\/quan\/mon$/);
 
       // 5. Admin khóa tài khoản -> hủy hiệu lực phiên và không đăng nhập được.
       const lockButton = card.getByRole("button", { name: "Khóa tài khoản" });
@@ -299,7 +299,7 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
       await expect(card).toContainText("Đang hoạt động");
 
       await login(sellerPage, sellerUsername, newPassword);
-      await expect(sellerPage).toHaveURL(/\/quan$/);
+      await expect(sellerPage).toHaveURL(/\/quan\/mon$/);
     } finally {
       await sellerContext.close();
     }

@@ -109,13 +109,13 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
   }) => {
     const seller = await createAccount(Role.SELLER);
     await login(page, seller.username);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/diem-giao");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/diem-giao/them");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
   test("admin thêm, sửa, ẩn/hiện và đổi thứ tự điểm giao trên màn 360px", async ({

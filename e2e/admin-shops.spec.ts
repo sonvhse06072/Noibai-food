@@ -89,13 +89,13 @@ test.describe("admin quản lý quán (cần database)", () => {
   test("chỉ ADMIN truy cập /admin/quan và /admin/quan/them", async ({ page }) => {
     const seller = await createAccount(Role.SELLER);
     await login(page, seller.username);
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/quan");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
 
     await page.goto("/admin/quan/them");
-    await expect(page).toHaveURL(/\/quan$/);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
   test("admin tạo quán (ảnh trống, chọn chủ đề), sửa, tạm khóa và mở khóa trên màn 360px", async ({

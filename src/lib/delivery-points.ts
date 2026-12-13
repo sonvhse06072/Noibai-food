@@ -1,6 +1,35 @@
 import { Prisma, type DeliveryPoint, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 
+export const MIN_SORT_ORDER = 0;
+export const MAX_SORT_ORDER = 9999;
+
+export type DeliveryPointErrorCode =
+  | "khong-tim-thay"
+  | "da-thay-doi"
+  | "khong-hop-le";
+
+export const DELIVERY_POINT_ERROR_MESSAGES: Readonly<
+  Record<DeliveryPointErrorCode, string>
+> = {
+  "khong-tim-thay": "Không tìm thấy điểm giao.",
+  "da-thay-doi": "Danh sách điểm giao vừa thay đổi, vui lòng thử lại.",
+  "khong-hop-le": "Yêu cầu không hợp lệ.",
+};
+
+export function getDeliveryPointErrorMessage(
+  code: string | null | undefined,
+): string | null {
+  if (!code) return null;
+  const trimmed = code.trim();
+  if (
+    Object.prototype.hasOwnProperty.call(DELIVERY_POINT_ERROR_MESSAGES, trimmed)
+  ) {
+    return DELIVERY_POINT_ERROR_MESSAGES[trimmed as DeliveryPointErrorCode];
+  }
+  return null;
+}
+
 export interface DeliveryPointInput {
   name: string;
   description?: string | null;
@@ -25,21 +54,36 @@ export type DeliveryPointValidationResult =
 
 export type DeliveryPointMutationResult =
   | { ok: true; deliveryPoint: DeliveryPoint }
-  | { ok: false; message: string; fieldErrors: DeliveryPointFieldErrors };
+  | {
+      ok: false;
+      code?: DeliveryPointErrorCode;
+      message: string;
+      fieldErrors: DeliveryPointFieldErrors;
+    };
 
 export type DeliveryPointMoveResult =
   | { ok: true; moved: boolean }
-  | { ok: false; message: string };
+  | { ok: false; code: DeliveryPointErrorCode; message: string };
 
-export interface DeliveryPointDb {
+export interface DeliveryPointTx {
   deliveryPoint: Pick<
     PrismaClient["deliveryPoint"],
-    "findMany" | "findUnique" | "create" | "update"
+    "findMany" | "findUnique" | "create" | "update" | "updateMany"
   >;
+}
+
+export interface DeliveryPointDb extends DeliveryPointTx {
+  $transaction: <T>(fn: (tx: DeliveryPointTx) => Promise<T>) => Promise<T>;
 }
 
 export interface DeliveryPointServiceDeps {
   db?: DeliveryPointDb;
+}
+
+class ConcurrentModificationError extends Error {
+  constructor() {
+    super("Concurrent delivery point modification");
+  }
 }
 
 const DELIVERY_POINT_ORDER_BY: Prisma.DeliveryPointOrderByWithRelationInput[] = [
@@ -68,12 +112,20 @@ function parseOptionalSortOrder(
       return { valid: false };
     }
     const parsed = Number.parseInt(trimmed, 10);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 9999) {
+    if (
+      !Number.isInteger(parsed) ||
+      parsed < MIN_SORT_ORDER ||
+      parsed > MAX_SORT_ORDER
+    ) {
       return { valid: false };
     }
     return { valid: true, value: parsed };
   }
-  if (!Number.isInteger(value) || value < 0 || value > 9999) {
+  if (
+    !Number.isInteger(value) ||
+    value < MIN_SORT_ORDER ||
+    value > MAX_SORT_ORDER
+  ) {
     return { valid: false };
   }
   return { valid: true, value };
@@ -113,7 +165,7 @@ export function validateDeliveryPointInput(
 
   const parsedOrder = parseOptionalSortOrder(raw.sortOrder);
   if (!parsedOrder.valid) {
-    fieldErrors.sortOrder = "Thứ tự phải là số nguyên từ 0 đến 9999.";
+    fieldErrors.sortOrder = `Thứ tự phải là số nguyên từ ${MIN_SORT_ORDER} đến ${MAX_SORT_ORDER}.`;
   }
 
   if (Object.keys(fieldErrors).length > 0) {
@@ -173,7 +225,8 @@ export async function getDeliveryPointById(
 }
 
 /**
- * Create a new delivery point. When sortOrder is omitted, places it after existing points.
+ * Create a new delivery point. When sortOrder is omitted, places it after existing points
+ * (capped at MAX_SORT_ORDER so untouched edit forms always pass validation).
  */
 export async function createDeliveryPoint(
   raw: DeliveryPointInput,
@@ -200,7 +253,8 @@ export async function createDeliveryPoint(
       orderBy: [{ sortOrder: "desc" }],
       take: 1,
     });
-    sortOrder = all.length > 0 ? all[0].sortOrder + 1 : 1;
+    sortOrder =
+      all.length > 0 ? Math.min(all[0].sortOrder + 1, MAX_SORT_ORDER) : 1;
   }
 
   try {
@@ -239,6 +293,7 @@ export async function updateDeliveryPoint(
   if (!trimmedId) {
     return {
       ok: false,
+      code: "khong-tim-thay",
       message: "Không tìm thấy điểm giao cần sửa.",
       fieldErrors: {},
     };
@@ -251,6 +306,7 @@ export async function updateDeliveryPoint(
   if (!current) {
     return {
       ok: false,
+      code: "khong-tim-thay",
       message: "Không tìm thấy điểm giao cần sửa.",
       fieldErrors: {},
     };
@@ -292,6 +348,7 @@ export async function updateDeliveryPoint(
     if (isRecordNotFoundError(err)) {
       return {
         ok: false,
+        code: "khong-tim-thay",
         message: "Không tìm thấy điểm giao cần sửa.",
         fieldErrors: {},
       };
@@ -312,7 +369,8 @@ export async function setDeliveryPointHidden(
   if (!trimmedId) {
     return {
       ok: false,
-      message: "Không tìm thấy điểm giao.",
+      code: "khong-tim-thay",
+      message: DELIVERY_POINT_ERROR_MESSAGES["khong-tim-thay"],
       fieldErrors: {},
     };
   }
@@ -328,7 +386,8 @@ export async function setDeliveryPointHidden(
     if (isRecordNotFoundError(err)) {
       return {
         ok: false,
-        message: "Không tìm thấy điểm giao.",
+        code: "khong-tim-thay",
+        message: DELIVERY_POINT_ERROR_MESSAGES["khong-tim-thay"],
         fieldErrors: {},
       };
     }
@@ -337,8 +396,10 @@ export async function setDeliveryPointHidden(
 }
 
 /**
- * Move a delivery point one position up or down in the display order.
- * Reassigns sequential sortOrder values so equal sortOrders still swap cleanly.
+ * Atomically move a delivery point one position up or down in the display order.
+ * Runs inside an interactive transaction: swaps only the moved point and its neighbour
+ * when their sortOrder values differ, and renumbers the list only when they are equal.
+ * Uses updateMany so a concurrent delete/change rolls back cleanly instead of throwing P2025.
  */
 export async function moveDeliveryPointOrder(
   id: string,
@@ -347,37 +408,83 @@ export async function moveDeliveryPointOrder(
 ): Promise<DeliveryPointMoveResult> {
   const trimmedId = id.trim();
   if (!trimmedId) {
-    return { ok: false, message: "Không tìm thấy điểm giao." };
+    return {
+      ok: false,
+      code: "khong-tim-thay",
+      message: DELIVERY_POINT_ERROR_MESSAGES["khong-tim-thay"],
+    };
   }
 
-  const db = deps?.db ?? prisma;
-  const points = await db.deliveryPoint.findMany({
-    orderBy: DELIVERY_POINT_ORDER_BY,
-  });
+  const db: DeliveryPointDb = deps?.db ?? prisma;
 
-  const index = points.findIndex((p) => p.id === trimmedId);
-  if (index === -1) {
-    return { ok: false, message: "Không tìm thấy điểm giao." };
-  }
-
-  const targetIndex = direction === "up" ? index - 1 : index + 1;
-  if (targetIndex < 0 || targetIndex >= points.length) {
-    return { ok: true, moved: false };
-  }
-
-  const reordered = [...points];
-  const [movedItem] = reordered.splice(index, 1);
-  reordered.splice(targetIndex, 0, movedItem);
-
-  for (let i = 0; i < reordered.length; i++) {
-    const desiredOrder = i + 1;
-    if (reordered[i].sortOrder !== desiredOrder) {
-      await db.deliveryPoint.update({
-        where: { id: reordered[i].id },
-        data: { sortOrder: desiredOrder },
+  try {
+    return await db.$transaction(async (tx) => {
+      const points = await tx.deliveryPoint.findMany({
+        orderBy: DELIVERY_POINT_ORDER_BY,
       });
-    }
-  }
 
-  return { ok: true, moved: true };
+      const index = points.findIndex((p) => p.id === trimmedId);
+      if (index === -1) {
+        return {
+          ok: false,
+          code: "khong-tim-thay" as const,
+          message: DELIVERY_POINT_ERROR_MESSAGES["khong-tim-thay"],
+        };
+      }
+
+      const targetIndex = direction === "up" ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= points.length) {
+        return { ok: true, moved: false };
+      }
+
+      const current = points[index];
+      const neighbor = points[targetIndex];
+
+      if (current.sortOrder !== neighbor.sortOrder) {
+        const res1 = await tx.deliveryPoint.updateMany({
+          where: { id: current.id, sortOrder: current.sortOrder },
+          data: { sortOrder: neighbor.sortOrder },
+        });
+        if (res1.count === 0) {
+          throw new ConcurrentModificationError();
+        }
+
+        const res2 = await tx.deliveryPoint.updateMany({
+          where: { id: neighbor.id, sortOrder: neighbor.sortOrder },
+          data: { sortOrder: current.sortOrder },
+        });
+        if (res2.count === 0) {
+          throw new ConcurrentModificationError();
+        }
+      } else {
+        const reordered = [...points];
+        const [movedItem] = reordered.splice(index, 1);
+        reordered.splice(targetIndex, 0, movedItem);
+
+        for (let i = 0; i < reordered.length; i++) {
+          const desiredOrder = Math.min(i + 1, MAX_SORT_ORDER);
+          if (reordered[i].sortOrder !== desiredOrder) {
+            const res = await tx.deliveryPoint.updateMany({
+              where: { id: reordered[i].id, sortOrder: reordered[i].sortOrder },
+              data: { sortOrder: desiredOrder },
+            });
+            if (res.count === 0) {
+              throw new ConcurrentModificationError();
+            }
+          }
+        }
+      }
+
+      return { ok: true, moved: true };
+    });
+  } catch (err) {
+    if (err instanceof ConcurrentModificationError) {
+      return {
+        ok: false,
+        code: "da-thay-doi",
+        message: DELIVERY_POINT_ERROR_MESSAGES["da-thay-doi"],
+      };
+    }
+    throw err;
+  }
 }

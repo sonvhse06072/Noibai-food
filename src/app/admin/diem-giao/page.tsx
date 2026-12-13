@@ -2,7 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
-import { listAllDeliveryPoints } from "@/lib/delivery-points";
+import {
+  getDeliveryPointErrorMessage,
+  listAllDeliveryPoints,
+} from "@/lib/delivery-points";
 import {
   moveDeliveryPointAction,
   toggleDeliveryPointHiddenAction,
@@ -24,7 +27,7 @@ export default async function AdminDeliveryPointsPage({
   const rawError = Array.isArray(resolvedParams.loi)
     ? resolvedParams.loi[0]
     : resolvedParams.loi;
-  const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
+  const errorMessage = getDeliveryPointErrorMessage(rawError);
   const points = await listAllDeliveryPoints();
   const activeCount = points.filter((point) => !point.isHidden).length;
 

@@ -2,19 +2,29 @@ import { Prisma, type DeliveryPoint } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import {
   createDeliveryPoint,
+  DELIVERY_POINT_ERROR_MESSAGES,
   getDeliveryPointById,
+  getDeliveryPointErrorMessage,
   listActiveDeliveryPoints,
   listAllDeliveryPoints,
+  MAX_SORT_ORDER,
   moveDeliveryPointOrder,
   setDeliveryPointHidden,
   updateDeliveryPoint,
   validateDeliveryPointInput,
   type DeliveryPointDb,
+  type DeliveryPointTx,
 } from "@/lib/delivery-points";
 
-function createFakeDeliveryPointDb(initial: Partial<DeliveryPoint>[] = []) {
+function createFakeDeliveryPointDb(
+  initial: Partial<DeliveryPoint>[] = [],
+  options?: {
+    onBeforeUpdateMany?: (callIndex: number, rows: DeliveryPoint[]) => void;
+  },
+) {
   let seq = 0;
-  const rows: DeliveryPoint[] = initial.map((item, idx) => {
+  let updateManyCalls = 0;
+  let rows: DeliveryPoint[] = initial.map((item, idx) => {
     const now = new Date(1_700_000_000_000 + idx * 1000);
     return {
       id: item.id ?? `dp_${++seq}`,
@@ -51,78 +61,138 @@ function createFakeDeliveryPointDb(initial: Partial<DeliveryPoint>[] = []) {
     });
   }
 
-  const db: DeliveryPointDb = {
-    deliveryPoint: {
-      async findMany(args?: {
-        where?: { isHidden?: boolean };
-        orderBy?: Record<string, "asc" | "desc">[];
-        take?: number;
-      }) {
-        let result = rows.filter((row) => {
-          if (args?.where?.isHidden !== undefined) {
-            return row.isHidden === args.where.isHidden;
+  function makeTx(getRows: () => DeliveryPoint[], setRows: (next: DeliveryPoint[]) => void): DeliveryPointTx {
+    return {
+      deliveryPoint: {
+        async findMany(args?: {
+          where?: { isHidden?: boolean };
+          orderBy?: Record<string, "asc" | "desc">[];
+          take?: number;
+        }) {
+          let result = getRows().filter((row) => {
+            if (args?.where?.isHidden !== undefined) {
+              return row.isHidden === args.where.isHidden;
+            }
+            return true;
+          });
+          result = sortRows(result, args?.orderBy);
+          if (args?.take !== undefined) {
+            result = result.slice(0, args.take);
           }
-          return true;
-        });
-        result = sortRows(result, args?.orderBy);
-        if (args?.take !== undefined) {
-          result = result.slice(0, args.take);
-        }
-        return result.map((row) => ({ ...row }));
-      },
-      async findUnique({ where }: { where: { id?: string; name?: string } }) {
-        const found = rows.find(
-          (row) =>
-            (where.id !== undefined && row.id === where.id) ||
-            (where.name !== undefined && row.name === where.name),
-        );
-        return found ? { ...found } : null;
-      },
-      async create({ data }: { data: Record<string, unknown> }) {
-        if (rows.some((r) => r.name === data.name)) {
-          throw new Prisma.PrismaClientKnownRequestError("Unique constraint", {
-            code: "P2002",
-            clientVersion: "6.19.3",
-          });
-        }
-        const now = new Date(1_700_000_000_000 + ++seq * 1000);
-        const created: DeliveryPoint = {
-          id: `dp_${seq}`,
-          name: String(data.name),
-          description: (data.description as string | null) ?? null,
-          isHidden: Boolean(data.isHidden ?? false),
-          sortOrder: Number(data.sortOrder ?? 0),
-          createdAt: now,
-          updatedAt: now,
-        };
-        rows.push(created);
-        return { ...created };
-      },
-      async update({
-        where,
-        data,
-      }: {
-        where: { id?: string };
-        data: Record<string, unknown>;
-      }) {
-        const idx = rows.findIndex((row) => row.id === where.id);
-        if (idx === -1) {
-          throw new Prisma.PrismaClientKnownRequestError("Not found", {
-            code: "P2025",
-            clientVersion: "6.19.3",
-          });
-        }
-        rows[idx] = {
-          ...rows[idx],
-          ...data,
-          updatedAt: new Date(),
-        } as DeliveryPoint;
-        return { ...rows[idx] };
-      },
-    } as unknown as DeliveryPointDb["deliveryPoint"],
+          return result.map((row) => ({ ...row }));
+        },
+        async findUnique({ where }: { where: { id?: string; name?: string } }) {
+          const found = getRows().find(
+            (row) =>
+              (where.id !== undefined && row.id === where.id) ||
+              (where.name !== undefined && row.name === where.name),
+          );
+          return found ? { ...found } : null;
+        },
+        async create({ data }: { data: Record<string, unknown> }) {
+          const current = getRows();
+          if (current.some((r) => r.name === data.name)) {
+            throw new Prisma.PrismaClientKnownRequestError("Unique constraint", {
+              code: "P2002",
+              clientVersion: "6.19.3",
+            });
+          }
+          const now = new Date(1_700_000_000_000 + ++seq * 1000);
+          const created: DeliveryPoint = {
+            id: `dp_${seq}`,
+            name: String(data.name),
+            description: (data.description as string | null) ?? null,
+            isHidden: Boolean(data.isHidden ?? false),
+            sortOrder: Number(data.sortOrder ?? 0),
+            createdAt: now,
+            updatedAt: now,
+          };
+          setRows([...current, created]);
+          return { ...created };
+        },
+        async update({
+          where,
+          data,
+        }: {
+          where: { id?: string };
+          data: Record<string, unknown>;
+        }) {
+          const current = [...getRows()];
+          const idx = current.findIndex((row) => row.id === where.id);
+          if (idx === -1) {
+            throw new Prisma.PrismaClientKnownRequestError("Not found", {
+              code: "P2025",
+              clientVersion: "6.19.3",
+            });
+          }
+          current[idx] = {
+            ...current[idx],
+            ...data,
+            updatedAt: new Date(),
+          } as DeliveryPoint;
+          setRows(current);
+          return { ...current[idx] };
+        },
+        async updateMany({
+          where,
+          data,
+        }: {
+          where?: { id?: string; sortOrder?: number };
+          data: Record<string, unknown>;
+        }) {
+          const callIndex = updateManyCalls++;
+          const current = [...getRows()];
+          options?.onBeforeUpdateMany?.(callIndex, current);
+          let count = 0;
+          for (let i = 0; i < current.length; i++) {
+            const row = current[i];
+            const idMatches = where?.id === undefined || row.id === where.id;
+            const orderMatches =
+              where?.sortOrder === undefined || row.sortOrder === where.sortOrder;
+            if (idMatches && orderMatches) {
+              current[i] = {
+                ...row,
+                ...data,
+                updatedAt: new Date(),
+              } as DeliveryPoint;
+              count++;
+            }
+          }
+          setRows(current);
+          return { count };
+        },
+      } as unknown as DeliveryPointTx["deliveryPoint"],
+    };
+  }
+
+  const rootTx = makeTx(
+    () => rows,
+    (next) => {
+      rows = next;
+    },
+  );
+
+  const db: DeliveryPointDb = {
+    ...rootTx,
+    async $transaction<T>(fn: (tx: DeliveryPointTx) => Promise<T>): Promise<T> {
+      let working = rows.map((row) => ({ ...row }));
+      const tx = makeTx(
+        () => working,
+        (next) => {
+          working = next;
+        },
+      );
+      const result = await fn(tx);
+      rows = working;
+      return result;
+    },
   };
 
-  return { rows, db };
+  return {
+    getRows: () => rows,
+    getUpdateManyCalls: () => updateManyCalls,
+    db,
+  };
 }
 
 describe("listActiveDeliveryPoints", () => {
@@ -198,6 +268,24 @@ describe("validateDeliveryPointInput", () => {
   });
 });
 
+describe("getDeliveryPointErrorMessage", () => {
+  it("maps known codes to fixed Vietnamese messages and ignores unknown codes", () => {
+    expect(getDeliveryPointErrorMessage("khong-tim-thay")).toBe(
+      DELIVERY_POINT_ERROR_MESSAGES["khong-tim-thay"],
+    );
+    expect(getDeliveryPointErrorMessage("da-thay-doi")).toBe(
+      DELIVERY_POINT_ERROR_MESSAGES["da-thay-doi"],
+    );
+    expect(getDeliveryPointErrorMessage("khong-hop-le")).toBe(
+      DELIVERY_POINT_ERROR_MESSAGES["khong-hop-le"],
+    );
+    expect(getDeliveryPointErrorMessage("crafted free text")).toBeNull();
+    expect(getDeliveryPointErrorMessage("toString")).toBeNull();
+    expect(getDeliveryPointErrorMessage("")).toBeNull();
+    expect(getDeliveryPointErrorMessage(null)).toBeNull();
+  });
+});
+
 describe("delivery point CRUD, visibility, and ordering", () => {
   it("creates delivery points with auto sortOrder and prevents duplicate names", async () => {
     const { db } = createFakeDeliveryPointDb();
@@ -221,6 +309,26 @@ describe("delivery point CRUD, visibility, and ordering", () => {
     expect(dup.ok).toBe(false);
     if (!dup.ok) {
       expect(dup.fieldErrors.name).toBeDefined();
+    }
+  });
+
+  it("caps auto sortOrder at MAX_SORT_ORDER (9999) so untouched edits stay valid", async () => {
+    const { db } = createFakeDeliveryPointDb([
+      { id: "dp_max", name: "Điểm cuối", sortOrder: MAX_SORT_ORDER },
+    ]);
+
+    const created = await createDeliveryPoint(
+      { name: "Điểm sau cùng", sortOrder: "" },
+      { db },
+    );
+    expect(created.ok).toBe(true);
+    if (created.ok) {
+      expect(created.deliveryPoint.sortOrder).toBe(MAX_SORT_ORDER);
+      const editCheck = validateDeliveryPointInput({
+        name: created.deliveryPoint.name,
+        sortOrder: String(created.deliveryPoint.sortOrder),
+      });
+      expect(editCheck.ok).toBe(true);
     }
   });
 
@@ -254,7 +362,26 @@ describe("delivery point CRUD, visibility, and ordering", () => {
     expect(fetched?.name).toBe("Điểm mới");
   });
 
-  it("moves delivery points up and down even when sortOrder values tie", async () => {
+  it("swaps only the two adjacent points when sortOrder values differ", async () => {
+    const { db, getUpdateManyCalls } = createFakeDeliveryPointDb([
+      { id: "dp_1", name: "Điểm 1", sortOrder: 10 },
+      { id: "dp_2", name: "Điểm 2", sortOrder: 20 },
+      { id: "dp_3", name: "Điểm 3", sortOrder: 30 },
+    ]);
+
+    const res = await moveDeliveryPointOrder("dp_2", "up", { db });
+    expect(res).toEqual({ ok: true, moved: true });
+    expect(getUpdateManyCalls()).toBe(2);
+
+    const after = await listAllDeliveryPoints({ db });
+    expect(after.map((p) => [p.id, p.sortOrder])).toEqual([
+      ["dp_2", 10],
+      ["dp_1", 20],
+      ["dp_3", 30],
+    ]);
+  });
+
+  it("renumbers cleanly when adjacent points share the same sortOrder", async () => {
     const { db } = createFakeDeliveryPointDb([
       { id: "dp_1", name: "Điểm 1", sortOrder: 1 },
       { id: "dp_2", name: "Điểm 2", sortOrder: 1 },
@@ -275,5 +402,37 @@ describe("delivery point CRUD, visibility, and ordering", () => {
 
     const afterUp = await listAllDeliveryPoints({ db });
     expect(afterUp.map((p) => p.id)).toEqual(["dp_2", "dp_3", "dp_1"]);
+  });
+
+  it("rolls back and reports da-thay-doi when a row vanishes mid-transaction", async () => {
+    const { db } = createFakeDeliveryPointDb(
+      [
+        { id: "dp_1", name: "Điểm 1", sortOrder: 1 },
+        { id: "dp_2", name: "Điểm 2", sortOrder: 2 },
+      ],
+      {
+        onBeforeUpdateMany(callIndex, workingRows) {
+          if (callIndex === 1) {
+            // Simulate neighbor deleted concurrently before second updateMany
+            const idx = workingRows.findIndex((r) => r.id === "dp_1");
+            if (idx !== -1) workingRows.splice(idx, 1);
+          }
+        },
+      },
+    );
+
+    const res = await moveDeliveryPointOrder("dp_2", "up", { db });
+    expect(res).toEqual({
+      ok: false,
+      code: "da-thay-doi",
+      message: "Danh sách điểm giao vừa thay đổi, vui lòng thử lại.",
+    });
+
+    // Transaction rolled back: original sortOrders are intact.
+    const intact = await listAllDeliveryPoints({ db });
+    expect(intact.map((p) => [p.id, p.sortOrder])).toEqual([
+      ["dp_1", 1],
+      ["dp_2", 2],
+    ]);
   });
 });

@@ -74,6 +74,16 @@ async function assertNoHorizontalOverflow(page: Page) {
   expect(overflow).toBe(false);
 }
 
+async function getOrderedPointNames(page: Page): Promise<string[]> {
+  return page
+    .locator("li[data-delivery-point-name]")
+    .evaluateAll((els) =>
+      els
+        .map((el) => el.getAttribute("data-delivery-point-name"))
+        .filter((name): name is string => Boolean(name)),
+    );
+}
+
 test.describe("admin quản lý điểm giao (cần database)", () => {
   test.skip(!hasDb, "DATABASE_URL chưa được đặt");
 
@@ -128,7 +138,7 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
     await expect(addButton).toBeVisible();
     expect((await addButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
 
-    // 1. Thêm hai điểm giao mới.
+    // 1. Thêm hai điểm giao mới của riêng test này.
     const point1Name = unique("E2E Điểm A");
     const point2Name = unique("E2E Điểm B");
     const point1UpdatedName = unique("E2E Điểm A Mới");
@@ -189,12 +199,8 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
     await expect(updatedCard1).toBeVisible();
     await expect(updatedCard1).toContainText("Đã cập nhật vị trí");
 
-    // 3. Đổi thứ tự: đưa điểm B lên trước điểm A mới.
-    const orderBefore = await page
-      .locator("li[data-delivery-point-name]")
-      .evaluateAll((els) =>
-        els.map((el) => el.getAttribute("data-delivery-point-name")),
-      );
+    // 3. Đổi thứ tự: chỉ kiểm tra thứ tự tương đối giữa 2 điểm của test này.
+    const orderBefore = await getOrderedPointNames(page);
     expect(orderBefore.indexOf(point1UpdatedName)).toBeLessThan(
       orderBefore.indexOf(point2Name),
     );
@@ -202,16 +208,13 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
     const moveUpBtn = card2.getByRole("button", { name: `Đưa ${point2Name} lên` });
     expect((await moveUpBtn.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await moveUpBtn.click();
-    await expect(page).toHaveURL(/\/admin\/diem-giao$/);
 
-    const orderAfter = await page
-      .locator("li[data-delivery-point-name]")
-      .evaluateAll((els) =>
-        els.map((el) => el.getAttribute("data-delivery-point-name")),
-      );
-    expect(orderAfter.indexOf(point2Name)).toBeLessThan(
-      orderAfter.indexOf(point1UpdatedName),
-    );
+    await expect
+      .poll(async () => {
+        const names = await getOrderedPointNames(page);
+        return names.indexOf(point2Name) < names.indexOf(point1UpdatedName);
+      })
+      .toBe(true);
 
     // 4. Ẩn và hiện lại điểm giao.
     const hideBtn = updatedCard1.getByRole("button", {
@@ -237,5 +240,18 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
       where: { name: point1UpdatedName },
     });
     expect(shownInDb?.isHidden).toBe(false);
+
+    // 5. Mã lỗi cố định trên URL: mã lạ không hiển thị cảnh báo, mã hợp lệ hiển thị đúng thông điệp.
+    await page.goto("/admin/diem-giao?loi=thong-bao-gia-mao");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "thong-bao-gia-mao" }),
+    ).toHaveCount(0);
+
+    await page.goto("/admin/diem-giao?loi=da-thay-doi");
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "Danh sách điểm giao vừa thay đổi, vui lòng thử lại." }),
+    ).toBeVisible();
   });
 });

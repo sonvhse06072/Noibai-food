@@ -97,9 +97,7 @@ export async function toggleDeliveryPointHiddenAction(
   const nextHidden = readString(formData, "nextHidden") === "true";
 
   if (!pointId) {
-    redirect(
-      `/admin/diem-giao?loi=${encodeURIComponent("Không tìm thấy điểm giao.")}`,
-    );
+    redirect("/admin/diem-giao?loi=khong-tim-thay");
   }
 
   const result = await setDeliveryPointHidden(pointId, nextHidden);
@@ -107,7 +105,7 @@ export async function toggleDeliveryPointHiddenAction(
   revalidatePath(`/admin/diem-giao/${pointId}/sua`);
 
   if (!result.ok) {
-    redirect(`/admin/diem-giao?loi=${encodeURIComponent(result.message)}`);
+    redirect(`/admin/diem-giao?loi=${result.code ?? "khong-hop-le"}`);
   }
 
   redirect("/admin/diem-giao");
@@ -121,16 +119,14 @@ export async function moveDeliveryPointAction(
   const rawDirection = readString(formData, "direction").trim();
 
   if (!pointId || (rawDirection !== "up" && rawDirection !== "down")) {
-    redirect(
-      `/admin/diem-giao?loi=${encodeURIComponent("Yêu cầu đổi thứ tự không hợp lệ.")}`,
-    );
+    redirect("/admin/diem-giao?loi=khong-hop-le");
   }
 
   const result = await moveDeliveryPointOrder(pointId, rawDirection);
   revalidatePath("/admin/diem-giao");
 
   if (!result.ok) {
-    redirect(`/admin/diem-giao?loi=${encodeURIComponent(result.message)}`);
+    redirect(`/admin/diem-giao?loi=${result.code}`);
   }
 
   redirect("/admin/diem-giao");

@@ -142,9 +142,9 @@ test.describe("đăng nhập (cần database)", () => {
   test("quản trị đăng nhập vào /admin, không vào được /quan", async ({ page }) => {
     const admin = await createAccount({ role: Role.ADMIN });
     await login(page, admin.username);
-    await expect(page).toHaveURL(/\/admin$/);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
     await page.goto("/quan");
-    await expect(page).toHaveURL(/\/admin$/);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
   });
 
   test("sai mật khẩu báo lỗi chung", async ({ page }) => {

@@ -233,8 +233,15 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     }
     await expect(setCard(ids.setHidden)).toHaveCount(0);
 
-    // Chỉ xem: chưa có nút đặt.
-    await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
+    // Chỉ suất đặt được mới có nút thêm vào giỏ; suất/món hết thì không có nút.
+    await expect(setCard(ids.setOk).getByRole("button", { name: "Thêm vào giỏ" })).toBeVisible();
+    for (const id of [ids.setSoldOut, ids.setHiddenDish, ids.dishSoldOut, ids.dishHidden]) {
+      await expect(page.locator(`[data-set-meal-id="${id}"], [data-dish-id="${id}"]`).getByRole("button")).toHaveCount(0);
+    }
+    // Tự chọn suất chỉ liệt kê món còn bán.
+    await expect(page.locator(`[data-builder-dish-id="${ids.dishOk}"]`)).toHaveCount(1);
+    await expect(page.locator(`[data-builder-dish-id="${ids.dishSoldOut}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-builder-dish-id="${ids.dishHidden}"]`)).toHaveCount(0);
 
     await expectNoHorizontalScroll(page);
     await expectTouchSize(page.getByRole("link", { name: "← Tất cả quán" }));

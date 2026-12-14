@@ -10,6 +10,7 @@ import { getMealWindows, type MealWindowDb } from "@/lib/admin/meal-windows";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
+import { publishShopEvent } from "./events";
 
 /**
  * Đặt đơn của khách. Mọi kiểm tra và mọi lần ghi nằm trong một transaction,
@@ -474,7 +475,7 @@ export async function placeOrder(
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.$transaction(
+      const placed = await db.$transaction(
         async (tx) => {
           const result = await placeInTx(tx, validated.data, now(), generateCode);
           // Lỗi sau khi đã khóa: rollback để chắc chắn không ghi gì.
@@ -483,6 +484,15 @@ export async function placeOrder(
         },
         { maxWait: 10_000, timeout: 15_000 },
       );
+      // Đã commit: báo cho trang Đơn của quán đang mở (SSE).
+      if (placed.ok) {
+        publishShopEvent(
+          validated.data.shopId,
+          placed.merged ? NOTIFICATION_ORDER_MERGED : NOTIFICATION_ORDER_NEW,
+          placed.orderId,
+        );
+      }
+      return placed;
     } catch (err) {
       if (err instanceof PlaceOrderAbort) return err.failure;
       if (attempt < 2 && isCodeConflict(err)) continue;

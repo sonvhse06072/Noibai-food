@@ -4,6 +4,8 @@ import { defineConfig, devices } from "@playwright/test";
 // one project at a time, so they never race each other or e2e/admin-windows.spec.ts.
 const MEAL_WINDOW_SPECS = /quan-meal-toggle\.spec\.ts$/;
 const ORDER_SPECS = /khach-order\.spec\.ts$/;
+// Live orders (SSE) also set the meal windows around "now"; run after the ordering spec.
+const LIVE_SPECS = /quan-live\.spec\.ts$/;
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
 
@@ -22,7 +24,7 @@ export default defineConfig({
   projects: [
     {
       name: "mobile-chromium",
-      testIgnore: [MEAL_WINDOW_SPECS, ORDER_SPECS],
+      testIgnore: [MEAL_WINDOW_SPECS, ORDER_SPECS, LIVE_SPECS],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },
@@ -44,6 +46,15 @@ export default defineConfig({
       name: "mobile-chromium-order",
       testMatch: ORDER_SPECS,
       dependencies: ["mobile-chromium-meal-windows"],
+      use: {
+        ...devices["Pixel 5"],
+        viewport: { width: 360, height: 740 },
+      },
+    },
+    {
+      name: "mobile-chromium-live",
+      testMatch: LIVE_SPECS,
+      dependencies: ["mobile-chromium-order"],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },

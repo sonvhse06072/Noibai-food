@@ -20,7 +20,10 @@ export interface KhachShopSummary {
   name: string;
   description: string | null;
   imageUrl: string | null;
-  theme: string;
+  address: string | null;
+  phone: string | null;
+  /** Tên các loại món của quán. */
+  categories: string[];
   /** Tổng số phần (quantity) đã bán trong 7 ngày VN gần nhất, không tính đơn hủy. */
   soldLast7Days: number;
   /** Quán đang mở nhận đơn bữa hiện tại. */
@@ -120,7 +123,14 @@ export async function listKhachShops(deps?: KhachDeps): Promise<KhachShopSummary
   const { db } = resolve(deps);
   const shops = await db.shop.findMany({
     where: { isLocked: false },
-    select: { id: true, name: true, description: true, imageUrl: true, theme: true },
+    select: { id: true, name: true, description: true, imageUrl: true,
+      address: true,
+      phone: true,
+      dishCategories: {
+        select: { category: { select: { name: true } } },
+        orderBy: { category: { name: "asc" } },
+      },
+    },
     orderBy: [{ name: "asc" }, { id: "asc" }],
   });
   const ids = shops.map((s) => s.id);
@@ -128,8 +138,9 @@ export async function listKhachShops(deps?: KhachDeps): Promise<KhachShopSummary
     countSoldLast7Days(ids, deps),
     findAcceptingShopIds(ids, deps),
   ]);
-  return shops.map((s) => ({
+  return shops.map(({ dishCategories, ...s }) => ({
     ...s,
+    categories: (dishCategories ?? []).map((c) => c.category.name),
     soldLast7Days: sold.get(s.id) ?? 0,
     isAcceptingOrders: accepting.has(s.id),
   }));

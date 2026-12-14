@@ -67,7 +67,16 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const db = requirePrisma();
     ids.shopOpen = (
       await db.shop.create({
-        data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`, theme: "emerald" },
+        data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`,
+          address: `12 Phố Test ${tag}`,
+          phone: "0901 234 567",
+          dishCategories: {
+            create: [
+              { category: { create: { name: `Cơm ${tag}`, nameKey: `com-${tag}` } } },
+              { category: { create: { name: `Bún ${tag}`, nameKey: `bun-${tag}` } } },
+            ],
+          },
+        },
       })
     ).id;
     ids.shopLocked = (
@@ -154,6 +163,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     await prisma.shopMeal.deleteMany({ where: { id: ids.shopMeal } });
     await prisma.deliveryPoint.deleteMany({ where: { id: ids.deliveryPoint } });
     await prisma.shop.deleteMany({ where: { id: { in: [ids.shopOpen, ids.shopLocked] } } });
+    await prisma.dishCategory.deleteMany({ where: { nameKey: { endsWith: tag } } });
     await prisma.$disconnect();
   });
 
@@ -163,8 +173,11 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     await page.goto("/");
     const item = page.locator(`li[data-shop-id="${ids.shopOpen}"]`);
     await expect(item.getByRole("heading", { name: `Quán khách A ${tag}` })).toBeVisible();
-    await expect(item).toHaveAttribute("data-theme", "emerald");
-    await expect(item.getByText("Xanh lá", { exact: true })).toBeVisible();
+    await expect(item.getByTestId("shop-address")).toHaveText(`12 Phố Test ${tag}`);
+    const tel = item.getByTestId("shop-phone");
+    await expect(tel).toHaveAttribute("href", "tel:0901234567");
+    await expectTouchSize(tel);
+    await expect(item.getByTestId("shop-category")).toHaveText([`Bún ${tag}`, `Cơm ${tag}`]);
     // 3 (đúng mốc 00:00 VN) + 2 (hôm nay); bỏ đơn hủy và đơn trước mốc.
     await expect(item.getByTestId("sold-7d")).toHaveText("Đã bán 5 suất / 7 ngày");
     await expect(item.getByText("Quán chưa nhận đơn")).toBeVisible();
@@ -174,9 +187,10 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
 
     expect(page.viewportSize()?.width).toBe(360);
     await expectNoHorizontalScroll(page);
-    await expectTouchSize(item.getByRole("link"));
+    const shopLink = item.locator(`a[href="/quan/${ids.shopOpen}"]`);
+    await expectTouchSize(shopLink);
 
-    await item.getByRole("link").click();
+    await shopLink.click();
     await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}$`));
   });
 

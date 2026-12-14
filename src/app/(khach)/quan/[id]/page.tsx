@@ -2,7 +2,6 @@ import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getShopTheme } from "@/lib/admin/shops";
 import { APP_NAME } from "@/lib/app-info";
 import { getKhachShopMenu } from "@/lib/khach/menu";
 import { formatPriceVnd } from "@/lib/quan/format";
@@ -34,10 +33,9 @@ export default async function KhachShopPage({ params }: Params) {
   const menu = await loadShopMenu(id);
   if (!menu) notFound();
   const { shop, dishes, setMeals, isAcceptingOrders } = menu;
-  const theme = getShopTheme(shop.theme);
 
   return (
-    <article className="space-y-5" data-shop-id={shop.id} data-theme={theme.id}>
+    <article className="space-y-5" data-shop-id={shop.id}>
       <Link
         href="/"
         className="inline-flex min-h-[44px] items-center text-sm font-semibold text-amber-800"
@@ -48,11 +46,6 @@ export default async function KhachShopPage({ params }: Params) {
         <ShopImage src={shop.imageUrl} name={shop.name} className="h-20 w-20 shrink-0 rounded-xl" />
         <div className="min-w-0 flex-1">
           <h1 className="break-words text-xl font-bold text-stone-900">{shop.name}</h1>
-          <span
-            className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-xs font-semibold ${theme.badgeClass}`}
-          >
-            {theme.label}
-          </span>
           {isAcceptingOrders ? (
             <p className="mt-1 text-sm font-semibold text-emerald-700">Đang nhận đơn</p>
           ) : (

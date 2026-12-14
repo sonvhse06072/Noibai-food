@@ -1,10 +1,12 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { parsePriceVnd } from "./dishes";
-import { DISH_PRICE_MAX, SET_MEAL_MAX_DISHES, SET_MEAL_NAME_MAX } from "./format";
+import { imageUrlFromUploadName, parsePriceVnd } from "./dishes";
+import { SET_MEAL_MAX_DISHES, SET_MEAL_NAME_MAX } from "./format";
 
 /**
- * Suất mẫu của một quán: một tên, một giá suất và ≥1 món của chính quán đó.
+ * Suất mẫu của một quán: một tên, một giá suất, ảnh (tùy chọn) và ≥1 món của
+ * chính quán đó. Giá suất phải là một trong các mức giá còn hiệu lực của quán
+ * (`ShopPriceTier` chưa xóa mềm); giá ngoài các mức bị từ chối.
  * Mọi hàm nhận `shopId` lấy từ phiên đăng nhập (không bao giờ từ dữ liệu client
  * gửi lên); suất hoặc món của quán khác được xử lý như không tồn tại. Không có
  * xóa cứng: "Ẩn suất" chỉ bật cờ `isHidden`, nên các đơn cũ vẫn giữ nguyên.
@@ -21,23 +23,32 @@ export {
 export type SetMealErrorCode =
   | "khong-tim-thay"
   | "du-lieu-khong-hop-le"
-  | "mon-khong-hop-le";
+  | "mon-khong-hop-le"
+  | "gia-khong-thuoc-muc"
+  | "anh-khong-hop-le";
 
 export const SET_MEAL_ERROR_MESSAGES: Readonly<Record<SetMealErrorCode, string>> = {
   "khong-tim-thay": "Không tìm thấy suất.",
   "du-lieu-khong-hop-le": "Vui lòng kiểm tra lại thông tin suất.",
   "mon-khong-hop-le": "Có món không thuộc quán hoặc đã bị ẩn.",
+  "gia-khong-thuoc-muc": "Giá suất phải là một trong các mức giá của quán.",
+  "anh-khong-hop-le": "Ảnh suất không hợp lệ.",
 };
 
-export type SetMealFieldName = "name" | "priceVnd" | "dishIds";
+export type SetMealFieldName = "name" | "priceVnd" | "dishIds" | "image";
 export type SetMealFieldErrors = Partial<Record<SetMealFieldName, string>>;
 
 export interface SetMealInput {
   name: string;
-  /** Giá dạng chữ từ form, ví dụ "55000" hoặc "55.000". */
+  /** Giá dạng chữ từ form (mức giá được chọn), ví dụ "55000". */
   price: string;
   /** Id các món được chọn; phải là món đang hiện của chính quán. */
   dishIds: unknown;
+  /**
+   * Tên file ảnh vừa tải lên (do server tạo). Không có thì: tạo mới → không
+   * ảnh, sửa → giữ ảnh cũ.
+   */
+  imageName?: string | null;
 }
 
 export interface ValidatedSetMealInput {
@@ -70,6 +81,7 @@ export type SetMealValidationResult =
 
 export interface SetMealTx {
   dish: Pick<PrismaClient["dish"], "findMany">;
+  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findFirst">;
   setMeal: Pick<PrismaClient["setMeal"], "findMany" | "findFirst" | "create" | "updateMany">;
   setMealItem: Pick<PrismaClient["setMealItem"], "deleteMany" | "createMany">;
 }
@@ -114,12 +126,14 @@ export function validateSetMealInput(raw: SetMealInput): SetMealValidationResult
   else if (name.length > SET_MEAL_NAME_MAX)
     fieldErrors.name = `Tên suất tối đa ${SET_MEAL_NAME_MAX} ký tự.`;
 
+  // Chỉ kiểm tra dạng số ở đây; giá có thuộc mức giá của quán không được
+  // kiểm tra với DB trong createSetMeal/updateSetMeal.
   const priceText = typeof raw.price === "string" ? raw.price : "";
   const priceVnd = parsePriceVnd(priceText);
   if (priceText.trim() === "") {
-    fieldErrors.priceVnd = "Vui lòng nhập giá suất.";
-  } else if (priceVnd === null || priceVnd <= 0 || priceVnd > DISH_PRICE_MAX) {
-    fieldErrors.priceVnd = `Giá phải là số nguyên dương, tối đa ${DISH_PRICE_MAX.toLocaleString("vi-VN")} đ.`;
+    fieldErrors.priceVnd = "Vui lòng chọn mức giá suất.";
+  } else if (priceVnd === null || priceVnd <= 0) {
+    fieldErrors.priceVnd = SET_MEAL_ERROR_MESSAGES["gia-khong-thuoc-muc"];
   }
 
   const dishIds: string[] = [];
@@ -191,6 +205,32 @@ const dishFieldError: SetMealFieldErrors = {
   dishIds: SET_MEAL_ERROR_MESSAGES["mon-khong-hop-le"],
 };
 
+/** Giá suất phải là một mức giá còn hiệu lực (chưa xóa mềm) của chính quán. */
+async function isActiveShopPrice(
+  tx: SetMealTx,
+  shopId: string,
+  priceVnd: number,
+): Promise<boolean> {
+  const tier = await tx.shopPriceTier.findFirst({
+    where: { shopId, priceVnd, deletedAt: null },
+    select: { id: true },
+  });
+  return tier !== null;
+}
+
+const priceFieldError: SetMealFieldErrors = {
+  priceVnd: SET_MEAL_ERROR_MESSAGES["gia-khong-thuoc-muc"],
+};
+
+/** undefined: không có ảnh mới; null: tên file không hợp lệ. */
+function imageUrlFromInput(raw: SetMealInput): string | null | undefined {
+  if (!raw.imageName) return undefined;
+  return typeof raw.imageName === "string" ? imageUrlFromUploadName(raw.imageName) : null;
+}
+
+const imageFailure = () =>
+  fail("anh-khong-hop-le", { image: SET_MEAL_ERROR_MESSAGES["anh-khong-hop-le"] });
+
 async function runTx(
   deps: SetMealDeps | undefined,
   fn: (tx: SetMealTx) => Promise<SetMealResult>,
@@ -213,8 +253,13 @@ export async function createSetMeal(
   const validated = validateSetMealInput(raw);
   if (!validated.ok) return validated;
   const { name, priceVnd, dishIds } = validated.data;
+  const imageUrl = imageUrlFromInput(raw);
+  if (imageUrl === null) return imageFailure();
 
   return runTx(deps, async (tx) => {
+    if (!(await isActiveShopPrice(tx, shop, priceVnd))) {
+      return fail("gia-khong-thuoc-muc", priceFieldError);
+    }
     if (!(await allDishesBelongToShop(tx, shop, dishIds))) {
       return fail("mon-khong-hop-le", dishFieldError);
     }
@@ -223,6 +268,7 @@ export async function createSetMeal(
         shopId: shop,
         name,
         priceVnd,
+        imageUrl: imageUrl ?? null,
         items: { create: dishIds.map((dishId) => ({ dishId })) },
       },
       include: setMealInclude,
@@ -243,6 +289,8 @@ export async function updateSetMeal(
   const validated = validateSetMealInput(raw);
   if (!validated.ok) return validated;
   const { name, priceVnd, dishIds } = validated.data;
+  const imageUrl = imageUrlFromInput(raw);
+  if (imageUrl === null) return imageFailure();
 
   return runTx(deps, async (tx) => {
     // Kiểm tra hết trước khi ghi, để lỗi không bao giờ để lại thay đổi dở dang.
@@ -251,13 +299,16 @@ export async function updateSetMeal(
       select: { id: true },
     });
     if (!existing) return fail("khong-tim-thay");
+    if (!(await isActiveShopPrice(tx, shop, priceVnd))) {
+      return fail("gia-khong-thuoc-muc", priceFieldError);
+    }
     if (!(await allDishesBelongToShop(tx, shop, dishIds))) {
       return fail("mon-khong-hop-le", dishFieldError);
     }
 
     const { count } = await tx.setMeal.updateMany({
       where: { id, shopId: shop, isHidden: false },
-      data: { name, priceVnd },
+      data: imageUrl ? { name, priceVnd, imageUrl } : { name, priceVnd },
     });
     if (count === 0) throw new SetMealAbort(fail("khong-tim-thay"));
     await tx.setMealItem.deleteMany({ where: { setMealId: id } });

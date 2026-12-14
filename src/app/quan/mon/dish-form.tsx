@@ -27,7 +27,6 @@ export function DishForm({ mode, dishId, currentImageUrl, initialValues }: DishF
     values: {
       name: initialValues?.name ?? "",
       description: initialValues?.description ?? "",
-      price: initialValues?.price ?? "",
     },
   };
   const action =
@@ -79,25 +78,6 @@ export function DishForm({ mode, dishId, currentImageUrl, initialValues }: DishF
         />
         {state.fieldErrors.description ? (
           <p className="mt-1 text-sm text-red-700">{state.fieldErrors.description}</p>
-        ) : null}
-      </div>
-
-      <div>
-        <label htmlFor="dish-price" className="text-sm font-medium text-stone-700">
-          Giá (đồng) <span className="text-red-600">*</span>
-        </label>
-        <input
-          id="dish-price"
-          name="price"
-          type="text"
-          inputMode="numeric"
-          required
-          defaultValue={state.values.price}
-          placeholder="Ví dụ: 35000"
-          className={inputClass}
-        />
-        {state.fieldErrors.priceVnd ? (
-          <p className="mt-1 text-sm text-red-700">{state.fieldErrors.priceVnd}</p>
         ) : null}
       </div>
 

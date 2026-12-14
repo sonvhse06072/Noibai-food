@@ -4,13 +4,17 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { AuthError, requireSeller } from "@/lib/auth/guards";
 import { LOGIN_PATH } from "@/lib/auth/routes";
+import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import {
   createSetMeal,
+  getShopSetMeal,
   hideSetMeal,
   SET_MEAL_ERROR_MESSAGES,
   updateSetMeal,
+  validateSetMealInput,
   type SetMealFieldErrors,
 } from "@/lib/quan/set-meals";
+import { saveUploadedImage } from "@/lib/upload";
 
 const LIST_PATH = "/quan/mon/suat";
 
@@ -50,6 +54,17 @@ function readValues(formData: FormData): SetMealFormValues {
   };
 }
 
+/** Lưu ảnh nếu người dùng có chọn; trả lỗi hiển thị được hoặc tên file. */
+async function saveOptionalImage(
+  formData: FormData,
+): Promise<{ ok: true; name: string | null } | { ok: false; message: string }> {
+  const file = formData.get("image");
+  if (!(file instanceof Blob) || file.size === 0) return { ok: true, name: null };
+  const saved = await saveUploadedImage(file);
+  if (!saved.ok) return { ok: false, message: saved.message };
+  return { ok: true, name: saved.name };
+}
+
 async function saveSetMeal(
   setMealId: string | null,
   formData: FormData,
@@ -58,10 +73,35 @@ async function saveSetMeal(
   const values = readValues(formData);
   const input = { name: values.name, price: values.price, dishIds: formData.getAll("dishIds") };
 
+  // Kiểm tra trước khi lưu ảnh để không để lại file thừa. Thư viện vẫn kiểm
+  // tra lại mọi điều kiện trong transaction.
+  if (setMealId !== null && !(await getShopSetMeal(shopId, setMealId))) {
+    return { error: SET_MEAL_ERROR_MESSAGES["khong-tim-thay"], fieldErrors: {}, values };
+  }
+  const checked = validateSetMealInput(input);
+  if (!checked.ok) {
+    return { error: checked.message, fieldErrors: checked.fieldErrors, values };
+  }
+  const tiers = await listShopPriceTiers(shopId);
+  if (!tiers.some((t) => t.priceVnd === checked.data.priceVnd)) {
+    const message = SET_MEAL_ERROR_MESSAGES["gia-khong-thuoc-muc"];
+    return { error: message, fieldErrors: { priceVnd: message }, values };
+  }
+
+  const image = await saveOptionalImage(formData);
+  if (!image.ok) {
+    return {
+      error: SET_MEAL_ERROR_MESSAGES["anh-khong-hop-le"],
+      fieldErrors: { image: image.message },
+      values,
+    };
+  }
+
+  const withImage = { ...input, imageName: image.name };
   const result =
     setMealId === null
-      ? await createSetMeal(shopId, input)
-      : await updateSetMeal(shopId, setMealId, input);
+      ? await createSetMeal(shopId, withImage)
+      : await updateSetMeal(shopId, setMealId, withImage);
   if (!result.ok) {
     return { error: result.message, fieldErrors: result.fieldErrors, values };
   }

@@ -7,15 +7,14 @@ import { UPLOAD_NAME_PATTERN } from "@/lib/upload";
  * giờ từ dữ liệu client gửi lên) và chỉ đụng tới món của đúng quán đó; món
  * của quán khác được xử lý như không tồn tại. Không có xóa cứng: "Ẩn món" chỉ
  * bật cờ `isHidden`, nên các đơn cũ vẫn giữ nguyên liên kết tới món.
+ *
+ * Món không có giá riêng: giá nằm ở suất (mức giá của quán). Cột `priceVnd`
+ * của món vẫn còn trong DB nhưng không được đọc hay ghi ở đây.
  */
 
-import {
-  DISH_DESCRIPTION_MAX,
-  DISH_NAME_MAX,
-  DISH_PRICE_MAX,
-} from "./format";
+import { DISH_DESCRIPTION_MAX, DISH_NAME_MAX } from "./format";
 
-export { DISH_DESCRIPTION_MAX, DISH_NAME_MAX, DISH_PRICE_MAX, formatPriceVnd } from "./format";
+export { DISH_DESCRIPTION_MAX, DISH_NAME_MAX, formatPriceVnd } from "./format";
 
 export type DishErrorCode =
   | "khong-tim-thay"
@@ -28,20 +27,17 @@ export const DISH_ERROR_MESSAGES: Readonly<Record<DishErrorCode, string>> = {
   "anh-khong-hop-le": "Ảnh món không hợp lệ.",
 };
 
-export type DishFieldName = "name" | "description" | "priceVnd" | "image";
+export type DishFieldName = "name" | "description" | "image";
 export type DishFieldErrors = Partial<Record<DishFieldName, string>>;
 
 export interface DishInput {
   name: string;
   description?: string | null;
-  /** Giá dạng chữ từ form, ví dụ "35000" hoặc "35.000". */
-  price: string;
 }
 
 export interface ValidatedDishInput {
   name: string;
   description: string | null;
-  priceVnd: number;
 }
 
 export type DishFailure = {
@@ -108,17 +104,10 @@ export function validateDishInput(raw: DishInput): DishValidationResult {
     fieldErrors.description = `Chú thích tối đa ${DISH_DESCRIPTION_MAX} ký tự.`;
   }
 
-  const priceVnd = parsePriceVnd(raw.price ?? "");
-  if ((raw.price ?? "").trim() === "") {
-    fieldErrors.priceVnd = "Vui lòng nhập giá.";
-  } else if (priceVnd === null || priceVnd <= 0 || priceVnd > DISH_PRICE_MAX) {
-    fieldErrors.priceVnd = `Giá phải là số nguyên dương, tối đa ${DISH_PRICE_MAX.toLocaleString("vi-VN")} đ.`;
-  }
-
   if (Object.keys(fieldErrors).length > 0) {
     return fail("du-lieu-khong-hop-le", fieldErrors);
   }
-  return { ok: true, data: { name, description, priceVnd: priceVnd! } };
+  return { ok: true, data: { name, description } };
 }
 
 /** Món đang hiện của quán (món đã ẩn không trả về). */
@@ -165,8 +154,9 @@ export async function createDish(
     if (!imageUrl) return fail("anh-khong-hop-le", { image: DISH_ERROR_MESSAGES["anh-khong-hop-le"] });
   }
 
+  const { name, description } = validated.data;
   const dish = await getDb(deps).dish.create({
-    data: { ...validated.data, imageUrl, shopId: shop },
+    data: { name, description, imageUrl, shopId: shop },
   });
   return { ok: true, dish };
 }
@@ -175,7 +165,7 @@ export async function createDish(
 async function updateOwnDish(
   shopId: string,
   dishId: string,
-  data: Partial<Pick<Dish, "name" | "description" | "priceVnd" | "imageUrl" | "isAvailable" | "isHidden">>,
+  data: Partial<Pick<Dish, "name" | "description" | "imageUrl" | "isAvailable" | "isHidden">>,
   deps?: DishDeps,
 ): Promise<DishResult> {
   const shop = cleanId(shopId);
@@ -202,7 +192,10 @@ export async function updateDish(
   const validated = validateDishInput(raw);
   if (!validated.ok) return validated;
 
-  const data: Parameters<typeof updateOwnDish>[2] = { ...validated.data };
+  const data: Parameters<typeof updateOwnDish>[2] = {
+    name: validated.data.name,
+    description: validated.data.description,
+  };
   if (options.imageName) {
     const imageUrl = imageUrlFromUploadName(options.imageName);
     if (!imageUrl) return fail("anh-khong-hop-le", { image: DISH_ERROR_MESSAGES["anh-khong-hop-le"] });

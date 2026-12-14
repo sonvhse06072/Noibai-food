@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useState, useTransition } from "react";
-import { formatPriceVnd } from "@/lib/quan/format";
 import { hideDishAction, setDishAvailabilityAction } from "./actions";
 
 export interface DishCardData {
@@ -10,7 +9,6 @@ export interface DishCardData {
   name: string;
   description: string | null;
   imageUrl: string | null;
-  priceVnd: number;
   isAvailable: boolean;
 }
 
@@ -72,7 +70,6 @@ export function DishCard({ dish }: { dish: DishCardData }) {
         {dish.description ? (
           <p className="line-clamp-2 break-words text-xs text-stone-600">{dish.description}</p>
         ) : null}
-        <p className="text-sm font-semibold text-amber-800">{formatPriceVnd(dish.priceVnd)}</p>
         {error ? (
           <p role="alert" className="text-xs text-red-700">
             {error}

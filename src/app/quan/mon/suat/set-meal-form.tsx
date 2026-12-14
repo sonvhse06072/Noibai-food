@@ -16,7 +16,6 @@ const inputClass =
 export interface SetMealDishOption {
   id: string;
   name: string;
-  priceVnd: number;
   isAvailable: boolean;
 }
 
@@ -25,10 +24,20 @@ export interface SetMealFormProps {
   setMealId?: string;
   /** Chỉ món đang hiện của chính quán (lọc ở server). */
   dishes: SetMealDishOption[];
+  /** Các mức giá còn hiệu lực của quán (đồng), tăng dần. */
+  priceTiers: number[];
+  currentImageUrl?: string | null;
   initialValues?: Partial<SetMealFormValues>;
 }
 
-export function SetMealForm({ mode, setMealId, dishes, initialValues }: SetMealFormProps) {
+export function SetMealForm({
+  mode,
+  setMealId,
+  dishes,
+  priceTiers,
+  currentImageUrl,
+  initialValues,
+}: SetMealFormProps) {
   const initialState: SetMealFormState = {
     error: null,
     fieldErrors: {},
@@ -98,12 +107,11 @@ export function SetMealForm({ mode, setMealId, dishes, initialValues }: SetMealF
                   <span className="min-w-0 flex-1 break-words text-base text-stone-900">
                     {dish.name}
                   </span>
-                  <span className="shrink-0 text-right text-xs text-stone-600">
-                    {formatPriceVnd(dish.priceVnd)}
-                    {!dish.isAvailable ? (
-                      <span className="block font-semibold text-red-700">Hết món</span>
-                    ) : null}
-                  </span>
+                  {!dish.isAvailable ? (
+                    <span className="shrink-0 text-right text-xs font-semibold text-red-700">
+                      Hết món
+                    </span>
+                  ) : null}
                 </label>
               </li>
             ))}
@@ -116,20 +124,64 @@ export function SetMealForm({ mode, setMealId, dishes, initialValues }: SetMealF
 
       <div>
         <label htmlFor="set-meal-price" className="text-sm font-medium text-stone-700">
-          Giá suất (đồng) <span className="text-red-600">*</span>
+          Giá suất <span className="text-red-600">*</span>
         </label>
-        <input
+        {priceTiers.length === 0 ? (
+          <p className="mt-1 text-sm text-stone-600">
+            Quán chưa có mức giá nào.{" "}
+            <Link href="/quan/mon/gia" className="font-semibold text-amber-800 underline">
+              Thêm mức giá
+            </Link>{" "}
+            trước khi tạo suất.
+          </p>
+        ) : null}
+        <select
           id="set-meal-price"
           name="price"
-          type="text"
-          inputMode="numeric"
           required
-          defaultValue={state.values.price}
-          placeholder="Ví dụ: 55000"
+          key={state.values.price}
+          defaultValue={
+            priceTiers.some((p) => String(p) === state.values.price) ? state.values.price : ""
+          }
           className={inputClass}
-        />
+        >
+          <option value="">Chọn mức giá</option>
+          {priceTiers.map((price) => (
+            <option key={price} value={String(price)}>
+              {formatPriceVnd(price)}
+            </option>
+          ))}
+        </select>
         {state.fieldErrors.priceVnd ? (
           <p className="mt-1 text-sm text-red-700">{state.fieldErrors.priceVnd}</p>
+        ) : null}
+      </div>
+
+      <div>
+        <label htmlFor="set-meal-image" className="text-sm font-medium text-stone-700">
+          Ảnh suất
+        </label>
+        {currentImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={currentImageUrl}
+            alt="Ảnh hiện tại"
+            className="mt-1 h-24 w-24 rounded-xl border border-stone-200 object-cover"
+          />
+        ) : null}
+        <input
+          id="set-meal-image"
+          name="image"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="mt-1 block min-h-[44px] w-full max-w-full text-sm text-stone-700 file:mr-3 file:min-h-[44px] file:rounded-lg file:border-0 file:bg-amber-100 file:px-3 file:font-semibold file:text-amber-900"
+        />
+        <p className="mt-1 text-xs text-stone-500">
+          JPEG, PNG hoặc WebP, tối đa 5 MB.
+          {mode === "edit" ? " Để trống để giữ ảnh hiện tại." : " Có thể để trống."}
+        </p>
+        {state.fieldErrors.image ? (
+          <p className="mt-1 text-sm text-red-700">{state.fieldErrors.image}</p>
         ) : null}
       </div>
 

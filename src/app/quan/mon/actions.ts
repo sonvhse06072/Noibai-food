@@ -20,7 +20,6 @@ import { saveUploadedImage } from "@/lib/upload";
 export interface DishFormValues {
   name: string;
   description: string;
-  price: string;
 }
 
 export interface DishFormState {
@@ -53,7 +52,6 @@ function readValues(formData: FormData): DishFormValues {
   return {
     name: readString(formData, "name"),
     description: readString(formData, "description"),
-    price: readString(formData, "price"),
   };
 }
 
@@ -76,7 +74,7 @@ async function saveDish(
 ): Promise<DishFormState> {
   const shopId = await sellerShopIdOrRedirect();
   const values = readValues(formData);
-  const input = { name: values.name, description: values.description, price: values.price };
+  const input = { name: values.name, description: values.description };
 
   if (mode.kind === "update") {
     // Kiểm tra món tồn tại, đang hiện và thuộc đúng quán trước khi lưu ảnh.

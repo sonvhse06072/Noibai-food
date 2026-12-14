@@ -127,6 +127,32 @@ describe("luồng SSE", () => {
       vi.useRealTimers();
     }
   });
+
+  it("phiên hết hiệu lực ở nhịp heartbeat thì đóng luồng và hủy đăng ký", async () => {
+    vi.useFakeTimers();
+    try {
+      let valid = true;
+      const stream = createShopEventStream({
+        shopId: "s-check",
+        heartbeatMs: 1000,
+        checkSession: async () => valid,
+      });
+      const reader = stream.getReader();
+      await readBlocks(reader, 2);
+      await vi.advanceTimersByTimeAsync(1000);
+      const [ping] = await readBlocks(reader, 1);
+      expect(parseBlock(ping).event).toBe("ping");
+      expect(shopListenerCount("s-check")).toBe(1);
+
+      valid = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shopListenerCount("s-check")).toBe(0);
+      const end = await reader.read();
+      expect(end.done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("GET /api/quan/events", () => {

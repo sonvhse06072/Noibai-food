@@ -19,6 +19,7 @@ let shopId = "";
 let otherShopId = "";
 let username = "";
 let saved: { mealType: MealType; startTime: string; endTime: string }[] = [];
+let snapshotted = false;
 
 function hhmm(minutes: number): string {
   const m = Math.max(0, Math.min(23 * 60 + 59, minutes));
@@ -102,6 +103,7 @@ test.describe("nút Nhận đơn / Đóng đơn (cần database)", () => {
       startTime: r.startTime,
       endTime: r.endTime,
     }));
+    snapshotted = true;
     const id = randomBytes(4).toString("hex");
     username = `e2e-mt-${id}`;
     const shop = await prisma.shop.create({ data: { slug: `e2e-mt-${id}`, name: `Quán ${id}` } });
@@ -124,13 +126,33 @@ test.describe("nút Nhận đơn / Đóng đơn (cần database)", () => {
 
   test.afterAll(async () => {
     if (!prisma) return;
-    await prisma.mealWindow.deleteMany();
-    if (saved.length > 0) await prisma.mealWindow.createMany({ data: saved });
-    await prisma.shopMeal.deleteMany({ where: { shopId: { in: [shopId, otherShopId] } } });
-    await prisma.account.deleteMany({ where: { id: accountId } });
-    await prisma.shop.deleteMany({ where: { id: { in: [shopId, otherShopId] } } });
-    await prisma.loginAttempt.deleteMany({ where: { identifier: username } });
-    await prisma.$disconnect();
+    try {
+      if (snapshotted) {
+        if (saved.length > 0) {
+          await prisma.$transaction([
+            prisma.mealWindow.deleteMany(),
+            prisma.mealWindow.createMany({ data: saved }),
+          ]);
+        } else {
+          await prisma.mealWindow.deleteMany();
+        }
+      }
+      const shopIds = [shopId, otherShopId].filter(Boolean);
+      if (shopIds.length > 0) {
+        await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
+      }
+      if (accountId) {
+        await prisma.account.deleteMany({ where: { id: accountId } });
+      }
+      if (shopIds.length > 0) {
+        await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
+      }
+      if (username) {
+        await prisma.loginAttempt.deleteMany({ where: { identifier: username } });
+      }
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   test("ngoài khung giờ không thấy nút Nhận đơn", async ({ page }) => {

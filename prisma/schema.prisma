@@ -187,6 +187,8 @@ model Order {
   phoneNormalized String
   customerNote    String?
   totalVnd        Int
+  /// Set when a merged order moved to the delivery point of a later placement.
+  deliveryChanged Boolean       @default(false)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -196,6 +198,7 @@ model Order {
   @@index([shopId, status])
   @@index([shopId, createdAt])
   @@index([shopMealId])
+  @@index([shopMealId, phoneNormalized, status])
   @@index([deliveryPointId])
   @@index([phoneNormalized])
   @@index([createdAt])

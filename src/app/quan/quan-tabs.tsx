@@ -8,7 +8,7 @@ const TABS = [
   { href: "/quan/don", label: "Đơn" },
 ];
 
-export function QuanTabs() {
+export function QuanTabs({ unseenOrders = 0 }: { unseenOrders?: number }) {
   const pathname = usePathname();
   return (
     <nav aria-label="Điều hướng quán" className="flex border-b border-stone-200 bg-white">
@@ -26,6 +26,17 @@ export function QuanTabs() {
             }`}
           >
             {tab.label}
+            {tab.href === "/quan/don" && unseenOrders > 0 ? (
+              <span
+                data-testid="unseen-orders-count"
+                data-count={unseenOrders}
+                title={`${unseenOrders} đơn chưa xem`}
+                className="ml-2 inline-flex min-w-[1.5rem] items-center justify-center rounded-full bg-red-600 px-1.5 text-sm font-bold text-white"
+              >
+                {unseenOrders > 99 ? "99+" : unseenOrders}
+                <span className="sr-only"> đơn chưa xem</span>
+              </span>
+            ) : null}
           </Link>
         );
       })}

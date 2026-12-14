@@ -3,12 +3,13 @@ import Link from "next/link";
 const ITEMS = [
   { key: "mon", href: "/quan/mon", label: "Món lẻ" },
   { key: "suat", href: "/quan/mon/suat", label: "Suất mẫu" },
+  { key: "gia", href: "/quan/mon/gia", label: "Mức giá" },
 ] as const;
 
-/** Chuyển giữa "Món lẻ" và "Suất mẫu" bên trong tab Món. */
+/** Chuyển giữa "Món lẻ", "Suất mẫu" và "Mức giá" bên trong tab Món. */
 export function MenuSubnav({ active }: { active: (typeof ITEMS)[number]["key"] }) {
   return (
-    <nav aria-label="Mục trong tab Món" className="grid grid-cols-2 gap-1 rounded-xl bg-stone-200 p-1">
+    <nav aria-label="Mục trong tab Món" className="grid grid-cols-3 gap-1 rounded-xl bg-stone-200 p-1">
       {ITEMS.map((item) => {
         const isActive = item.key === active;
         return (

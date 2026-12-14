@@ -1,0 +1,222 @@
+import { randomBytes } from "node:crypto";
+import { MealType, OrderStatus, PrismaClient } from "@prisma/client";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { soldWindowStart } from "../src/lib/khach/shops";
+
+/* ---------- Không cần database ---------- */
+
+test.describe("trang khách không cần đăng nhập", () => {
+  test("/quan/<id> không chuyển về /dang-nhap, các trang quán vẫn bị chặn", async ({ page }) => {
+    await page.goto("/quan/cnotexistingshopid0000000");
+    await expect(page).toHaveURL(/\/quan\/cnotexistingshopid0000000$/);
+    await page.goto("/quan/mon");
+    await expect(page).toHaveURL(/\/dang-nhap$/);
+  });
+});
+
+/* ---------- Cần database (bỏ qua nếu không có DATABASE_URL) ---------- */
+
+const hasDb = Boolean(process.env.DATABASE_URL);
+const prisma = hasDb ? new PrismaClient() : null;
+const tag = randomBytes(4).toString("hex");
+
+const ids = {
+  shopOpen: "",
+  shopLocked: "",
+  deliveryPoint: "",
+  shopMeal: "",
+  dishOk: "",
+  dishSoldOut: "",
+  dishHidden: "",
+  setOk: "",
+  setSoldOut: "",
+  setHiddenDish: "",
+  setHidden: "",
+};
+
+async function expectNoHorizontalScroll(page: Page) {
+  const { sw, cw } = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    cw: document.documentElement.clientWidth,
+  }));
+  expect(sw).toBeLessThanOrEqual(cw);
+}
+
+async function expectTouchSize(el: Locator) {
+  const box = await el.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+}
+
+async function opacity(el: Locator): Promise<number> {
+  return Number(await el.evaluate((n) => getComputedStyle(n).opacity));
+}
+
+test.describe("trang khách: danh sách quán và menu (cần database)", () => {
+  test.skip(!hasDb, "DATABASE_URL chưa được đặt");
+
+  test.beforeAll(async () => {
+    if (!prisma) return;
+    const db = prisma;
+    ids.shopOpen = (
+      await db.shop.create({
+        data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`, theme: "emerald" },
+      })
+    ).id;
+    ids.shopLocked = (
+      await db.shop.create({
+        data: { slug: `e2e-kh-x-${tag}`, name: `Quán khóa ${tag}`, isLocked: true },
+      })
+    ).id;
+    ids.deliveryPoint = (await db.deliveryPoint.create({ data: { name: `Điểm e2e-kh ${tag}` } })).id;
+    const now = new Date();
+    ids.shopMeal = (
+      await db.shopMeal.create({
+        data: {
+          shopId: ids.shopOpen,
+          // Ngày cũ, đã đóng: quán vẫn "chưa nhận đơn" ở bữa hiện tại.
+          serviceDate: new Date(Date.UTC(2026, 0, 3)),
+          mealType: MealType.LUNCH,
+          openAt: now,
+          closeAt: now,
+          isOpen: false,
+        },
+      })
+    ).id;
+
+    // Đơn: đúng mốc 00:00 VN của ngày thứ 7 (tính), 1 giây trước mốc (không
+    // tính), đơn hủy hôm nay (không tính), đơn đã giao hôm nay (tính).
+    const start = soldWindowStart(now);
+    const orders: Array<[Date, OrderStatus, number]> = [
+      [start, OrderStatus.NEW, 3],
+      [new Date(start.getTime() - 1000), OrderStatus.SHIPPED, 50],
+      [now, OrderStatus.CANCELLED, 40],
+      [now, OrderStatus.SHIPPED, 2],
+    ];
+    for (const [i, [createdAt, status, quantity]] of orders.entries()) {
+      await db.order.create({
+        data: {
+          code: `E2EKH${tag}${i}`,
+          shopId: ids.shopOpen,
+          shopMealId: ids.shopMeal,
+          deliveryPointId: ids.deliveryPoint,
+          phoneNormalized: "0912345678",
+          totalVnd: 10000 * quantity,
+          status,
+          createdAt,
+          items: {
+            create: {
+              ordererName: "Khách",
+              itemName: "Món",
+              unitPriceVnd: 10000,
+              quantity,
+            },
+          },
+        },
+      });
+    }
+
+    const dish = (name: string, extra: { isAvailable?: boolean; isHidden?: boolean } = {}) =>
+      db.dish.create({ data: { shopId: ids.shopOpen, name: `${name} ${tag}`, priceVnd: 30000, ...extra } });
+    ids.dishOk = (await dish("Cơm rang")).id;
+    ids.dishSoldOut = (await dish("Gà luộc", { isAvailable: false })).id;
+    ids.dishHidden = (await dish("Canh cua", { isHidden: true })).id;
+    const setMeal = (name: string, dishIds: string[], isHidden = false) =>
+      db.setMeal.create({
+        data: {
+          shopId: ids.shopOpen,
+          name: `${name} ${tag}`,
+          priceVnd: 45000,
+          isHidden,
+          items: { create: dishIds.map((dishId) => ({ dishId })) },
+        },
+      });
+    ids.setOk = (await setMeal("Suất rang", [ids.dishOk])).id;
+    ids.setSoldOut = (await setMeal("Suất gà", [ids.dishOk, ids.dishSoldOut])).id;
+    ids.setHiddenDish = (await setMeal("Suất canh", [ids.dishOk, ids.dishHidden])).id;
+    ids.setHidden = (await setMeal("Suất đã ẩn", [ids.dishOk], true)).id;
+  });
+
+  test.afterAll(async () => {
+    if (!prisma) return;
+    await prisma.order.deleteMany({ where: { shopId: { in: [ids.shopOpen, ids.shopLocked] } } });
+    await prisma.shopMeal.deleteMany({ where: { id: ids.shopMeal } });
+    await prisma.deliveryPoint.deleteMany({ where: { id: ids.deliveryPoint } });
+    await prisma.shop.deleteMany({ where: { id: { in: [ids.shopOpen, ids.shopLocked] } } });
+    await prisma.$disconnect();
+  });
+
+  test("danh sách: chủ đề, số suất 7 ngày, quán khóa ẩn, 'Quán chưa nhận đơn'; 360px", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const item = page.locator(`li[data-shop-id="${ids.shopOpen}"]`);
+    await expect(item.getByRole("heading", { name: `Quán khách A ${tag}` })).toBeVisible();
+    await expect(item).toHaveAttribute("data-theme", "emerald");
+    await expect(item.getByText("Xanh lá", { exact: true })).toBeVisible();
+    // 3 (đúng mốc 00:00 VN) + 2 (hôm nay); bỏ đơn hủy và đơn trước mốc.
+    await expect(item.getByTestId("sold-7d")).toHaveText("Đã bán 5 suất / 7 ngày");
+    await expect(item.getByText("Quán chưa nhận đơn")).toBeVisible();
+
+    await expect(page.locator(`li[data-shop-id="${ids.shopLocked}"]`)).toHaveCount(0);
+    await expect(page.getByText(`Quán khóa ${tag}`)).toHaveCount(0);
+
+    expect(page.viewportSize()?.width).toBe(360);
+    await expectNoHorizontalScroll(page);
+    await expectTouchSize(item.getByRole("link"));
+
+    await item.getByRole("link").click();
+    await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}$`));
+  });
+
+  test("trang quán: món/suất hiện, món hết/ẩn và suất chứa chúng bị mờ; 360px", async ({ page }) => {
+    await page.context().clearCookies();
+    await page.goto(`/quan/${ids.shopOpen}`);
+    await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}$`));
+    await expect(page.getByRole("heading", { level: 1, name: `Quán khách A ${tag}` })).toBeVisible();
+    await expect(page.getByText("Quán chưa nhận đơn")).toBeVisible();
+
+    const dishCard = (id: string) => page.locator(`li[data-dish-id="${id}"]`);
+    const setCard = (id: string) => page.locator(`li[data-set-meal-id="${id}"]`);
+
+    await expect(dishCard(ids.dishOk).getByRole("heading", { name: `Cơm rang ${tag}` })).toBeVisible();
+    await expect(dishCard(ids.dishOk).getByText(/30\.000\s*đ/)).toBeVisible();
+    await expect(dishCard(ids.dishOk)).toHaveAttribute("data-orderable", "true");
+    expect(await opacity(dishCard(ids.dishOk))).toBe(1);
+
+    for (const id of [ids.dishSoldOut, ids.dishHidden]) {
+      await expect(dishCard(id)).toBeVisible();
+      await expect(dishCard(id)).toHaveAttribute("data-orderable", "false");
+      expect(await opacity(dishCard(id))).toBeLessThan(1);
+    }
+    await expect(dishCard(ids.dishSoldOut).getByText("Hết món")).toBeVisible();
+    await expect(dishCard(ids.dishHidden).getByText("Ngừng bán")).toBeVisible();
+
+    await expect(setCard(ids.setOk).getByRole("heading", { name: `Suất rang ${tag}` })).toBeVisible();
+    await expect(setCard(ids.setOk).getByText(/45\.000\s*đ/)).toBeVisible();
+    await expect(setCard(ids.setOk)).toHaveAttribute("data-orderable", "true");
+    expect(await opacity(setCard(ids.setOk))).toBe(1);
+    for (const id of [ids.setSoldOut, ids.setHiddenDish]) {
+      await expect(setCard(id)).toBeVisible();
+      await expect(setCard(id)).toHaveAttribute("data-orderable", "false");
+      expect(await opacity(setCard(id))).toBeLessThan(1);
+    }
+    await expect(setCard(ids.setHidden)).toHaveCount(0);
+
+    // Chỉ xem: chưa có nút đặt.
+    await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
+
+    await expectNoHorizontalScroll(page);
+    await expectTouchSize(page.getByRole("link", { name: "← Tất cả quán" }));
+    await expectTouchSize(page.getByRole("link", { name: "Nội Bài Food" }));
+  });
+
+  test("quán khóa và id không tồn tại hiện 'Không tìm thấy quán'", async ({ page }) => {
+    for (const id of [ids.shopLocked, "cnotexistingshopid0000000"]) {
+      const res = await page.goto(`/quan/${id}`);
+      expect(res?.status()).toBe(404);
+      await expect(page.getByRole("heading", { name: "Không tìm thấy quán" })).toBeVisible();
+      await expectNoHorizontalScroll(page);
+    }
+  });
+});

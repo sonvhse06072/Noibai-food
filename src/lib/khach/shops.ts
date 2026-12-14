@@ -1,0 +1,122 @@
+import { MealType as DbMealType, OrderStatus, type PrismaClient } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import { getMealWindows } from "@/lib/admin/meal-windows";
+import { getCurrentMeal, getVnDate, type MealType } from "@/lib/time";
+
+/**
+ * Dữ liệu cho trang khách (không cần đăng nhập). Quán bị khóa (`isLocked`)
+ * được xử lý như không tồn tại.
+ */
+
+export type KhachShopDb = Pick<PrismaClient, "shop" | "order" | "mealWindow" | "shopMeal">;
+
+export interface KhachDeps {
+  db?: KhachShopDb;
+  now?: () => Date;
+}
+
+export interface KhachShopSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  theme: string;
+  /** Tổng số phần (quantity) đã bán trong 7 ngày VN gần nhất, không tính đơn hủy. */
+  soldLast7Days: number;
+  /** Quán đang mở nhận đơn bữa hiện tại. */
+  isAcceptingOrders: boolean;
+}
+
+/** Số ngày lịch (giờ VN) tính số suất bán, gồm cả hôm nay. */
+export const SOLD_WINDOW_DAYS = 7;
+
+const DB_MEAL: Record<MealType, DbMealType> = {
+  lunch: DbMealType.LUNCH,
+  dinner: DbMealType.DINNER,
+};
+
+function resolve(deps?: KhachDeps) {
+  return { db: deps?.db ?? prisma, now: deps?.now ?? (() => new Date()) };
+}
+
+/** 00:00 giờ VN (UTC+7, không có giờ mùa hè) của ngày VN cách hôm nay `daysAgo` ngày. */
+export function vnDayStart(now: Date, daysAgo = 0): Date {
+  const midnight = new Date(`${getVnDate(now)}T00:00:00.000+07:00`);
+  return new Date(midnight.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+}
+
+/** Mốc bắt đầu tính "7 ngày gần nhất": 00:00 giờ VN của ngày (hôm nay − 6). */
+export function soldWindowStart(now: Date): Date {
+  return vnDayStart(now, SOLD_WINDOW_DAYS - 1);
+}
+
+/** Postgres DATE của ngày VN chứa `now`. */
+function vnServiceDate(now: Date): Date {
+  return new Date(`${getVnDate(now)}T00:00:00.000Z`);
+}
+
+/** Số suất bán 7 ngày gần nhất theo quán (đơn CANCELLED không tính). */
+export async function countSoldLast7Days(
+  shopIds: string[],
+  deps?: KhachDeps,
+): Promise<Map<string, number>> {
+  const { db, now } = resolve(deps);
+  const result = new Map<string, number>(shopIds.map((id) => [id, 0]));
+  if (shopIds.length === 0) return result;
+  const orders = await db.order.findMany({
+    where: {
+      shopId: { in: shopIds },
+      status: { not: OrderStatus.CANCELLED },
+      createdAt: { gte: soldWindowStart(now()) },
+    },
+    select: { shopId: true, items: { select: { quantity: true } } },
+  });
+  for (const order of orders) {
+    const qty = order.items.reduce((sum, item) => sum + item.quantity, 0);
+    result.set(order.shopId, (result.get(order.shopId) ?? 0) + qty);
+  }
+  return result;
+}
+
+/** Id các quán (trong `shopIds`) đang mở nhận đơn cho bữa hiện tại. */
+export async function findAcceptingShopIds(
+  shopIds: string[],
+  deps?: KhachDeps,
+): Promise<Set<string>> {
+  const { db, now } = resolve(deps);
+  if (shopIds.length === 0) return new Set();
+  const current = now();
+  const meal = getCurrentMeal(current, await getMealWindows({ db }));
+  if (!meal) return new Set();
+  const rows = await db.shopMeal.findMany({
+    where: {
+      shopId: { in: shopIds },
+      serviceDate: vnServiceDate(current),
+      mealType: DB_MEAL[meal],
+      isOpen: true,
+      closeAt: { gt: current },
+    },
+    select: { shopId: true },
+  });
+  return new Set(rows.map((r) => r.shopId));
+}
+
+/** Danh sách quán cho khách: bỏ quán khóa, kèm số suất 7 ngày và trạng thái nhận đơn. */
+export async function listKhachShops(deps?: KhachDeps): Promise<KhachShopSummary[]> {
+  const { db } = resolve(deps);
+  const shops = await db.shop.findMany({
+    where: { isLocked: false },
+    select: { id: true, name: true, description: true, imageUrl: true, theme: true },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
+  const ids = shops.map((s) => s.id);
+  const [sold, accepting] = await Promise.all([
+    countSoldLast7Days(ids, deps),
+    findAcceptingShopIds(ids, deps),
+  ]);
+  return shops.map((s) => ({
+    ...s,
+    soldLast7Days: sold.get(s.id) ?? 0,
+    isAcceptingOrders: accepting.has(s.id),
+  }));
+}

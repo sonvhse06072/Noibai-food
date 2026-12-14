@@ -106,7 +106,7 @@ async function seedCart(page: Page, shopId: string, lines: SeedLine[]) {
   await page.goto(`/quan/${shopId}`);
   await page.evaluate(
     ([id, value]) => localStorage.setItem(`cart:${id}`, value),
-    [shopId, JSON.stringify({ v: 1, lines })] as const,
+    [shopId, JSON.stringify({ v: 2, lines })] as const,
   );
 }
 

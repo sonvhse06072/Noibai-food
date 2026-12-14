@@ -13,7 +13,12 @@ const NAME_MAX = 200;
 /** Ghi chú tối đa cho mỗi suất (khớp ORDER_NOTE_MAX của server). */
 export const NOTE_MAX = 200;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const STORAGE_VERSION = 1;
+/**
+ * Phiên bản định dạng lưu. 2: có mức giá (priceTierId) và ghi chú. Giỏ lưu với
+ * phiên bản khác bị bỏ khi đọc (giỏ cũ có suất tự chọn không mức giá sẽ bị từ
+ * chối lúc đặt đơn).
+ */
+export const CART_STORAGE_VERSION = 2;
 
 export interface CartSetLine {
   kind: "set";
@@ -87,11 +92,18 @@ export function cartTotalVnd(cart: Cart): number {
   return cart.lines.reduce((sum, l) => sum + lineTotalVnd(l), 0);
 }
 
-/** Chuẩn hóa ghi chú: trim; rỗng = không có; quá dài = null (không hợp lệ). */
+/**
+ * Chuẩn hóa ghi chú (giống server): xuống dòng thành dấu cách, bỏ ký tự điều khiển
+ * (U+0000–U+001F, U+007F), trim; rỗng = không có; quá dài = null (không hợp lệ).
+ */
 export function normalizeNote(value: unknown): { note?: string } | null {
   if (value === undefined || value === null) return {};
   if (typeof value !== "string") return null;
-  const note = value.trim();
+  const note = value
+    .replace(/\r\n|\n/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .trim();
   if (note.length > NOTE_MAX) return null;
   return note ? { note } : {};
 }
@@ -223,13 +235,22 @@ function defaultStorage(): CartStorage | null {
   }
 }
 
-/** Đọc giỏ của quán; dữ liệu hỏng hoặc không đọc được thì trả giỏ rỗng. */
+/**
+ * Đọc giỏ của quán; dữ liệu hỏng hoặc không đọc được thì trả giỏ rỗng. Giỏ lưu
+ * bằng phiên bản cũ (khác CART_STORAGE_VERSION) bị bỏ và xóa khỏi storage.
+ */
 export function loadCart(shopId: string, storage: CartStorage | null = defaultStorage()): Cart {
   if (!storage || !isValidShopId(shopId)) return emptyCart();
   try {
-    const text = storage.getItem(cartStorageKey(shopId));
+    const key = cartStorageKey(shopId);
+    const text = storage.getItem(key);
     if (!text) return emptyCart();
-    return parseCart(JSON.parse(text));
+    const data: unknown = JSON.parse(text);
+    if (!data || typeof data !== "object" || (data as { v?: unknown }).v !== CART_STORAGE_VERSION) {
+      storage.removeItem(key);
+      return emptyCart();
+    }
+    return parseCart(data);
   } catch {
     return emptyCart();
   }
@@ -245,7 +266,7 @@ export function saveCart(
   try {
     const key = cartStorageKey(shopId);
     if (cart.lines.length === 0) storage.removeItem(key);
-    else storage.setItem(key, JSON.stringify({ v: STORAGE_VERSION, lines: cart.lines }));
+    else storage.setItem(key, JSON.stringify({ v: CART_STORAGE_VERSION, lines: cart.lines }));
     return true;
   } catch {
     return false;

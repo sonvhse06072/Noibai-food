@@ -328,4 +328,66 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
       Array.from({ length: n }, (_, i) => `Suất ${i}`).sort(),
     );
   });
+
+  it("quán có mức giá: suất tự chọn thiếu priceTierId bị từ chối, không ghi gì", async () => {
+    const phone = newPhone();
+    // Giá món: cơm 10.000 < mức thấp nhất 35.000 — không được lách bằng cách bỏ mức giá.
+    const r = await placeOrder(input(phone, { lines: [{ dishIds: [ids.rice], quantity: 1 }] }), deps());
+    expect(r).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+    expect(await prisma.order.count({ where: { phoneNormalized: phone } })).toBe(0);
+    expect(await prisma.knownPhone.count({ where: { phoneNormalized: phone } })).toBe(0);
+  });
+
+  it("quán chưa có mức giá còn hiệu lực: suất tự chọn không mức giá tính tổng giá món", async () => {
+    const phone = newPhone();
+    const active = await prisma.shopPriceTier.findMany({
+      where: { shopId: ids.shop, deletedAt: null },
+      select: { id: true },
+    });
+    const activeIds = active.map((t) => t.id);
+    await prisma.shopPriceTier.updateMany({
+      where: { id: { in: activeIds } },
+      data: { deletedAt: new Date() },
+    });
+    try {
+      const r = await placeOrder(
+        input(phone, { lines: [{ dishIds: [ids.rice, ids.pork], quantity: 2 }] }),
+        deps(),
+      );
+      expect(r).toMatchObject({ ok: true, totalVnd: 2 * (10000 + 25000) });
+      const item = await prisma.orderItem.findFirstOrThrow({
+        where: { order: { phoneNormalized: phone } },
+      });
+      expect(item).toMatchObject({ unitPriceVnd: 35000, quantity: 2 });
+
+      // Món chưa có giá thì không bán theo đường này.
+      await prisma.dish.update({ where: { id: ids.pork }, data: { priceVnd: null } });
+      const phone2 = newPhone();
+      const r2 = await placeOrder(
+        input(phone2, { lines: [{ dishIds: [ids.pork], quantity: 1 }] }),
+        deps(),
+      );
+      expect(r2).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Thịt kho"] });
+      expect(await prisma.order.count({ where: { phoneNormalized: phone2 } })).toBe(0);
+    } finally {
+      await prisma.dish.update({ where: { id: ids.pork }, data: { priceVnd: 25000 } });
+      await prisma.shopPriceTier.updateMany({
+        where: { id: { in: activeIds } },
+        data: { deletedAt: null },
+      });
+    }
+  });
+
+  it("ghi chú: ký tự điều khiển bị bỏ, xuống dòng thành dấu cách", async () => {
+    const phone = newPhone();
+    const r = await placeOrder(
+      input(phone, {
+        lines: [{ setMealId: ids.set, quantity: 1, note: "Ít\u0000 cơm\nkhông\u007F hành\u001B" }],
+      }),
+      deps(),
+    );
+    expect(r.ok).toBe(true);
+    const item = await prisma.orderItem.findFirstOrThrow({ where: { order: { phoneNormalized: phone } } });
+    expect(item.note).toBe("Ít cơm không hành");
+  });
 });

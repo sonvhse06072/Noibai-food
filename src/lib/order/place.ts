@@ -106,7 +106,7 @@ export interface PlaceOrderTx {
   deliveryPoint: Pick<PrismaClient["deliveryPoint"], "findUnique">;
   setMeal: Pick<PrismaClient["setMeal"], "findMany">;
   dish: Pick<PrismaClient["dish"], "findMany">;
-  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
+  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany" | "findFirst">;
   order: Pick<PrismaClient["order"], "findFirst" | "create" | "update">;
   orderItem: Pick<PrismaClient["orderItem"], "createMany">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
@@ -157,11 +157,18 @@ function cleanId(value: unknown): string | null {
   return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
 }
 
-/** Ghi chú đã trim; chuỗi rỗng = không có ghi chú. */
+/**
+ * Ghi chú: xuống dòng thành dấu cách, bỏ ký tự điều khiển (U+0000–U+001F, U+007F),
+ * trim, rồi mới kiểm độ dài. Chuỗi rỗng = không có ghi chú.
+ */
 function cleanNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
   if (value === undefined || value === null) return { ok: true, note: null };
   if (typeof value !== "string") return { ok: false };
-  const note = value.trim();
+  const note = value
+    .replace(/\r\n|\n/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .trim();
   if (note.length > ORDER_NOTE_MAX) return { ok: false };
   return { ok: true, note: note.length > 0 ? note : null };
 }
@@ -171,7 +178,7 @@ type ValidLine =
   | {
       kind: "custom";
       dishIds: string[];
-      /** null = dòng kiểu cũ (giỏ tạo trước khi có mức giá). */
+      /** null = dòng kiểu cũ: chỉ nhận khi quán chưa có mức giá nào còn hiệu lực. */
       priceTierId: string | null;
       quantity: number;
       note: string | null;
@@ -375,6 +382,18 @@ async function loadPriceTiers(
   return new Map(tiers.map((t) => [t.id, t.priceVnd]));
 }
 
+/** Quán có ít nhất một mức giá còn hiệu lực (đọc trong cùng transaction). */
+async function shopHasActiveTier(
+  tx: Pick<PlaceOrderTx, "shopPriceTier">,
+  shopId: string,
+): Promise<boolean> {
+  const tier = await tx.shopPriceTier.findFirst({
+    where: { shopId, deletedAt: null },
+    select: { id: true },
+  });
+  return tier !== null;
+}
+
 /**
  * Tính giá từ DB cho từng dòng. Suất mẫu lấy giá suất; suất tự chọn lấy giá của
  * mức giá (không đọc giá món). Trả lỗi ITEM_NOT_FOUND nếu id không thuộc quán,
@@ -390,6 +409,14 @@ async function priceLines(
   if (lines.some((line) => !hasAll(line, catalog))) return fail("ITEM_NOT_FOUND");
   const tierPrice = await loadPriceTiers(tx, shopId, lines);
   if (lines.some((l) => l.kind === "custom" && l.priceTierId && !tierPrice.has(l.priceTierId))) {
+    return fail("PRICE_TIER_NOT_FOUND");
+  }
+  // Quán đã có mức giá thì suất tự chọn bắt buộc chọn mức giá: không cho bỏ
+  // priceTierId để tính theo giá món (có thể rẻ hơn mức thấp nhất).
+  if (
+    lines.some((l) => l.kind === "custom" && !l.priceTierId) &&
+    (await shopHasActiveTier(tx, shopId))
+  ) {
     return fail("PRICE_TIER_NOT_FOUND");
   }
 
@@ -416,8 +443,8 @@ async function priceLines(
       if (line.priceTierId) {
         unitPriceVnd = tierPrice.get(line.priceTierId)!;
       } else {
-        // Dòng kiểu cũ (giỏ chưa có mức giá): cộng giá món như trước. Món chưa
-        // có giá thì không bán theo cách này, tránh suất 0 đ.
+        // Quán chưa có mức giá nào: cộng giá món như trước. Món chưa có giá thì
+        // không bán theo cách này, tránh suất 0 đ.
         for (const d of picked) {
           if (d.priceVnd === null && !unavailable.includes(d.name)) unavailable.push(d.name);
         }

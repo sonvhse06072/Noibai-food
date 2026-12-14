@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CART_MAX_PORTIONS,
+  CART_STORAGE_VERSION,
   addToCart,
   cartPortions,
   cartStorageKey,
@@ -119,6 +120,21 @@ describe("mức giá và ghi chú", () => {
     expect(cartTotalVnd(cart)).toBe(35000 + 45000 + 2 * 35000 + 2 * 45000);
   });
 
+  it("ghi chú: xuống dòng thành dấu cách, bỏ ký tự điều khiển trước khi kiểm độ dài", () => {
+    let cart = add(emptyCart(), { ...setA, note: "Ít cơm\nnhiều rau\r\nkhông hành" }, 1);
+    cart = add(cart, { ...setB, note: "a\u0000b\u0007c\td\u001Fe\u007Ff" }, 1);
+    cart = add(cart, { ...custom, note: "x".repeat(NOTE_MAX) + "\u0000".repeat(20) }, 1);
+    cart = add(cart, { ...setA, note: "\u0001\u007F\n" }, 1);
+    expect(cart.lines.map((l) => l.note)).toEqual([
+      "Ít cơm nhiều rau không hành",
+      "abcdef",
+      "x".repeat(NOTE_MAX),
+      undefined,
+    ]);
+    expect(cart.lines[3]).not.toHaveProperty("note");
+    expect(addToCart(cart, { ...setA, note: "\n" + "y".repeat(NOTE_MAX) + "z" }, 1).ok).toBe(false);
+  });
+
   it(`ghi chú được trim; rỗng thì bỏ; quá ${NOTE_MAX} ký tự bị từ chối`, () => {
     let cart = add(emptyCart(), { ...setA, note: "   " }, 1);
     expect(cart.lines[0]).not.toHaveProperty("note");
@@ -138,6 +154,7 @@ describe("mức giá và ghi chú", () => {
     expect(loadCart("shop1", storage)).toEqual(cart);
 
     const mixed = JSON.stringify({
+      v: CART_STORAGE_VERSION,
       lines: [
         { ...tiered, priceTierId: "../x", quantity: 1 },
         { ...tiered, priceTierId: 35000, quantity: 1 },
@@ -192,6 +209,24 @@ describe("giới hạn 1–50 suất", () => {
 });
 
 describe("localStorage", () => {
+  it("giỏ lưu trước khi có mức giá (phiên bản cũ hoặc không có phiên bản) bị bỏ khi đọc", () => {
+    expect(CART_STORAGE_VERSION).toBe(2);
+    const oldLines = [
+      { ...setA, quantity: 1 },
+      { ...custom, quantity: 2 },
+    ];
+    for (const v of [1, undefined, "2", 3]) {
+      const storage = memoryStorage({ "cart:shop1": JSON.stringify({ v, lines: oldLines }) });
+      expect(loadCart("shop1", storage)).toEqual(emptyCart());
+      // Xóa luôn khỏi storage để không đọc lại lần sau.
+      expect(storage.data.has("cart:shop1")).toBe(false);
+    }
+    const storage = memoryStorage();
+    saveCart("shop1", add(emptyCart(), setA, 1), storage);
+    expect(JSON.parse(storage.data.get("cart:shop1")!).v).toBe(CART_STORAGE_VERSION);
+    expect(loadCart("shop1", storage).lines).toHaveLength(1);
+  });
+
   it("mỗi quán một khóa riêng và đọc lại được", () => {
     const storage = memoryStorage();
     const cartA = add(emptyCart(), setA, 3);
@@ -220,6 +255,7 @@ describe("localStorage", () => {
       expect(loadCart("shop1", memoryStorage({ "cart:shop1": text }))).toEqual(emptyCart());
     }
     const mixed = JSON.stringify({
+      v: CART_STORAGE_VERSION,
       lines: [
         { ...setA, quantity: 2 },
         { ...setB, quantity: "3" },

@@ -148,7 +148,7 @@ async function customerOrders(browser: Browser, seller: Seller, name: string, ph
       [
         seller.shopId,
         JSON.stringify({
-          v: 1,
+          v: 2,
           lines: [
             {
               kind: "custom",

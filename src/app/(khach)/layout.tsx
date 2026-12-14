@@ -13,6 +13,12 @@ export default function KhachLayout({ children }: { children: ReactNode }) {
           {APP_NAME}
         </Link>
         <p className="break-words text-xs text-stone-600">{APP_TAGLINE}</p>
+        <Link
+          href="/tra-cuu"
+          className="inline-flex min-h-[44px] min-w-[44px] items-center text-sm font-medium text-stone-800 underline"
+        >
+          Tra cứu đơn
+        </Link>
       </header>
       <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
     </div>

@@ -7,7 +7,7 @@
  * khi mở rộng nhiều process cần thay bằng Postgres LISTEN/NOTIFY hoặc tương tự.
  */
 
-export type ShopEventType = "ORDER_NEW" | "ORDER_MERGED";
+export type ShopEventType = "ORDER_NEW" | "ORDER_MERGED" | "ORDER_AMENDED" | "ORDER_CANCELLED";
 
 export interface ShopEvent {
   type: ShopEventType;

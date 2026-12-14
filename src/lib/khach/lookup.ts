@@ -36,7 +36,9 @@ export interface LookupDeps {
   now?: () => Date;
 }
 
-const defaultLimiter = createRequestRateLimiter(LOOKUP_LIMIT_PER_MINUTE);
+/** Giới hạn theo IP dùng chung cho tra cứu và sửa/hủy đơn của khách. */
+export const customerIpLimiter: RequestRateLimiter = createRequestRateLimiter(LOOKUP_LIMIT_PER_MINUTE);
+const defaultLimiter = customerIpLimiter;
 
 /** Đơn hôm nay (giờ VN) của đúng số điện thoại này, ở mọi quán. */
 export async function lookupOrdersByPhone(

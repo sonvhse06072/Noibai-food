@@ -225,15 +225,16 @@ function assertVnd(value: number): number {
   return value;
 }
 
-/**
- * Tính giá từ DB cho từng dòng. Trả lỗi ITEM_NOT_FOUND nếu id không thuộc quán,
- * ITEM_UNAVAILABLE (kèm tên) nếu món/suất đã hết hoặc bị ẩn.
- */
-async function priceLines(
-  tx: PlaceOrderTx,
-  shopId: string,
-  lines: ValidLine[],
-): Promise<{ ok: true; items: PricedItem[] } | PlaceOrderFailure> {
+export type AvailabilityLine =
+  | { kind: "set"; setMealId: string }
+  | { kind: "custom"; dishIds: string[] };
+
+export interface AvailabilityTx {
+  setMeal: Pick<PrismaClient["setMeal"], "findMany">;
+  dish: Pick<PrismaClient["dish"], "findMany">;
+}
+
+async function loadCatalog(tx: AvailabilityTx, shopId: string, lines: AvailabilityLine[]) {
   const setMealIds = [
     ...new Set(lines.flatMap((l) => (l.kind === "set" ? [l.setMealId] : []))),
   ];
@@ -267,29 +268,80 @@ async function priceLines(
         select: { id: true, name: true, priceVnd: true, isAvailable: true, isHidden: true },
       })
     : [];
+  return {
+    setMealById: new Map(setMeals.map((s) => [s.id, s])),
+    dishById: new Map(dishes.map((d) => [d.id, d])),
+  };
+}
 
-  const setMealById = new Map(setMeals.map((s) => [s.id, s]));
-  const dishById = new Map(dishes.map((d) => [d.id, d]));
-  if (setMealIds.some((id) => !setMealById.has(id)) || dishIds.some((id) => !dishById.has(id))) {
-    return fail("ITEM_NOT_FOUND");
+type Catalog = Awaited<ReturnType<typeof loadCatalog>>;
+
+/** Quy tắc "còn bán" của một dòng: tên các món/suất đã hết hoặc bị ẩn. */
+function unavailableIn(line: AvailabilityLine, catalog: Catalog, shopId: string): string[] {
+  const names: string[] = [];
+  if (line.kind === "set") {
+    const set = catalog.setMealById.get(line.setMealId)!;
+    if (set.isHidden || !set.isAvailable || set.items.length === 0) {
+      names.push(set.name);
+    } else {
+      for (const { dish } of set.items) {
+        if (!dish.isAvailable || dish.isHidden || dish.shopId !== shopId) names.push(dish.name);
+      }
+    }
+  } else {
+    for (const id of line.dishIds) {
+      const dish = catalog.dishById.get(id)!;
+      if (!dish.isAvailable || dish.isHidden) names.push(dish.name);
+    }
   }
+  return names;
+}
+
+function hasAll(line: AvailabilityLine, catalog: Catalog): boolean {
+  return line.kind === "set"
+    ? catalog.setMealById.has(line.setMealId)
+    : line.dishIds.every((id) => catalog.dishById.has(id));
+}
+
+/**
+ * Kiểm từng dòng còn bán ở quán `shopId` (dùng chung cho đặt đơn và tăng suất khi
+ * sửa đơn). Với mỗi dòng trả `null` nếu còn bán, `"missing"` nếu suất/món không
+ * thuộc quán, hoặc danh sách tên món/suất đã hết/bị ẩn.
+ */
+export async function checkLinesAvailability(
+  tx: AvailabilityTx,
+  shopId: string,
+  lines: AvailabilityLine[],
+): Promise<(null | "missing" | string[])[]> {
+  const catalog = await loadCatalog(tx, shopId, lines);
+  return lines.map((line) => {
+    if (!hasAll(line, catalog)) return "missing";
+    const names = unavailableIn(line, catalog, shopId);
+    return names.length > 0 ? names : null;
+  });
+}
+
+/**
+ * Tính giá từ DB cho từng dòng. Trả lỗi ITEM_NOT_FOUND nếu id không thuộc quán,
+ * ITEM_UNAVAILABLE (kèm tên) nếu món/suất đã hết hoặc bị ẩn.
+ */
+async function priceLines(
+  tx: PlaceOrderTx,
+  shopId: string,
+  lines: ValidLine[],
+): Promise<{ ok: true; items: PricedItem[] } | PlaceOrderFailure> {
+  const catalog = await loadCatalog(tx, shopId, lines);
+  if (lines.some((line) => !hasAll(line, catalog))) return fail("ITEM_NOT_FOUND");
 
   const unavailable: string[] = [];
-  const mark = (name: string) => {
-    if (!unavailable.includes(name)) unavailable.push(name);
-  };
   const items: PricedItem[] = [];
 
   for (const line of lines) {
+    for (const name of unavailableIn(line, catalog, shopId)) {
+      if (!unavailable.includes(name)) unavailable.push(name);
+    }
     if (line.kind === "set") {
-      const set = setMealById.get(line.setMealId)!;
-      if (set.isHidden || !set.isAvailable || set.items.length === 0) {
-        mark(set.name);
-      } else {
-        for (const { dish } of set.items) {
-          if (!dish.isAvailable || dish.isHidden || dish.shopId !== shopId) mark(dish.name);
-        }
-      }
+      const set = catalog.setMealById.get(line.setMealId)!;
       items.push({
         setMealId: set.id,
         dishId: null,
@@ -298,10 +350,7 @@ async function priceLines(
         quantity: line.quantity,
       });
     } else {
-      const picked = line.dishIds.map((id) => dishById.get(id)!);
-      for (const dish of picked) {
-        if (!dish.isAvailable || dish.isHidden) mark(dish.name);
-      }
+      const picked = line.dishIds.map((id) => catalog.dishById.get(id)!);
       items.push({
         setMealId: null,
         dishId: picked.length === 1 ? picked[0].id : null,

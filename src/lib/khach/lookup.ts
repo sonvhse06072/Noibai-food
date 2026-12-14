@@ -3,6 +3,7 @@ import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { MERGEABLE_STATUSES } from "@/lib/order/place";
+import { isCustomItem, isLegacyCustomItem } from "@/lib/order/custom-item";
 import { STATUS_LABELS } from "@/lib/order/status";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
@@ -24,6 +25,15 @@ export interface LookupOrderItem {
   quantity: number;
   /** Ghi chú của suất; null nếu không có. */
   note: string | null;
+  /** Suất tự chọn (đổi được mức giá khi sửa đơn). */
+  custom: boolean;
+  /** false với suất tự chọn kiểu cũ không lưu id món: không tăng được khi sửa đơn. */
+  canIncrease: boolean;
+}
+
+export interface LookupPriceTier {
+  id: string;
+  priceVnd: number;
 }
 
 export interface LookupOrder {
@@ -38,6 +48,8 @@ export interface LookupOrder {
   deliveryPointId: string;
   deliveryPointName: string;
   items: LookupOrderItem[];
+  /** Mức giá còn hiệu lực của quán (cho suất tự chọn khi sửa đơn). */
+  priceTiers: LookupPriceTier[];
 }
 
 export type LookupResult =
@@ -84,12 +96,24 @@ export async function lookupOrdersByPhone(
       totalVnd: true,
       deliveryPointId: true,
       deliveryPoint: { select: { name: true } },
-      shop: { select: { name: true } },
+      shop: {
+        select: {
+          name: true,
+          priceTiers: {
+            where: { deletedAt: null },
+            orderBy: [{ sortOrder: "asc" }, { priceVnd: "asc" }],
+            select: { id: true, priceVnd: true },
+          },
+        },
+      },
       shopMeal: { select: { mealType: true } },
       items: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
+          setMealId: true,
+          dishId: true,
+          customDishIds: true,
           itemName: true,
           ordererName: true,
           unitPriceVnd: true,
@@ -113,14 +137,25 @@ export async function lookupOrdersByPhone(
       totalVnd: r.totalVnd,
       deliveryPointId: r.deliveryPointId,
       deliveryPointName: r.deliveryPoint?.name ?? "",
-      items: r.items.map((i) => ({
-        id: i.id,
-        name: i.itemName,
-        ordererName: i.ordererName,
-        unitPriceVnd: i.unitPriceVnd,
-        quantity: i.quantity,
-        note: i.note ?? null,
-      })),
+      items: r.items.map((i) => {
+        const ref = {
+          setMealId: i.setMealId ?? null,
+          dishId: i.dishId ?? null,
+          customDishIds: i.customDishIds ?? [],
+          itemName: i.itemName,
+        };
+        return {
+          id: i.id,
+          name: i.itemName,
+          ordererName: i.ordererName,
+          unitPriceVnd: i.unitPriceVnd,
+          quantity: i.quantity,
+          note: i.note ?? null,
+          custom: isCustomItem(ref),
+          canIncrease: !isLegacyCustomItem(ref),
+        };
+      }),
+      priceTiers: (r.shop.priceTiers ?? []).map((t) => ({ id: t.id, priceVnd: t.priceVnd })),
     })),
   };
 }

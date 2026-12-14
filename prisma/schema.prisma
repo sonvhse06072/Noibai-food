@@ -211,19 +211,22 @@ model Order {
 }
 
 model OrderItem {
-  id           String   @id @default(cuid())
-  orderId      String
-  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  dishId       String?
-  dish         Dish?    @relation(fields: [dishId], references: [id], onDelete: SetNull)
-  setMealId    String?
-  setMeal      SetMeal? @relation(fields: [setMealId], references: [id], onDelete: SetNull)
-  ordererName  String
-  itemName     String
-  unitPriceVnd Int
-  quantity     Int      @default(1)
-  note         String?
-  createdAt    DateTime @default(now())
+  id            String   @id @default(cuid())
+  orderId       String
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dishId        String?
+  dish          Dish?    @relation(fields: [dishId], references: [id], onDelete: SetNull)
+  setMealId     String?
+  setMeal       SetMeal? @relation(fields: [setMealId], references: [id], onDelete: SetNull)
+  /// Suất tự chọn: id các món khách đã chọn (để kiểm còn bán khi tăng suất lúc sửa đơn).
+  /// Rỗng với suất mẫu và với dòng tự chọn đặt trước khi có cột này.
+  customDishIds String[] @default([])
+  ordererName   String
+  itemName      String
+  unitPriceVnd  Int
+  quantity      Int      @default(1)
+  note          String?
+  createdAt     DateTime @default(now())
 
   @@index([orderId])
 }

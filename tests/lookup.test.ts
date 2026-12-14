@@ -11,7 +11,7 @@ interface FakeOrderRow {
   totalVnd: number;
   phoneNormalized: string;
   serviceDate: Date;
-  shop: { name: string };
+  shop: { name: string; priceTiers?: { id: string; priceVnd: number }[] };
   shopMeal: { mealType: "LUNCH" | "DINNER" };
   items: {
     itemName: string;
@@ -20,6 +20,9 @@ interface FakeOrderRow {
     ordererName?: string;
     unitPriceVnd?: number;
     note?: string | null;
+    setMealId?: string | null;
+    dishId?: string | null;
+    customDishIds?: string[];
   }[];
 }
 
@@ -108,8 +111,48 @@ describe("lookupOrdersByPhone", () => {
     });
     expect(r.ok && r.orders[0].totalVnd).toBe(95000);
     expect(r.ok && r.orders[0].items).toEqual([
-      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm" },
-      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null },
+      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm", custom: false, canIncrease: true },
+      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null, custom: false, canIncrease: true },
+    ]);
+    expect(r.ok && r.orders[0].priceTiers).toEqual([]);
+  });
+
+  it("marks custom items, legacy custom items without dish ids, and returns active price tiers", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
+    const { db, findMany } = fakeDb([
+      {
+        code: "CUST2345",
+        status: "NEW",
+        totalVnd: 120000,
+        phoneNormalized: "0901234567",
+        serviceDate: vnServiceDate(now),
+        shop: { name: "Quán A", priceTiers: [{ id: "t40", priceVnd: 40000 }] },
+        shopMeal: { mealType: "LUNCH" },
+        items: [
+          { id: "i1", itemName: "Suất thịt kho", quantity: 1, setMealId: "set1", dishId: null, customDishIds: [] },
+          { id: "i2", itemName: "Suất tự chọn: Cơm + Rau", quantity: 1, setMealId: null, dishId: null, customDishIds: ["com", "rau"] },
+          { id: "i3", itemName: "Suất tự chọn: Cơm + Cá", quantity: 1, setMealId: null, dishId: null, customDishIds: [] },
+          { id: "i4", itemName: "Cá kho", quantity: 1, setMealId: null, dishId: "ca", customDishIds: [] },
+        ],
+      },
+    ]);
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      select: {
+        shop: { select: { priceTiers: { where: { deletedAt: null } } } },
+        items: { select: { customDishIds: true } },
+      },
+    });
+    expect(r.ok && r.orders[0].priceTiers).toEqual([{ id: "t40", priceVnd: 40000 }]);
+    expect(r.ok && r.orders[0].items.map((i) => [i.id, i.custom, i.canIncrease])).toEqual([
+      ["i1", false, true],
+      ["i2", true, true],
+      ["i3", true, false],
+      ["i4", true, true],
     ]);
   });
 

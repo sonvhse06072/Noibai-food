@@ -437,6 +437,95 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     }
   });
 
+  it("suất tự chọn nhiều món: lưu id món, tăng được và giữ giá; món Báo hết thì từ chối đúng tên; dòng cũ không có id thì mã lỗi riêng", async () => {
+    const t40 = await prisma.shopPriceTier.create({ data: { shopId: ids.shop, priceVnd: 40000 } });
+    const meat = await prisma.dish.create({
+      data: { shopId: ids.shop, name: `Thịt kho trứng ${tag}`, priceVnd: null },
+    });
+    const greens = await prisma.dish.create({
+      data: { shopId: ids.shop, name: `Rau muống ${tag}`, priceVnd: null },
+    });
+    try {
+      const phone = newPhone();
+      const placed = await placeOrder(
+        {
+          shopId: ids.shop,
+          customerName: "An",
+          phone,
+          deliveryPointId: ids.dp1,
+          lines: [
+            { dishIds: [ids.rice, meat.id, greens.id], priceTierId: t40.id, quantity: 1 },
+            { setMealId: ids.set, quantity: 1 },
+          ],
+        },
+        { now: () => now },
+      );
+      if (!placed.ok) throw new Error(placed.code);
+      const lines = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+      const custom = lines.find((l) => l.setMealId === null)!;
+      const set = lines.find((l) => l.setMealId !== null)!;
+      expect(custom).toMatchObject({
+        dishId: null,
+        customDishIds: [ids.rice, meat.id, greens.id],
+        unitPriceVnd: 40000,
+      });
+      expect(custom.itemName.startsWith("Suất tự chọn: ")).toBe(true);
+      expect(set.customDishIds).toEqual([]);
+
+      // 1 → 2 suất: thành công, giá suất giữ nguyên.
+      const up = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: custom.id, quantity: 2 }] },
+        deps,
+      );
+      expect(up).toMatchObject({ ok: true, totalVnd: 2 * 40000 + 30000 });
+      expect(await prisma.orderItem.findUniqueOrThrow({ where: { id: custom.id } })).toMatchObject({
+        quantity: 2,
+        unitPriceVnd: 40000,
+      });
+
+      // Một món bị "Báo hết": tăng bị từ chối, báo đúng tên món; không ghi gì.
+      await prisma.dish.update({ where: { id: meat.id }, data: { isAvailable: false } });
+      const soldOut = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: custom.id, quantity: 3 }] },
+        deps,
+      );
+      expect(soldOut).toMatchObject({
+        ok: false,
+        code: "ITEM_UNAVAILABLE",
+        itemNames: [meat.name],
+      });
+      expect(
+        (await prisma.orderItem.findUniqueOrThrow({ where: { id: custom.id } })).quantity,
+      ).toBe(2);
+      await prisma.dish.update({ where: { id: meat.id }, data: { isAvailable: true } });
+
+      // Dòng tự chọn cũ (trước khi lưu id món): không tăng được, mã lỗi riêng; giảm vẫn được.
+      await prisma.orderItem.update({ where: { id: custom.id }, data: { customDishIds: [] } });
+      const legacy = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: custom.id, quantity: 3 }] },
+        deps,
+      );
+      expect(legacy).toEqual({
+        ok: false,
+        code: "CUSTOM_NOT_INCREASABLE",
+        message: "Suất này không tăng được, vui lòng đặt thêm đơn mới",
+      });
+      const down = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: custom.id, quantity: 1, note: "ít cơm" }] },
+        deps,
+      );
+      expect(down).toMatchObject({ ok: true, totalVnd: 40000 + 30000 });
+      const row = await prisma.order.findUniqueOrThrow({
+        where: { id: placed.orderId },
+        include: { items: true },
+      });
+      expect(row.totalVnd).toBe(row.items.reduce((sum, i) => sum + i.unitPriceVnd * i.quantity, 0));
+    } finally {
+      await prisma.dish.deleteMany({ where: { id: { in: [meat.id, greens.id] } } });
+      await prisma.shopPriceTier.deleteMany({ where: { id: t40.id } });
+    }
+  });
+
   it(`tăng làm đơn quá ${ORDER_MAX_PORTIONS} suất thì từ chối`, async () => {
     const phone = newPhone();
     const placed = await place(phone, "An", 2);

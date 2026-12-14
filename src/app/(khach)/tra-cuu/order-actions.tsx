@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from "react";
 import { NOTE_MAX, normalizeNote } from "@/lib/khach/cart";
-import type { LookupOrder, LookupResult } from "@/lib/khach/lookup";
+import type { LookupOrder, LookupPriceTier, LookupResult } from "@/lib/khach/lookup";
 import type { AmendItemChange } from "@/lib/order/amend";
+import { CUSTOM_NOT_INCREASABLE_MESSAGE } from "@/lib/order/custom-item";
 import {
   amendFromLookupAction,
   cancelFromLookupAction,
@@ -14,11 +15,20 @@ import {
 const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
 
 export const CHANGE_ERROR_MESSAGE = "Chưa lưu được thay đổi. Vui lòng thử lại.";
+export const PICK_TIER_MESSAGE = "Vui lòng chọn mức giá cho suất tự chọn trước khi tăng suất.";
 
 interface Line {
   id: string;
   name: string;
+  /** Giá đã chụp lúc đặt. */
   unitPriceVnd: number;
+  /** Suất tự chọn và quán có mức giá: khách chọn được mức giá. */
+  tierPick: boolean;
+  /** Mức giá khớp giá dòng lúc mở form (null nếu giá không còn là mức hiệu lực). */
+  originalTierId: string | null;
+  tierId: string | null;
+  /** false: suất tự chọn kiểu cũ, không tăng được. */
+  canIncrease: boolean;
   originalQuantity: number;
   originalName: string;
   quantity: number;
@@ -28,17 +38,38 @@ interface Line {
 }
 
 function initialLines(order: LookupOrder): Line[] {
-  return order.items.map((i) => ({
-    id: i.id,
-    name: i.name,
-    unitPriceVnd: i.unitPriceVnd,
-    originalQuantity: i.quantity,
-    originalName: i.ordererName,
-    quantity: i.quantity,
-    ordererName: i.ordererName,
-    originalNote: i.note ?? "",
-    note: i.note ?? "",
-  }));
+  return order.items.map((i) => {
+    const tierPick = i.custom && order.priceTiers.length > 0;
+    const matched = tierPick
+      ? (order.priceTiers.find((t) => t.priceVnd === i.unitPriceVnd)?.id ?? null)
+      : null;
+    return {
+      id: i.id,
+      name: i.name,
+      unitPriceVnd: i.unitPriceVnd,
+      tierPick,
+      originalTierId: matched,
+      tierId: matched,
+      canIncrease: i.canIncrease,
+      originalQuantity: i.quantity,
+      originalName: i.ordererName,
+      quantity: i.quantity,
+      ordererName: i.ordererName,
+      originalNote: i.note ?? "",
+      note: i.note ?? "",
+    };
+  });
+}
+
+/** Giá một suất sau khi sửa: giá mức giá khách vừa chọn, hoặc giá đã chụp. */
+export function linePrice(line: Line, tiers: LookupPriceTier[]): number {
+  if (line.tierId === null || line.tierId === line.originalTierId) return line.unitPriceVnd;
+  return tiers.find((t) => t.id === line.tierId)?.priceVnd ?? line.unitPriceVnd;
+}
+
+/** Tăng suất tự chọn mà chưa chọn mức giá còn hiệu lực. */
+export function needsTier(line: Line): boolean {
+  return line.tierPick && line.tierId === null && line.quantity > line.originalQuantity;
 }
 
 /** Ghi chú đã làm sạch như server; `undefined` nếu quá dài. */
@@ -52,7 +83,7 @@ export function noteTooLong(line: Pick<Line, "quantity" | "note">): boolean {
   return line.quantity > 0 && cleanedNote(line.note) === undefined;
 }
 
-/** Chỉ gửi các suất có thay đổi (số lượng, tên hoặc ghi chú). */
+/** Chỉ gửi các suất có thay đổi (số lượng, tên, ghi chú hoặc mức giá). */
 export function changedItems(lines: Line[]): AmendItemChange[] {
   const out: AmendItemChange[] = [];
   for (const l of lines) {
@@ -60,12 +91,14 @@ export function changedItems(lines: Line[]): AmendItemChange[] {
     const nameChanged = l.quantity > 0 && name !== l.originalName;
     const note = cleanedNote(l.note);
     const noteChanged = l.quantity > 0 && note !== undefined && note !== l.originalNote;
-    if (l.quantity === l.originalQuantity && !nameChanged && !noteChanged) continue;
+    const tierChanged = l.quantity > 0 && l.tierId !== null && l.tierId !== l.originalTierId;
+    if (l.quantity === l.originalQuantity && !nameChanged && !noteChanged && !tierChanged) continue;
     out.push({
       itemId: l.id,
       quantity: l.quantity,
       ...(nameChanged ? { ordererName: name } : {}),
       ...(noteChanged ? { note: note ? note : null } : {}),
+      ...(tierChanged ? { priceTierId: l.tierId! } : {}),
     });
   }
   return out;
@@ -100,7 +133,8 @@ export function OrderActions({
   const points = deliveryPoints.some((p) => p.id === order.deliveryPointId)
     ? deliveryPoints
     : [{ id: order.deliveryPointId, name: order.deliveryPointName }, ...deliveryPoints];
-  const newTotal = lines.reduce((sum, l) => sum + l.unitPriceVnd * l.quantity, 0);
+  const tiers = order.priceTiers;
+  const newTotal = lines.reduce((sum, l) => sum + linePrice(l, tiers) * l.quantity, 0);
   const allRemoved = lines.every((l) => l.quantity === 0);
 
   function open(next: "edit" | "cancel") {
@@ -127,6 +161,10 @@ export function OrderActions({
     setError(null);
     if (lines.some(noteTooLong)) {
       setError(`Ghi chú mỗi suất tối đa ${NOTE_MAX} ký tự.`);
+      return;
+    }
+    if (lines.some(needsTier)) {
+      setError(PICK_TIER_MESSAGE);
       return;
     }
     const items = changedItems(lines);
@@ -211,6 +249,8 @@ export function OrderActions({
               const qtyId = `qty-${order.code}-${idx}`;
               const nameId = `name-${order.code}-${idx}`;
               const noteId = `note-${order.code}-${idx}`;
+              const tierName = `tier-${order.code}-${idx}`;
+              const maxQty = l.canIncrease ? maxPortions : l.originalQuantity;
               return (
                 <li
                   key={l.id}
@@ -219,7 +259,7 @@ export function OrderActions({
                   className="min-w-0 space-y-2 rounded-lg border border-stone-200 bg-white p-2"
                 >
                   <p className={`break-words text-base font-semibold ${removed ? "text-stone-400 line-through" : "text-stone-900"}`}>
-                    {l.name} · {vnd(l.unitPriceVnd)}/suất
+                    {l.name} · {vnd(linePrice(l, tiers))}/suất
                   </p>
                   {removed ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -251,12 +291,12 @@ export function OrderActions({
                           type="number"
                           inputMode="numeric"
                           min={0}
-                          max={maxPortions}
+                          max={maxQty}
                           value={l.quantity}
                           onChange={(e) => {
                             const n = Number.parseInt(e.target.value, 10);
                             setLine(l.id, {
-                              quantity: Number.isFinite(n) ? Math.min(maxPortions, Math.max(0, n)) : 0,
+                              quantity: Number.isFinite(n) ? Math.min(maxQty, Math.max(0, n)) : 0,
                             });
                           }}
                           className="min-h-[44px] w-16 rounded-lg border border-stone-300 bg-white px-2 text-center text-base"
@@ -264,8 +304,9 @@ export function OrderActions({
                         <button
                           type="button"
                           aria-label={`Tăng ${l.name}`}
-                          onClick={() => setLine(l.id, { quantity: Math.min(maxPortions, l.quantity + 1) })}
-                          className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold"
+                          disabled={l.quantity >= maxQty}
+                          onClick={() => setLine(l.id, { quantity: Math.min(maxQty, l.quantity + 1) })}
+                          className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold disabled:opacity-40"
                         >
                           +
                         </button>
@@ -277,6 +318,46 @@ export function OrderActions({
                           Bỏ suất
                         </button>
                       </div>
+                      {!l.canIncrease ? (
+                        <p data-testid="edit-no-increase" className="text-sm text-stone-600">
+                          {CUSTOM_NOT_INCREASABLE_MESSAGE}
+                        </p>
+                      ) : null}
+                      {l.tierPick ? (
+                        <fieldset data-testid="edit-tier" className="space-y-1">
+                          <legend className="text-sm text-stone-700">Mức giá</legend>
+                          <div className="flex flex-wrap gap-2">
+                            {tiers.map((t) => {
+                              const checked = l.tierId === t.id;
+                              return (
+                                <label
+                                  key={t.id}
+                                  className={`flex min-h-[44px] cursor-pointer items-center rounded-lg border px-3 text-base ${
+                                    checked
+                                      ? "border-stone-900 bg-stone-900 text-white"
+                                      : "border-stone-300 bg-white text-stone-900"
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name={tierName}
+                                    value={t.id}
+                                    checked={checked}
+                                    onChange={() => setLine(l.id, { tierId: t.id })}
+                                    className="sr-only"
+                                  />
+                                  {vnd(t.priceVnd)}
+                                </label>
+                              );
+                            })}
+                          </div>
+                          {l.tierId === null ? (
+                            <p className="text-sm text-stone-600">
+                              Giá suất này không còn là mức giá của quán. Muốn tăng suất, vui lòng chọn mức giá.
+                            </p>
+                          ) : null}
+                        </fieldset>
+                      ) : null}
                       <div className="space-y-1">
                         <label htmlFor={nameId} className="block text-sm text-stone-700">
                           Tên người đặt

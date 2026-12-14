@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import { MealType, PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
+import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -36,6 +39,13 @@ let orderedDishA = "";
 let orderId = "";
 let shopMealId = "";
 let deliveryPointId = "";
+const uploadedFiles = new Set<string>();
+
+function recordUploadedImage(imageUrl: string | null) {
+  if (!imageUrl || !imageUrl.startsWith("/uploads/")) return;
+  const name = imageUrl.slice("/uploads/".length);
+  if (UPLOAD_NAME_PATTERN.test(name)) uploadedFiles.add(name);
+}
 
 async function createSeller(label: string): Promise<Seller> {
   if (!prisma) throw new Error("no database");
@@ -141,6 +151,13 @@ test.describe("tab Món của quán (cần database)", () => {
 
   test.afterAll(async () => {
     if (!prisma) return;
+    if (sellerA) {
+      const dishesA = await prisma.dish.findMany({
+        where: { shopId: sellerA.shopId, imageUrl: { not: null } },
+        select: { imageUrl: true },
+      });
+      for (const d of dishesA) recordUploadedImage(d.imageUrl);
+    }
     await prisma.order.deleteMany({ where: { id: orderId } });
     await prisma.shopMeal.deleteMany({ where: { id: shopMealId } });
     await prisma.deliveryPoint.deleteMany({ where: { id: deliveryPointId } });
@@ -149,6 +166,10 @@ test.describe("tab Món của quán (cần database)", () => {
       await prisma.account.deleteMany({ where: { id: s.accountId } });
       await prisma.shop.deleteMany({ where: { id: s.shopId } });
       await prisma.loginAttempt.deleteMany({ where: { identifier: s.username } });
+    }
+    const uploadDir = getUploadDir();
+    for (const name of uploadedFiles) {
+      await rm(path.join(uploadDir, name), { force: true });
     }
     await prisma.$disconnect();
   });
@@ -184,6 +205,7 @@ test.describe("tab Món của quán (cần database)", () => {
     expect(created.priceVnd).toBe(35000);
     expect(created.description).toBe("Kèm canh rau");
     expect(created.imageUrl).toMatch(/^\/uploads\/[a-f0-9]{32}\.png$/);
+    recordUploadedImage(created.imageUrl);
 
     const c = card(page, created.id);
     await expect(c.getByRole("heading", { name })).toBeVisible();
@@ -317,5 +339,15 @@ test.describe("tab Món của quán (cần database)", () => {
     const ownAfter = await prisma!.dish.findUniqueOrThrow({ where: { id: own.id } });
     expect(ownAfter.isAvailable).toBe(true);
     expect(ownAfter.isHidden).toBe(false);
+  });
+
+  test("tham số loi=__proto__ hoặc toString trả 200 và không hiện khung lỗi", async ({ page }) => {
+    await login(page, sellerA.username);
+    for (const bad of ["__proto__", "toString"]) {
+      const res = await page.goto(`/quan/mon?loi=${bad}`);
+      expect(res?.status(), bad).toBe(200);
+      await expect(page.getByRole("heading", { name: /^Món \(/ })).toBeVisible();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+    }
   });
 });

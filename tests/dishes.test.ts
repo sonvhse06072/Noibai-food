@@ -1,4 +1,10 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { Dish } from "@prisma/client";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import sharp from "sharp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /* ---------- Fake DB: lọc đúng theo các điều kiện where mà dishes.ts dùng ---------- */
@@ -80,14 +86,28 @@ vi.mock("@/lib/auth/guards", () => {
     }),
   };
 });
+const actualUpload = await vi.importActual<typeof import("@/lib/upload")>("@/lib/upload");
 const saveUploadedImage = vi.fn();
 vi.mock("@/lib/upload", () => ({
   UPLOAD_NAME_PATTERN: /^[a-f0-9]{32}\.(jpg|png|webp)$/,
   saveUploadedImage: (...args: unknown[]) => saveUploadedImage(...args),
 }));
 
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...rest }: { href: string; children?: React.ReactNode }) =>
+    React.createElement("a", { href, ...rest }, children),
+}));
+vi.mock("@/lib/auth/page-guard", () => ({
+  requireRolePage: vi.fn(async () => ({ user: { role: "SELLER", shopId: sessionShopId } })),
+}));
+vi.mock("@/app/quan/mon/dish-card", () => ({
+  DishCard: ({ dish }: { dish: { id: string; name: string } }) =>
+    React.createElement("li", { "data-dish-id": dish.id }, dish.name),
+}));
+
 const lib = await import("@/lib/quan/dishes");
 const actions = await import("@/app/quan/mon/actions");
+const { default: SellerMenuPage } = await import("@/app/quan/mon/page");
 
 const IMG_A = `${"a".repeat(32)}.jpg`;
 const IMG_B = `${"b".repeat(32)}.png`;
@@ -271,17 +291,61 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
     expect(rows.find((r) => r.id === b.id)?.isHidden).toBe(false);
   });
 
-  it("gọi thẳng updateDishAction với id món quán B → không sửa được, kể cả ảnh", async () => {
+  it("gọi thẳng updateDishAction với id món quán B → không sửa được, không lưu ảnh thừa", async () => {
     const b = seed("shop_B", { imageUrl: `/uploads/${IMG_B}` });
+    const hiddenOwn = seed("shop_A", { isHidden: true });
     const before = { ...b };
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "noibai-dish-edit-"));
+    const prevUploadDir = process.env.UPLOAD_DIR;
+    process.env.UPLOAD_DIR = tmpDir;
+    try {
+      const png = await sharp({
+        create: { width: 16, height: 16, channels: 3, background: { r: 200, g: 100, b: 50 } },
+      })
+        .png()
+        .toBuffer();
+      saveUploadedImage.mockImplementation((file: Blob) =>
+        actualUpload.saveUploadedImage(file, { dir: tmpDir }),
+      );
+
+      const res = await actions.updateDishAction(
+        b.id,
+        emptyState,
+        form({ name: "Hack", price: "1000", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
+      );
+      expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
+      expect(rows.find((r) => r.id === b.id)).toEqual(before);
+
+      const resHidden = await actions.updateDishAction(
+        hiddenOwn.id,
+        emptyState,
+        form({ name: "Sửa món ẩn", price: "1000", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
+      );
+      expect(resHidden.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
+
+      expect(saveUploadedImage).not.toHaveBeenCalled();
+      expect(await readdir(tmpDir)).toEqual([]);
+    } finally {
+      if (prevUploadDir === undefined) delete process.env.UPLOAD_DIR;
+      else process.env.UPLOAD_DIR = prevUploadDir;
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("updateDishAction với id rỗng hoặc không phải chuỗi → báo không tìm thấy, không tạo món mới", async () => {
+    const createsBefore = fakeDb.dish.create.mock.calls.length;
     saveUploadedImage.mockResolvedValue({ ok: true, name: IMG_A });
-    const res = await actions.updateDishAction(
-      b.id,
-      emptyState,
-      form({ name: "Hack", price: "1000", image: new Blob(["x"]) }),
-    );
-    expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
-    expect(rows.find((r) => r.id === b.id)).toEqual(before);
+    for (const badId of ["", "   ", null, undefined, 123, {}]) {
+      const res = await actions.updateDishAction(
+        badId as unknown as string,
+        emptyState,
+        form({ name: "Món giả", price: "20000", image: new Blob(["x"]) }),
+      );
+      expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
+    }
+    expect(rows).toHaveLength(0);
+    expect(fakeDb.dish.create).toHaveBeenCalledTimes(createsBefore);
+    expect(saveUploadedImage).not.toHaveBeenCalled();
   });
 
   it("createDishAction bỏ qua shopId/imageUrl client gửi lên", async () => {
@@ -325,5 +389,30 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
   it("action ghi khi chưa đăng nhập chuyển về /dang-nhap", async () => {
     sessionShopId = null;
     await expect(actions.hideDishAction(form({ dishId: "x" }))).rejects.toThrow("REDIRECT:/dang-nhap");
+  });
+});
+
+describe("SellerMenuPage: tham số lỗi trên URL", () => {
+  it("?loi=__proto__ và ?loi=toString vẫn render bình thường, không hiện khung lỗi", async () => {
+    const prevReact = (globalThis as { React?: typeof React }).React;
+    (globalThis as { React?: typeof React }).React = React;
+    try {
+      for (const bad of ["__proto__", "toString", "constructor"]) {
+        const html = renderToStaticMarkup(
+          await SellerMenuPage({ searchParams: Promise.resolve({ loi: bad }) }),
+        );
+        expect(html).toContain("Món (0)");
+        expect(html).not.toContain('role="alert"');
+      }
+
+      const withValid = renderToStaticMarkup(
+        await SellerMenuPage({ searchParams: Promise.resolve({ loi: "khong-tim-thay" }) }),
+      );
+      expect(withValid).toContain('role="alert"');
+      expect(withValid).toContain(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
+    } finally {
+      if (prevReact === undefined) delete (globalThis as { React?: typeof React }).React;
+      else (globalThis as { React?: typeof React }).React = prevReact;
+    }
   });
 });

@@ -15,7 +15,9 @@ export default async function SellerMenuPage({
   const params = searchParams ? await searchParams : {};
   const code = Array.isArray(params.loi) ? params.loi[0] : params.loi;
   const errorMessage =
-    code && code in DISH_ERROR_MESSAGES ? DISH_ERROR_MESSAGES[code as DishErrorCode] : null;
+    code && Object.hasOwn(DISH_ERROR_MESSAGES, code)
+      ? DISH_ERROR_MESSAGES[code as DishErrorCode]
+      : null;
 
   if (!shopId) {
     return (

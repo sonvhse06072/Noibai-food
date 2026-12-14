@@ -7,6 +7,7 @@ import { LOGIN_PATH } from "@/lib/auth/routes";
 import {
   createDish,
   DISH_ERROR_MESSAGES,
+  getShopDish,
   hideDish,
   setDishAvailability,
   updateDish,
@@ -67,13 +68,23 @@ async function saveOptionalImage(
   return { ok: true, name: saved.name };
 }
 
+type SaveDishMode = { kind: "create" } | { kind: "update"; dishId: string };
+
 async function saveDish(
-  dishId: string | null,
+  mode: SaveDishMode,
   formData: FormData,
 ): Promise<DishFormState> {
   const shopId = await sellerShopIdOrRedirect();
   const values = readValues(formData);
   const input = { name: values.name, description: values.description, price: values.price };
+
+  if (mode.kind === "update") {
+    // Kiểm tra món tồn tại, đang hiện và thuộc đúng quán trước khi lưu ảnh.
+    const existing = await getShopDish(shopId, mode.dishId);
+    if (!existing) {
+      return { error: DISH_ERROR_MESSAGES["khong-tim-thay"], fieldErrors: {}, values };
+    }
+  }
 
   // Kiểm tra dữ liệu trước khi lưu ảnh để không để lại file thừa.
   const checked = validateDishInput(input);
@@ -90,9 +101,10 @@ async function saveDish(
     };
   }
 
-  const result = dishId
-    ? await updateDish(shopId, dishId, input, { imageName: image.name })
-    : await createDish(shopId, input, { imageName: image.name });
+  const result =
+    mode.kind === "update"
+      ? await updateDish(shopId, mode.dishId, input, { imageName: image.name })
+      : await createDish(shopId, input, { imageName: image.name });
   if (!result.ok) {
     return { error: result.message, fieldErrors: result.fieldErrors, values };
   }
@@ -105,7 +117,7 @@ export async function createDishAction(
   _prev: DishFormState,
   formData: FormData,
 ): Promise<DishFormState> {
-  return saveDish(null, formData);
+  return saveDish({ kind: "create" }, formData);
 }
 
 export async function updateDishAction(
@@ -113,7 +125,15 @@ export async function updateDishAction(
   _prev: DishFormState,
   formData: FormData,
 ): Promise<DishFormState> {
-  return saveDish(typeof dishId === "string" ? dishId : "", formData);
+  if (typeof dishId !== "string" || dishId.trim() === "") {
+    await sellerShopIdOrRedirect();
+    return {
+      error: DISH_ERROR_MESSAGES["khong-tim-thay"],
+      fieldErrors: {},
+      values: readValues(formData),
+    };
+  }
+  return saveDish({ kind: "update", dishId }, formData);
 }
 
 /** Báo hết / Làm đầy: gọi từ client, không tải lại trang. */

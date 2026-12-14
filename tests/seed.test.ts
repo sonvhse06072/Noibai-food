@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -25,6 +25,7 @@ import {
   parseSeedArgs,
   readAdminCredentials,
   readDemoSellerPassword,
+  removeUploadedImages,
   seedDatabase,
   type DemoSeedDb,
   type ResetDb,
@@ -840,6 +841,76 @@ describe("prisma/seed", () => {
     expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("shopMeal"));
   });
 
+  it("removeUploadedImages deletes only regular files named by the upload rule", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-uploads-"));
+    const outside = await mkdtemp(path.join(tmpdir(), "seed-outside-"));
+    const hex = (c: string) => c.repeat(32);
+    const removable = [`${hex("a")}.png`, `${hex("b")}.jpg`, `${hex("c")}.webp`];
+    for (const name of removable) await writeFile(path.join(dir, name), "x");
+    const kept = [
+      "notes.txt",
+      `${hex("d")}.gif`,
+      `${hex("A")}.png`,
+      `${"e".repeat(31)}.png`,
+      `${hex("f")}.png.bak`,
+    ];
+    for (const name of kept) await writeFile(path.join(dir, name), "keep");
+    // A directory and a symlink whose names match the rule must survive too.
+    const dirName = `${hex("1")}.png`;
+    await mkdir(path.join(dir, dirName));
+    await writeFile(path.join(dir, dirName, "inner.txt"), "keep");
+    const target = path.join(outside, `${hex("2")}.png`);
+    await writeFile(target, "outside");
+    const linkName = `${hex("3")}.png`;
+    await symlink(target, path.join(dir, linkName));
+
+    expect(await removeUploadedImages(dir)).toBe(3);
+
+    const left = await readdir(dir);
+    for (const name of removable) expect(left).not.toContain(name);
+    expect(left.sort()).toEqual([...kept, dirName, linkName].sort());
+    expect((await lstat(path.join(dir, linkName))).isSymbolicLink()).toBe(true);
+    expect(await readFile(target, "utf8")).toBe("outside");
+    expect(await readFile(path.join(dir, dirName, "inner.txt"), "utf8")).toBe("keep");
+
+    // A missing directory is simply empty.
+    expect(await removeUploadedImages(path.join(dir, "missing"))).toBe(0);
+  });
+
+  it("--demo --reset removes old uploaded images before writing the demo images", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const opts = {
+      env: DEMO_ENV,
+      demo: true,
+      db: fake.db,
+      uploadDir: dir,
+      now: () => VN_MORNING,
+      log: () => {},
+      warn: () => {},
+    };
+    await seedDatabase(opts);
+    const demoFiles = (await readdir(dir)).sort();
+
+    const oldPhoto = `${"9".repeat(32)}.jpg`;
+    await writeFile(path.join(dir, oldPhoto), "old dish photo");
+    await writeFile(path.join(dir, "README.txt"), "not an upload");
+
+    // Without --reset an earlier upload is left alone.
+    await seedDatabase(opts);
+    expect(await readdir(dir)).toContain(oldPhoto);
+
+    const result = await seedDatabase({ ...opts, reset: true });
+    const after = await readdir(dir);
+    expect(after).not.toContain(oldPhoto);
+    expect(after).toContain("README.txt");
+    expect(after.filter((n) => n !== "README.txt").sort()).toEqual(demoFiles);
+    expect(result.imagesCount).toBe(demoFiles.length);
+    for (const shop of fake.shops) {
+      expect(after).toContain(String(shop.imageUrl).replace("/uploads/", ""));
+    }
+  });
+
   it("docker compose has a one-off seed service behind the seed profile", async () => {
     const compose = await readFile(path.resolve("docker-compose.yml"), "utf8");
     const dockerfile = await readFile(path.resolve("Dockerfile"), "utf8");
@@ -858,5 +929,10 @@ describe("prisma/seed", () => {
     expect(dockerfile).toContain('CMD ["--demo"]');
 
     expect(envExample).toMatch(/^DEMO_SELLER_PASSWORD="change-me-[^"]+"$/m);
+
+    // The app port binds to localhost unless APP_BIND says otherwise.
+    expect(compose).toContain('- "${APP_BIND:-127.0.0.1}:3000:3000"');
+    expect(compose).not.toMatch(/- "3000:3000"/);
+    expect(envExample).toMatch(/^# APP_BIND="127\.0\.0\.1"$/m);
   });
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MealType, PrismaClient, Role } from "@prisma/client";
@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { normalizeUsername } from "../src/lib/auth/username";
 import { getCurrentMeal, getVnDate, type MealWindows } from "../src/lib/time";
+import { UPLOAD_NAME_PATTERN } from "../src/lib/upload";
 
 export type SeedEnv = Record<string, string | undefined>;
 
@@ -325,6 +326,32 @@ function isDemoDb(db: SeedOptions["db"]): db is DemoSeedDb & ResetDb {
   return "dish" in db && "setMeal" in db && "shopMeal" in db;
 }
 
+/**
+ * Deletes previously uploaded images: only regular files whose names follow the
+ * upload naming rule. Symlinks, directories and any other file are left alone.
+ * Returns the number of files removed; a missing directory counts as empty.
+ */
+export async function removeUploadedImages(dir: string): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!UPLOAD_NAME_PATTERN.test(name)) continue;
+    const filePath = path.join(dir, name);
+    // lstat does not follow symlinks, so a link is never a regular file here.
+    const stats = await lstat(filePath);
+    if (!stats.isFile()) continue;
+    await unlink(filePath);
+    removed += 1;
+  }
+  return removed;
+}
+
 async function resetAll(db: ResetDb): Promise<void> {
   for (const table of RESET_TABLES) {
     // Each delegate's deleteMany has its own args type; `{}` matches all rows.
@@ -467,9 +494,16 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     throw new Error("seedDatabase: --demo cần client có đủ bảng món, suất và bữa.");
   }
 
+  const uploadDir = path.resolve(
+    options.uploadDir ?? (env.UPLOAD_DIR?.trim() || "./uploads"),
+  );
+
   if (reset && isDemoDb(db)) {
     await resetAll(db);
-    warn("Đã xóa toàn bộ dữ liệu (--reset) trước khi seed lại.");
+    const removed = await removeUploadedImages(uploadDir);
+    warn(
+      `Đã xóa toàn bộ dữ liệu và ${removed} ảnh đã tải lên (--reset) trước khi seed lại.`,
+    );
   }
 
   const existing = await db.account.findUnique({ where: { username } });
@@ -542,9 +576,6 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     };
   }
 
-  const uploadDir = path.resolve(
-    options.uploadDir ?? (env.UPLOAD_DIR?.trim() || "./uploads"),
-  );
   await mkdir(uploadDir, { recursive: true });
 
   for (const point of DEMO_DELIVERY_POINTS) {

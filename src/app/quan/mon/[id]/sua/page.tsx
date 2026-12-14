@@ -27,7 +27,6 @@ export default async function EditDishPage({
           initialValues={{
             name: dish.name,
             description: dish.description ?? "",
-            price: String(dish.priceVnd),
           }}
         />
       </div>

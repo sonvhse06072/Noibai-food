@@ -1,4 +1,4 @@
-import type { Dish, SetMeal, SetMealItem } from "@prisma/client";
+import type { Dish, SetMeal, SetMealItem, ShopPriceTier } from "@prisma/client";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,9 +11,10 @@ interface State {
   dishes: Dish[];
   setMeals: SetMeal[];
   items: SetMealItem[];
+  tiers: ShopPriceTier[];
 }
 
-let state: State = { dishes: [], setMeals: [], items: [] };
+let state: State = { dishes: [], setMeals: [], items: [], tiers: [] };
 let seq = 0;
 let failNextItemCreate = false;
 
@@ -67,7 +68,13 @@ const fakeDb = {
         data,
         include,
       }: {
-        data: { shopId: string; name: string; priceVnd: number; items?: { create: { dishId: string }[] } };
+        data: {
+          shopId: string;
+          name: string;
+          priceVnd: number;
+          imageUrl?: string | null;
+          items?: { create: { dishId: string }[] };
+        };
         include?: unknown;
       }) => {
         const now = new Date();
@@ -76,7 +83,7 @@ const fakeDb = {
           shopId: data.shopId,
           name: data.name,
           description: null,
-          imageUrl: null,
+          imageUrl: data.imageUrl ?? null,
           priceVnd: data.priceVnd,
           isAvailable: true,
           isHidden: false,
@@ -97,6 +104,18 @@ const fakeDb = {
         return { ...s, ...data, updatedAt: new Date() };
       });
       return { count };
+    }),
+  },
+  shopPriceTier: {
+    findMany: vi.fn(async ({ where }: { where: Where }) =>
+      state.tiers
+        .filter((t) => matches(t, where))
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((t) => ({ ...t })),
+    ),
+    findFirst: vi.fn(async ({ where }: { where: Where }) => {
+      const found = state.tiers.find((t) => matches(t, where));
+      return found ? { ...found } : null;
     }),
   },
   setMealItem: {
@@ -121,7 +140,12 @@ const fakeDb = {
   }),
 };
 
-const txClient = { dish: fakeDb.dish, setMeal: fakeDb.setMeal, setMealItem: fakeDb.setMealItem };
+const txClient = {
+  dish: fakeDb.dish,
+  setMeal: fakeDb.setMeal,
+  setMealItem: fakeDb.setMealItem,
+  shopPriceTier: fakeDb.shopPriceTier,
+};
 
 /* ---------- Mock cho server actions / page ---------- */
 
@@ -154,6 +178,14 @@ vi.mock("@/lib/auth/guards", () => {
     }),
   };
 });
+const saveUploadedImage = vi.fn();
+vi.mock("@/lib/upload", () => ({
+  UPLOAD_NAME_PATTERN: /^[a-f0-9]{32}\.(jpg|png|webp)$/,
+  saveUploadedImage: (...args: unknown[]) => saveUploadedImage(...args),
+}));
+const IMG_A = `${"a".repeat(32)}.jpg`;
+const IMG_B = `${"b".repeat(32)}.png`;
+
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children?: React.ReactNode }) =>
     React.createElement("a", { href, ...rest }, children),
@@ -162,10 +194,18 @@ vi.mock("@/lib/auth/page-guard", () => ({
   requireRolePage: vi.fn(async () => ({ user: { role: "SELLER", shopId: sessionShopId } })),
 }));
 vi.mock("@/app/quan/mon/suat/set-meal-form", () => ({
-  SetMealForm: (props: { dishes: { id: string }[]; initialValues?: { dishIds?: string[] } }) =>
+  SetMealForm: (props: {
+    dishes: { id: string }[];
+    priceTiers: number[];
+    currentImageUrl?: string | null;
+    initialValues?: { dishIds?: string[]; price?: string };
+  }) =>
     React.createElement("div", {
       "data-dishes": props.dishes.map((d) => d.id).join(","),
       "data-selected": (props.initialValues?.dishIds ?? []).join(","),
+      "data-tiers": props.priceTiers.join(","),
+      "data-price": props.initialValues?.price ?? "",
+      "data-image": props.currentImageUrl ?? "",
     }),
 }));
 
@@ -174,6 +214,25 @@ const actions = await import("@/app/quan/mon/suat/actions");
 const { default: SetMealsPage } = await import("@/app/quan/mon/suat/page");
 const { default: EditSetMealPage } = await import("@/app/quan/mon/suat/[id]/sua/page");
 const { default: CreateSetMealPage } = await import("@/app/quan/mon/suat/them/page");
+
+/** Mức giá còn hiệu lực của mỗi quán trong các test (trừ khi test tự đổi). */
+const TIERS = [45000, 50000, 55000, 60000, 65000, 75000];
+
+function seedTier(shopId: string, priceVnd: number, extra: Partial<ShopPriceTier> = {}) {
+  const now = new Date();
+  const row: ShopPriceTier = {
+    id: `tier_${++seq}`,
+    shopId,
+    priceVnd,
+    sortOrder: state.tiers.filter((t) => t.shopId === shopId).length,
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...extra,
+  };
+  state.tiers.push(row);
+  return row;
+}
 
 function seedDish(shopId: string, extra: Partial<Dish> = {}): Dish {
   const now = new Date();
@@ -230,10 +289,12 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  state = { dishes: [], setMeals: [], items: [] };
+  state = { dishes: [], setMeals: [], items: [], tiers: [] };
+  for (const shop of ["shop_A", "shop_B"]) for (const price of TIERS) seedTier(shop, price);
   sessionShopId = "shop_A";
   failNextItemCreate = false;
   vi.clearAllMocks();
+  saveUploadedImage.mockReset();
 });
 
 /* ---------- isSetMealOrderable ---------- */
@@ -303,7 +364,8 @@ describe("validateSetMealInput", () => {
     expect(lib.validateSetMealInput({ name: "X", price: "1000", dishIds: many }).ok).toBe(false);
   });
 
-  it("giá 0 hoặc âm → lỗi", () => {
+  it("chưa chọn giá, giá 0 hoặc âm → lỗi", () => {
+    expect(lib.validateSetMealInput({ name: "X", price: "", dishIds: ["d"] }).ok).toBe(false);
     expect(lib.validateSetMealInput({ name: "X", price: "0", dishIds: ["d"] }).ok).toBe(false);
     expect(lib.validateSetMealInput({ name: "X", price: "-5", dishIds: ["d"] }).ok).toBe(false);
   });
@@ -329,7 +391,7 @@ describe("set-meals lib", () => {
     const b = seedDish("shop_B");
     const hidden = seedDish("shop_A", { isHidden: true });
     for (const ids of [[a.id, b.id], [b.id], [a.id, hidden.id], [a.id, "khong-ton-tai"]]) {
-      const res = await lib.createSetMeal("shop_A", { name: "X", price: "1000", dishIds: ids });
+      const res = await lib.createSetMeal("shop_A", { name: "X", price: "50000", dishIds: ids });
       expect(res, ids.join()).toMatchObject({ ok: false, code: "mon-khong-hop-le" });
     }
     expect(state.setMeals).toHaveLength(0);
@@ -366,7 +428,7 @@ describe("set-meals lib", () => {
     const before = structuredClone(state);
     failNextItemCreate = true;
     await expect(
-      lib.updateSetMeal("shop_A", sm.id, { name: "Đổi", price: "99000", dishIds: [b.id] }),
+      lib.updateSetMeal("shop_A", sm.id, { name: "Đổi", price: "75000", dishIds: [b.id] }),
     ).rejects.toThrow("db down");
     expect(state).toEqual(before);
   });
@@ -384,7 +446,7 @@ describe("set-meals lib", () => {
     ).toMatchObject({ ok: false, code: "khong-tim-thay" });
     expect(await lib.hideSetMeal("shop_A", smB.id)).toMatchObject({ ok: false, code: "khong-tim-thay" });
     expect(
-      await lib.updateSetMeal("shop_A", smA.id, { name: "Hack", price: "1", dishIds: [a.id, b.id] }),
+      await lib.updateSetMeal("shop_A", smA.id, { name: "Hack", price: "50000", dishIds: [a.id, b.id] }),
     ).toMatchObject({ ok: false, code: "mon-khong-hop-le" });
     expect(state).toEqual(before);
 
@@ -414,6 +476,147 @@ describe("set-meals lib", () => {
   });
 });
 
+/* ---------- giá suất chọn từ mức giá của quán; ảnh suất ---------- */
+
+describe("suất mẫu: giá theo mức giá quán và ảnh", () => {
+  it("tạo suất với giá không thuộc mức giá còn hiệu lực của quán → từ chối, không ghi gì", async () => {
+    const a = seedDish("shop_A");
+    seedTier("shop_B", 52000);
+    seedTier("shop_A", 58000, { deletedAt: new Date() });
+    // 52000: chỉ là mức của quán B; 58000: mức đã xóa mềm; 41000: không có ở đâu.
+    for (const price of ["52000", "58.000", "41000"]) {
+      const res = await lib.createSetMeal("shop_A", { name: "X", price, dishIds: [a.id] });
+      expect(res, price).toMatchObject({
+        ok: false,
+        code: "gia-khong-thuoc-muc",
+        fieldErrors: { priceVnd: lib.SET_MEAL_ERROR_MESSAGES["gia-khong-thuoc-muc"] },
+      });
+    }
+    expect(state.setMeals).toHaveLength(0);
+    expect(state.items).toHaveLength(0);
+  });
+
+  it("sửa suất sang giá không thuộc mức giá quán → từ chối, suất giữ nguyên", async () => {
+    const a = seedDish("shop_A");
+    const sm = await seedSetMeal("shop_A", [a.id]);
+    const before = structuredClone(state);
+    const res = await lib.updateSetMeal("shop_A", sm.id, { name: "Đổi", price: "52000", dishIds: [a.id] });
+    expect(res).toMatchObject({ ok: false, code: "gia-khong-thuoc-muc" });
+    expect(state).toEqual(before);
+
+    // Mức giá đang dùng bị xóa mềm thì lưu lại với giá cũ cũng bị từ chối.
+    state.tiers = state.tiers.map((t) =>
+      t.shopId === "shop_A" && t.priceVnd === 50000 ? { ...t, deletedAt: new Date() } : t,
+    );
+    const stale = await lib.updateSetMeal("shop_A", sm.id, { name: "Suất seed", price: "50000", dishIds: [a.id] });
+    expect(stale).toMatchObject({ ok: false, code: "gia-khong-thuoc-muc" });
+  });
+
+  it("tạo suất lưu ảnh /uploads/<tên>; tên ảnh không hợp lệ bị từ chối", async () => {
+    const a = seedDish("shop_A");
+    const res = await lib.createSetMeal("shop_A", {
+      name: "Suất có ảnh",
+      price: "45000",
+      dishIds: [a.id],
+      imageName: IMG_A,
+    });
+    expect(res).toMatchObject({ ok: true, setMeal: { imageUrl: `/uploads/${IMG_A}`, priceVnd: 45000 } });
+    expect(state.setMeals[0].imageUrl).toBe(`/uploads/${IMG_A}`);
+
+    for (const bad of ["../etc/passwd", "https://evil.example/x.jpg", "x.jpg"]) {
+      const r = await lib.createSetMeal("shop_A", { name: "X", price: "45000", dishIds: [a.id], imageName: bad });
+      expect(r, bad).toMatchObject({ ok: false, code: "anh-khong-hop-le" });
+    }
+    expect(state.setMeals).toHaveLength(1);
+  });
+
+  it("sửa suất: ảnh mới thay ảnh cũ, không có ảnh mới thì giữ ảnh cũ", async () => {
+    const a = seedDish("shop_A");
+    const sm = await seedSetMeal("shop_A", [a.id], { imageUrl: `/uploads/${IMG_A}` });
+    const keep = await lib.updateSetMeal("shop_A", sm.id, { name: "Giữ ảnh", price: "55000", dishIds: [a.id] });
+    expect(keep).toMatchObject({ ok: true, setMeal: { imageUrl: `/uploads/${IMG_A}`, priceVnd: 55000 } });
+    const replaced = await lib.updateSetMeal("shop_A", sm.id, {
+      name: "Đổi ảnh",
+      price: "55000",
+      dishIds: [a.id],
+      imageName: IMG_B,
+    });
+    expect(replaced).toMatchObject({ ok: true, setMeal: { imageUrl: `/uploads/${IMG_B}` } });
+  });
+
+  it("createSetMealAction: giá ngoài mức bị từ chối trước khi lưu ảnh", async () => {
+    const a = seedDish("shop_A");
+    saveUploadedImage.mockResolvedValue({ ok: true, name: IMG_A });
+    const res = await actions.createSetMealAction(
+      emptyState,
+      form({ name: "Suất", price: "52000", dishIds: [a.id] }),
+    );
+    expect(res.error).toBe(lib.SET_MEAL_ERROR_MESSAGES["gia-khong-thuoc-muc"]);
+    expect(res.fieldErrors.priceVnd).toBeDefined();
+    expect(res.values.price).toBe("52000");
+    expect(saveUploadedImage).not.toHaveBeenCalled();
+    expect(state.setMeals).toHaveLength(0);
+  });
+
+  it("createSetMealAction lưu ảnh tải lên; ảnh lỗi thì báo theo trường", async () => {
+    const a = seedDish("shop_A");
+    saveUploadedImage.mockResolvedValue({ ok: true, name: IMG_A });
+    const fd = form({ name: "Suất ảnh", price: "45000", dishIds: [a.id], imageUrl: `/uploads/${IMG_B}` });
+    fd.append("image", new Blob(["x"], { type: "image/png" }));
+    await expect(actions.createSetMealAction(emptyState, fd)).rejects.toThrow("REDIRECT:/quan/mon/suat");
+    expect(saveUploadedImage).toHaveBeenCalledTimes(1);
+    expect(state.setMeals[0]).toMatchObject({ name: "Suất ảnh", priceVnd: 45000, imageUrl: `/uploads/${IMG_A}` });
+
+    saveUploadedImage.mockResolvedValue({ ok: false, code: "sai-dinh-dang", message: "Sai định dạng" });
+    const fd2 = form({ name: "Suất lỗi", price: "45000", dishIds: [a.id] });
+    fd2.append("image", new Blob(["x"]));
+    const res = await actions.createSetMealAction(emptyState, fd2);
+    expect(res.fieldErrors.image).toBe("Sai định dạng");
+    expect(state.setMeals).toHaveLength(1);
+  });
+
+  it("updateSetMealAction đổi ảnh suất của chính quán; suất quán B không lưu ảnh", async () => {
+    const a = seedDish("shop_A");
+    const b = seedDish("shop_B");
+    const sm = await seedSetMeal("shop_A", [a.id]);
+    const smB = await seedSetMeal("shop_B", [b.id]);
+    saveUploadedImage.mockResolvedValue({ ok: true, name: IMG_B });
+
+    const hack = form({ name: "Hack", price: "45000", dishIds: [a.id] });
+    hack.append("image", new Blob(["x"]));
+    const res = await actions.updateSetMealAction(smB.id, emptyState, hack);
+    expect(res.error).toBe(lib.SET_MEAL_ERROR_MESSAGES["khong-tim-thay"]);
+    expect(saveUploadedImage).not.toHaveBeenCalled();
+
+    const fd = form({ name: "Suất seed", price: "45000", dishIds: [a.id] });
+    fd.append("image", new Blob(["x"]));
+    await expect(actions.updateSetMealAction(sm.id, emptyState, fd)).rejects.toThrow("REDIRECT:/quan/mon/suat");
+    expect(state.setMeals.find((s) => s.id === sm.id)?.imageUrl).toBe(`/uploads/${IMG_B}`);
+    expect(state.setMeals.find((s) => s.id === smB.id)?.imageUrl).toBeNull();
+  });
+
+  it("trang tạo/sửa chỉ đưa mức giá còn hiệu lực của quán mình; giá cũ ngoài mức thì phải chọn lại", async () => {
+    const a = seedDish("shop_A");
+    seedTier("shop_B", 52000);
+    seedTier("shop_A", 58000, { deletedAt: new Date() });
+    const sm = await seedSetMeal("shop_A", [a.id], { imageUrl: `/uploads/${IMG_A}` });
+
+    const create = render(await CreateSetMealPage());
+    expect(create).toContain(`data-tiers="${TIERS.join(",")}"`);
+
+    const edit = render(await EditSetMealPage({ params: Promise.resolve({ id: sm.id }) }));
+    expect(edit).toContain(`data-tiers="${TIERS.join(",")}"`);
+    expect(edit).toContain('data-price="50000"');
+    expect(edit).toContain(`data-image="/uploads/${IMG_A}"`);
+    expect(edit).not.toContain("không còn trong mức giá");
+
+    state.setMeals = state.setMeals.map((s) => (s.id === sm.id ? { ...s, priceVnd: 58000 } : s));
+    const stale = render(await EditSetMealPage({ params: Promise.resolve({ id: sm.id }) }));
+    expect(stale).toContain('data-price=""');
+    expect(stale).toContain("không còn trong mức giá của quán");
+  });
+});
+
 /* ---------- server actions: shopId luôn lấy từ phiên ---------- */
 
 describe("server actions suất mẫu", () => {
@@ -435,7 +638,7 @@ describe("server actions suất mẫu", () => {
     const b = seedDish("shop_B");
     const res = await actions.createSetMealAction(
       emptyState,
-      form({ name: "Suất", price: "1000", dishIds: [a.id, b.id] }),
+      form({ name: "Suất", price: "50000", dishIds: [a.id, b.id] }),
     );
     expect(res.error).toBe(lib.SET_MEAL_ERROR_MESSAGES["mon-khong-hop-le"]);
     expect(res.fieldErrors.dishIds).toBeDefined();

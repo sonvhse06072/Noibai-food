@@ -1,13 +1,17 @@
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopDishes } from "@/lib/quan/dishes";
+import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import { SetMealForm } from "../set-meal-form";
 
 export const dynamic = "force-dynamic";
 
 export default async function CreateSetMealPage() {
   const session = await requireRolePage("SELLER");
-  // Chỉ món của quán trong phiên mới được đưa ra để chọn.
-  const dishes = session.user.shopId ? await listShopDishes(session.user.shopId) : [];
+  const shopId = session.user.shopId;
+  // Chỉ món và mức giá của quán trong phiên mới được đưa ra để chọn.
+  const [dishes, tiers] = shopId
+    ? await Promise.all([listShopDishes(shopId), listShopPriceTiers(shopId)])
+    : [[], []];
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-bold text-stone-900">Tạo suất mẫu</h2>
@@ -17,9 +21,9 @@ export default async function CreateSetMealPage() {
           dishes={dishes.map((d) => ({
             id: d.id,
             name: d.name,
-            priceVnd: d.priceVnd ?? 0,
             isAvailable: d.isAvailable,
           }))}
+          priceTiers={tiers.map((t) => t.priceVnd)}
         />
       </div>
     </section>

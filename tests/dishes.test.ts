@@ -35,7 +35,7 @@ const fakeDb = {
         name: String(data.name),
         description: data.description ?? null,
         imageUrl: data.imageUrl ?? null,
-        priceVnd: Number(data.priceVnd),
+        priceVnd: data.priceVnd ?? null,
         isAvailable: true,
         isHidden: false,
         sortOrder: 0,
@@ -138,7 +138,7 @@ function form(fields: Record<string, string | Blob>): FormData {
   return fd;
 }
 
-const emptyState = { error: null, fieldErrors: {}, values: { name: "", description: "", price: "" } };
+const emptyState = { error: null, fieldErrors: {}, values: { name: "", description: "" } };
 
 beforeEach(() => {
   rows.length = 0;
@@ -157,20 +157,22 @@ describe("validateDishInput / parsePriceVnd", () => {
   });
 
   it("báo lỗi theo trường với mã cố định", () => {
-    const res = lib.validateDishInput({ name: " ", description: "x".repeat(301), price: "0" });
+    const res = lib.validateDishInput({ name: " ", description: "x".repeat(301) });
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.code).toBe("du-lieu-khong-hop-le");
-    expect(Object.keys(res.fieldErrors).sort()).toEqual(["description", "name", "priceVnd"]);
-    expect(lib.validateDishInput({ name: "A", price: "10000001" }).ok).toBe(false);
+    expect(Object.keys(res.fieldErrors).sort()).toEqual(["description", "name"]);
   });
 
-  it("chuẩn hóa dữ liệu hợp lệ", () => {
-    const res = lib.validateDishInput({ name: "  Cơm gà ", description: "  ", price: "45.000" });
+  it("chuẩn hóa dữ liệu hợp lệ; món không có giá", () => {
+    const res = lib.validateDishInput({ name: "  Cơm gà ", description: "  " });
     expect(res).toEqual({
       ok: true,
-      data: { name: "Cơm gà", description: null, priceVnd: 45000 },
+      data: { name: "Cơm gà", description: null },
     });
+    // Giá client gửi lên (nếu có) bị bỏ qua.
+    const withPrice = lib.validateDishInput({ name: "A", price: "45000" } as never);
+    expect(withPrice).toEqual({ ok: true, data: { name: "A", description: null } });
   });
 
   it("chỉ nhận ảnh là tên file upload ngẫu nhiên", () => {
@@ -184,7 +186,7 @@ describe("dishes lib: giới hạn theo quán", () => {
   it("tạo món gắn shopId truyền vào, ảnh thành /uploads/<tên>", async () => {
     const res = await lib.createDish(
       "shop_A",
-      { name: "Phở bò", description: "Tái chín", price: "50000" },
+      { name: "Phở bò", description: "Tái chín" },
       { imageName: IMG_A },
     );
     expect(res.ok).toBe(true);
@@ -193,12 +195,13 @@ describe("dishes lib: giới hạn theo quán", () => {
       shopId: "shop_A",
       name: "Phở bò",
       description: "Tái chín",
-      priceVnd: 50000,
       imageUrl: `/uploads/${IMG_A}`,
       isAvailable: true,
       isHidden: false,
     });
-    const bad = await lib.createDish("shop_A", { name: "X", price: "1000" }, { imageName: "x.jpg" });
+    expect(fakeDb.dish.create.mock.calls.at(-1)![0].data).not.toHaveProperty("priceVnd");
+    expect(res.dish.priceVnd).toBeNull();
+    const bad = await lib.createDish("shop_A", { name: "X" }, { imageName: "x.jpg" });
     expect(bad).toMatchObject({ ok: false, code: "anh-khong-hop-le" });
   });
 
@@ -215,7 +218,7 @@ describe("dishes lib: giới hạn theo quán", () => {
     const before = { ...b };
 
     expect(await lib.getShopDish("shop_A", b.id)).toBeNull();
-    expect(await lib.updateDish("shop_A", b.id, { name: "Hack", price: "1" })).toMatchObject({
+    expect(await lib.updateDish("shop_A", b.id, { name: "Hack" })).toMatchObject({
       ok: false,
       code: "khong-tim-thay",
     });
@@ -245,10 +248,14 @@ describe("dishes lib: giới hạn theo quán", () => {
     expect(await lib.setDishAvailability("shop_A", a.id, false)).toMatchObject({ ok: false });
   });
 
-  it("sửa món giữ ảnh cũ khi không có ảnh mới", async () => {
-    const a = seed("shop_A", { imageUrl: `/uploads/${IMG_A}` });
-    const res = await lib.updateDish("shop_A", a.id, { name: "Mới", price: "20000" });
-    expect(res).toMatchObject({ ok: true, dish: { name: "Mới", imageUrl: `/uploads/${IMG_A}` } });
+  it("sửa món giữ ảnh cũ khi không có ảnh mới; không đụng cột giá cũ", async () => {
+    const a = seed("shop_A", { imageUrl: `/uploads/${IMG_A}`, priceVnd: 30000 });
+    const res = await lib.updateDish("shop_A", a.id, { name: "Mới" });
+    expect(res).toMatchObject({
+      ok: true,
+      dish: { name: "Mới", imageUrl: `/uploads/${IMG_A}`, priceVnd: 30000 },
+    });
+    expect(fakeDb.dish.updateMany.mock.calls.at(-1)![0].data).not.toHaveProperty("priceVnd");
   });
 
   it("module không có hàm xóa cứng món", () => {
@@ -311,7 +318,7 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
       const res = await actions.updateDishAction(
         b.id,
         emptyState,
-        form({ name: "Hack", price: "1000", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
+        form({ name: "Hack", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
       );
       expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
       expect(rows.find((r) => r.id === b.id)).toEqual(before);
@@ -319,7 +326,7 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
       const resHidden = await actions.updateDishAction(
         hiddenOwn.id,
         emptyState,
-        form({ name: "Sửa món ẩn", price: "1000", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
+        form({ name: "Sửa món ẩn", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
       );
       expect(resHidden.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
 
@@ -339,7 +346,7 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
       const res = await actions.updateDishAction(
         badId as unknown as string,
         emptyState,
-        form({ name: "Món giả", price: "20000", image: new Blob(["x"]) }),
+        form({ name: "Món giả", image: new Blob(["x"]) }),
       );
       expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
     }
@@ -348,7 +355,7 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
     expect(saveUploadedImage).not.toHaveBeenCalled();
   });
 
-  it("createDishAction bỏ qua shopId/imageUrl client gửi lên", async () => {
+  it("createDishAction bỏ qua shopId/imageUrl/giá client gửi lên", async () => {
     saveUploadedImage.mockResolvedValue({ ok: true, name: IMG_A });
     await expect(
       actions.createDishAction(
@@ -367,20 +374,20 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
     expect(rows[0]).toMatchObject({
       shopId: "shop_A",
       name: "Cơm rang",
-      priceVnd: 40000,
+      priceVnd: null,
       imageUrl: `/uploads/${IMG_A}`,
     });
   });
 
   it("dữ liệu sai thì không lưu ảnh; ảnh lỗi thì báo lỗi theo trường", async () => {
-    const bad = await actions.createDishAction(emptyState, form({ name: "", price: "x", image: new Blob(["x"]) }));
+    const bad = await actions.createDishAction(emptyState, form({ name: "", image: new Blob(["x"]) }));
     expect(bad.fieldErrors.name).toBeDefined();
     expect(saveUploadedImage).not.toHaveBeenCalled();
 
     saveUploadedImage.mockResolvedValue({ ok: false, code: "sai-dinh-dang", message: "Sai định dạng" });
     const imgErr = await actions.createDishAction(
       emptyState,
-      form({ name: "Món", price: "10000", image: new Blob(["x"]) }),
+      form({ name: "Món", image: new Blob(["x"]) }),
     );
     expect(imgErr.fieldErrors.image).toBe("Sai định dạng");
     expect(rows).toHaveLength(0);
@@ -410,6 +417,15 @@ describe("SellerMenuPage: tham số lỗi trên URL", () => {
       );
       expect(withValid).toContain('role="alert"');
       expect(withValid).toContain(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
+
+      // Trang Món không hiện giá món (kể cả món cũ còn giá trong DB).
+      seed("shop_A", { name: "Cơm gà", priceVnd: 35000 });
+      const withDish = renderToStaticMarkup(
+        await SellerMenuPage({ searchParams: Promise.resolve({}) }),
+      );
+      expect(withDish).toContain("Cơm gà");
+      expect(withDish).not.toMatch(/35[.,]000/);
+      expect(withDish).not.toContain(" đ<");
     } finally {
       if (prevReact === undefined) delete (globalThis as { React?: typeof React }).React;
       else (globalThis as { React?: typeof React }).React = prevReact;

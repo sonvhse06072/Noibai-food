@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import { MealType, PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
+import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -38,6 +42,18 @@ let orderedSetMealA = "";
 let orderId = "";
 let shopMealId = "";
 let deliveryPointId = "";
+const uploadedFiles = new Set<string>();
+
+function recordUploadedImage(imageUrl: string | null) {
+  if (!imageUrl || !imageUrl.startsWith("/uploads/")) return;
+  const name = imageUrl.slice("/uploads/".length);
+  if (UPLOAD_NAME_PATTERN.test(name)) uploadedFiles.add(name);
+}
+
+/** Mức giá suất của quán A; 41.000 chỉ là mức của quán B. */
+const TIERS_A = [30000, 45000, 52000];
+const TIER_B_ONLY = 41000;
+const PRICE_ERROR = "Giá suất phải là một trong các mức giá của quán.";
 
 async function createSeller(label: string): Promise<Seller> {
   if (!prisma) throw new Error("no database");
@@ -92,6 +108,13 @@ test.describe("suất mẫu của quán (cần database)", () => {
     if (!prisma) return;
     sellerA = await createSeller("a");
     sellerB = await createSeller("b");
+    await prisma.shopPriceTier.createMany({
+      data: [
+        ...TIERS_A.map((priceVnd, sortOrder) => ({ shopId: sellerA.shopId, priceVnd, sortOrder })),
+        { shopId: sellerB.shopId, priceVnd: TIER_B_ONLY, sortOrder: 0 },
+        { shopId: sellerB.shopId, priceVnd: 70000, sortOrder: 1 },
+      ],
+    });
     dishA1 = (
       await prisma.dish.create({
         data: { shopId: sellerA.shopId, name: `Cơm gà ${tag}`, priceVnd: 35000 },
@@ -178,10 +201,14 @@ test.describe("suất mẫu của quán (cần database)", () => {
       await prisma.shop.deleteMany({ where: { id: s.shopId } });
       await prisma.loginAttempt.deleteMany({ where: { identifier: s.username } });
     }
+    const uploadDir = getUploadDir();
+    for (const name of uploadedFiles) {
+      await rm(path.join(uploadDir, name), { force: true });
+    }
     await prisma.$disconnect();
   });
 
-  test("tạo suất từ 2 món, đặt giá; sửa giá lưu đúng sau tải lại; 360px, nút ≥44px", async ({
+  test("tạo suất từ 2 món, chọn mức giá, có ảnh; sửa giá lưu đúng sau tải lại; 360px, nút ≥44px", async ({
     page,
   }) => {
     await login(page, sellerA.username);
@@ -202,7 +229,19 @@ test.describe("suất mẫu của quán (cần database)", () => {
     await page.getByLabel(`Cơm gà ${tag}`).check();
     await page.getByLabel(`Canh chua ${tag}`).check();
     await expectTouchSize(page.locator("label", { hasText: `Cơm gà ${tag}` }));
-    await page.getByLabel("Giá suất (đồng)").fill("45.000");
+    // Giá chỉ chọn được từ các mức giá còn hiệu lực của quán mình.
+    const priceSelect = page.getByLabel("Giá suất");
+    await expect(priceSelect.locator("option:not([value=''])")).toHaveText(
+      TIERS_A.map((p) => new RegExp(`^${p.toLocaleString("vi-VN").replace(".", "\\.")}\\s*đ$`)),
+    );
+    await priceSelect.selectOption("45000");
+    await expectTouchSize(priceSelect);
+    const png = await sharp({
+      create: { width: 300, height: 200, channels: 3, background: { r: 40, g: 160, b: 90 } },
+    })
+      .png()
+      .toBuffer();
+    await page.getByLabel("Ảnh suất").setInputFiles({ name: "suat.png", mimeType: "image/png", buffer: png });
     await expectTouchSize(page.getByRole("button", { name: "Tạo suất" }));
     await page.getByRole("button", { name: "Tạo suất" }).click();
     await expect(page).toHaveURL(/\/quan\/mon\/suat$/);
@@ -212,11 +251,18 @@ test.describe("suất mẫu của quán (cần database)", () => {
       include: { items: true },
     });
     expect(created.priceVnd).toBe(45000);
+    expect(created.imageUrl).toMatch(/^\/uploads\/[a-f0-9]{32}\.png$/);
+    recordUploadedImage(created.imageUrl);
     expect(created.items.map((i) => i.dishId).sort()).toEqual([dishA1, dishA2].sort());
 
     const c = card(page, created.id);
     await expect(c.getByRole("heading", { name })).toBeVisible();
     await expect(c.getByText(/45\.000\s*đ/)).toBeVisible();
+    const img = c.getByRole("img", { name });
+    await expect(img).toHaveAttribute("src", created.imageUrl!);
+    await expect
+      .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBeGreaterThan(0);
     await expect(c.getByText(`Cơm gà ${tag}`)).toBeVisible();
     await expect(c.getByText(`Canh chua ${tag}`)).toBeVisible();
     await expect(c).toHaveAttribute("data-orderable", "true");
@@ -237,7 +283,9 @@ test.describe("suất mẫu của quán (cần database)", () => {
     await expectNoHorizontalScroll(page);
     await expect(page.getByLabel(`Cơm gà ${tag}`)).toBeChecked();
     await expect(page.getByLabel(`Canh chua ${tag}`)).toBeChecked();
-    await page.getByLabel("Giá suất (đồng)").fill("52000");
+    await expect(page.getByLabel("Giá suất")).toHaveValue("45000");
+    await expect(page.getByRole("img", { name: "Ảnh hiện tại" })).toHaveAttribute("src", created.imageUrl!);
+    await page.getByLabel("Giá suất").selectOption("52000");
     await page.getByRole("button", { name: "Lưu thay đổi" }).click();
     await expect(page).toHaveURL(/\/quan\/mon\/suat$/);
 
@@ -248,9 +296,30 @@ test.describe("suất mẫu của quán (cần database)", () => {
       include: { items: true },
     });
     expect(edited.priceVnd).toBe(52000);
+    expect(edited.imageUrl).toBe(created.imageUrl);
     expect(edited.items).toHaveLength(2);
     await card(page, created.id).getByRole("link", { name: "Sửa" }).click();
-    await expect(page.getByLabel("Giá suất (đồng)")).toHaveValue("52000");
+    await expect(page.getByLabel("Giá suất")).toHaveValue("52000");
+  });
+
+  test("giá ngoài mức giá của quán bị từ chối, kể cả gọi thẳng server action", async ({ page }) => {
+    await login(page, sellerA.username);
+    await page.goto("/quan/mon/suat/them");
+    await page.route("**/quan/mon/suat/them", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+      const body = req.postDataBuffer()?.toString("utf8") ?? "";
+      expect(body).toContain("45000");
+      return route.continue({ postData: body.split("45000").join(String(TIER_B_ONLY)) });
+    });
+    const name = `Suất giá lạ ${tag}`;
+    await page.getByLabel("Tên suất").fill(name);
+    await page.getByLabel(`Cơm gà ${tag}`).check();
+    await page.getByLabel("Giá suất").selectOption("45000");
+    await page.getByRole("button", { name: "Tạo suất" }).click();
+    await expect(page.getByRole("main").getByRole("alert")).toHaveText(PRICE_ERROR);
+    await page.unroute("**/quan/mon/suat/them");
+    expect(await prisma!.setMeal.count({ where: { name } })).toBe(0);
   });
 
   test("món trong suất hết thì suất hiện 'Không đặt được'", async ({ page }) => {
@@ -348,7 +417,7 @@ test.describe("suất mẫu của quán (cần database)", () => {
       const body = req.postDataBuffer()?.toString("utf8") ?? "";
       return route.continue({ postData: body.split(own.id).join(setMealB) });
     });
-    await page.getByLabel("Giá suất (đồng)").fill("1000");
+    await page.getByLabel("Giá suất").selectOption("45000");
     await page.getByRole("button", { name: "Lưu thay đổi" }).click();
     await expect(page.getByRole("main").getByRole("alert")).toHaveText("Không tìm thấy suất.");
     await page.unroute(`**/quan/mon/suat/${own.id}/sua`);
@@ -364,7 +433,7 @@ test.describe("suất mẫu của quán (cần database)", () => {
     });
     await page.getByLabel("Tên suất").fill(`Suất lậu ${tag}`);
     await page.getByLabel(`Cơm gà ${tag}`).check();
-    await page.getByLabel("Giá suất (đồng)").fill("1000");
+    await page.getByLabel("Giá suất").selectOption("45000");
     await page.getByRole("button", { name: "Tạo suất" }).click();
     await expect(page.getByRole("main").getByRole("alert")).toHaveText(
       "Có món không thuộc quán hoặc đã bị ẩn.",

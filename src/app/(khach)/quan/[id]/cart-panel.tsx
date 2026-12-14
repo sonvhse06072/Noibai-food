@@ -56,6 +56,11 @@ export function CartPanel({ shopId }: { shopId: string }) {
                     {formatPriceVnd(line.unitPriceVnd)}/suất
                   </p>
                 </div>
+                {line.note ? (
+                  <p data-testid="cart-line-note" className="mt-0.5 break-words text-sm text-stone-700">
+                    Ghi chú: {line.note}
+                  </p>
+                ) : null}
                 <div className="mt-1 flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <QuantityStepper
                     value={line.quantity}

@@ -210,7 +210,9 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const setCard = (id: string) => page.locator(`li[data-set-meal-id="${id}"]`);
 
     await expect(dishCard(ids.dishOk).getByRole("heading", { name: `Cơm rang ${tag}` })).toBeVisible();
-    await expect(dishCard(ids.dishOk).getByText(/30\.000\s*đ/)).toBeVisible();
+    // Trang quán không hiện giá món lẻ (kể cả trong danh sách tự chọn).
+    await expect(dishCard(ids.dishOk)).not.toContainText(/30\.000\s*đ/);
+    await expect(page.locator(`[data-builder-dish-id="${ids.dishOk}"]`)).not.toContainText(/30\.000\s*đ/);
     await expect(dishCard(ids.dishOk)).toHaveAttribute("data-orderable", "true");
     expect(await opacity(dishCard(ids.dishOk))).toBe(1);
 

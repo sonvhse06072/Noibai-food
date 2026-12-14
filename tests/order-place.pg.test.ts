@@ -338,7 +338,7 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     expect(await prisma.knownPhone.count({ where: { phoneNormalized: phone } })).toBe(0);
   });
 
-  it("quán chưa có mức giá còn hiệu lực: suất tự chọn không mức giá tính tổng giá món", async () => {
+  it("quán chưa có mức giá còn hiệu lực: suất tự chọn thiếu mức giá vẫn bị từ chối, không cộng giá món", async () => {
     const phone = newPhone();
     const active = await prisma.shopPriceTier.findMany({
       where: { shopId: ids.shop, deletedAt: null },
@@ -354,23 +354,10 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
         input(phone, { lines: [{ dishIds: [ids.rice, ids.pork], quantity: 2 }] }),
         deps(),
       );
-      expect(r).toMatchObject({ ok: true, totalVnd: 2 * (10000 + 25000) });
-      const item = await prisma.orderItem.findFirstOrThrow({
-        where: { order: { phoneNormalized: phone } },
-      });
-      expect(item).toMatchObject({ unitPriceVnd: 35000, quantity: 2 });
-
-      // Món chưa có giá thì không bán theo đường này.
-      await prisma.dish.update({ where: { id: ids.pork }, data: { priceVnd: null } });
-      const phone2 = newPhone();
-      const r2 = await placeOrder(
-        input(phone2, { lines: [{ dishIds: [ids.pork], quantity: 1 }] }),
-        deps(),
-      );
-      expect(r2).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Thịt kho"] });
-      expect(await prisma.order.count({ where: { phoneNormalized: phone2 } })).toBe(0);
+      expect(r).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+      expect(await prisma.order.count({ where: { phoneNormalized: phone } })).toBe(0);
+      expect(await prisma.knownPhone.count({ where: { phoneNormalized: phone } })).toBe(0);
     } finally {
-      await prisma.dish.update({ where: { id: ids.pork }, data: { priceVnd: 25000 } });
       await prisma.shopPriceTier.updateMany({
         where: { id: { in: activeIds } },
         data: { deletedAt: null },

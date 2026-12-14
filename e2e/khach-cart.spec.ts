@@ -18,6 +18,7 @@ const ids = {
   setA: "",
   setA2: "",
   setB: "",
+  tier35: "",
 };
 
 /** Ảnh suất mẫu (SVG nhúng, không cần file upload). */
@@ -59,6 +60,8 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     ids.egg = await dish(ids.shopA, "Trứng rán", 15000);
     ids.soup = await dish(ids.shopA, "Canh rau", 7000);
     ids.soldOut = await dish(ids.shopA, "Gà hết", 40000, false);
+    // Quán A có mức giá (có phần tự chọn suất); quán B chưa có.
+    ids.tier35 = (await db.shopPriceTier.create({ data: { shopId: ids.shopA, priceVnd: 35000 } })).id;
     const setMeal = async (shopId: string, name: string, priceVnd: number, dishIds: string[]) =>
       (
         await db.setMeal.create({
@@ -78,31 +81,27 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await prisma.$disconnect();
   });
 
-  test("tự chọn 3 món: giá suất bằng tổng 3 món, thêm vào giỏ", async ({ page }) => {
+  test("quán chưa có mức giá: không có phần tự chọn suất, chỉ một dòng thông báo; suất mẫu vẫn bán", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopB}`);
+    await expect(page.getByTestId("custom-set-no-tier")).toHaveText("Quán chưa đặt mức giá cho suất tự chọn.");
+    await expect(builder(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Thêm suất vào giỏ" })).toHaveCount(0);
+    await expect(page.locator("[data-builder-dish-id]")).toHaveCount(0);
+
+    const cardB = setCard(page, ids.setB);
+    await cardB.getByRole("button", { name: "Thêm một suất" }).click();
+    await cardB.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(cartLine(page, `set:${ids.setB}`)).toHaveAttribute("data-quantity", "1");
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(25000));
+
+    // Quán có mức giá thì có phần tự chọn, không có dòng thông báo.
     await page.goto(`/quan/${ids.shopA}`);
-    const b = builder(page);
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(0));
-    await expect(b.getByRole("button", { name: "Thêm vào giỏ" })).toBeDisabled();
+    await expect(builder(page)).toBeVisible();
+    await expect(page.getByTestId("custom-set-no-tier")).toHaveCount(0);
     // Món hết không có trong danh sách tự chọn.
-    await expect(b.getByText(`Gà hết ${tag}`)).toHaveCount(0);
-
-    await b.getByLabel(`Cơm trắng ${tag}`).check();
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(10000));
-    await b.getByLabel(`Trứng rán ${tag}`).check();
-    await b.getByLabel(`Canh rau ${tag}`).check();
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(10000 + 15000 + 7000));
-    await expect(b.getByText("Giá suất (3 món)")).toBeVisible();
-
-    await b.getByRole("button", { name: "Thêm một suất" }).click();
-    await b.getByRole("button", { name: "Thêm vào giỏ" }).click();
-    await expect(b.getByText("Đã thêm 1 suất vào giỏ.")).toBeVisible();
-
-    const key = `custom:${[ids.rice, ids.egg, ids.soup].sort().join(",")}`;
-    await expect(cartLine(page, key)).toHaveAttribute("data-quantity", "1");
-    await expect(cartLine(page, key)).toContainText("Suất tự chọn:");
-    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(32000));
-    // Sau khi thêm, bỏ tick để chọn suất mới.
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(0));
+    await expect(builder(page).getByText(`Gà hết ${tag}`)).toHaveCount(0);
     await expectNoHorizontalScroll(page);
   });
 
@@ -134,13 +133,13 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await cardA2.getByRole("button", { name: "Thêm vào giỏ" }).click();
     const b = builder(page);
     await b.getByLabel(`Trứng rán ${tag}`).check();
-    await b.getByRole("button", { name: "Thêm một suất" }).click();
-    await b.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await b.getByRole("button", { name: /^35\.000\s*đ$/ }).click();
+    await b.getByRole("button", { name: "Thêm suất vào giỏ" }).click();
 
     await expect(cart(page).locator("li[data-cart-line]")).toHaveCount(3);
     await expect(cartLine(page, `set:${ids.setA2}`)).toHaveAttribute("data-quantity", "2");
-    await expect(cartLine(page, `custom:${ids.egg}`)).toHaveAttribute("data-quantity", "1");
-    const total = 5 * 30000 + 2 * 20000 + 15000;
+    await expect(cartLine(page, `custom:${ids.egg}@${ids.tier35}`)).toHaveAttribute("data-quantity", "1");
+    const total = 5 * 30000 + 2 * 20000 + 35000;
     await expect(cart(page).getByTestId("cart-portions")).toHaveText("8 suất");
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(total));
 
@@ -176,7 +175,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     expect(keys).toEqual([`cart:${ids.shopA}`, `cart:${ids.shopB}`].sort());
 
     // Xóa dòng.
-    await cartLine(page, `custom:${ids.egg}`).getByRole("button", { name: /^Xóa / }).click();
+    await cartLine(page, `custom:${ids.egg}@${ids.tier35}`).getByRole("button", { name: /^Xóa / }).click();
     await expect(cart(page).locator("li[data-cart-line]")).toHaveCount(2);
   });
 

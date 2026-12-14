@@ -31,6 +31,7 @@ interface Seller {
   username: string;
   dishId: string;
   dishName: string;
+  tierId: string;
 }
 
 let sellerA: Seller;
@@ -102,7 +103,8 @@ async function createSeller(label: string): Promise<Seller> {
   });
   const dishName = `Cơm live ${label} ${tag}`;
   const dish = await db.dish.create({ data: { shopId: shop.id, name: dishName, priceVnd: 35000 } });
-  return { shopId: shop.id, username, dishId: dish.id, dishName };
+  const tier = await db.shopPriceTier.create({ data: { shopId: shop.id, priceVnd: 35000 } });
+  return { shopId: shop.id, username, dishId: dish.id, dishName, tierId: tier.id };
 }
 
 async function login(page: Page, username: string, home: RegExp) {
@@ -154,6 +156,7 @@ async function customerOrders(browser: Browser, seller: Seller, name: string, ph
               kind: "custom",
               dishIds: [seller.dishId],
               dishNames: [seller.dishName],
+              priceTierId: seller.tierId,
               unitPriceVnd: 35000,
               quantity: 1,
             },

@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { APP_NAME } from "@/lib/app-info";
 import { getKhachShopMenu } from "@/lib/khach/menu";
 import { formatPriceVnd } from "@/lib/quan/format";
+import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import { ShopImage } from "../../shop-image";
 import { AddToCart } from "./add-to-cart";
 import { CartPanel } from "./cart-panel";
@@ -33,6 +34,7 @@ export default async function KhachShopPage({ params }: Params) {
   const menu = await loadShopMenu(id);
   if (!menu) notFound();
   const { shop, dishes, setMeals, isAcceptingOrders } = menu;
+  const priceTiers = await listShopPriceTiers(shop.id);
 
   return (
     <article className="space-y-5" data-shop-id={shop.id}>
@@ -133,12 +135,19 @@ export default async function KhachShopPage({ params }: Params) {
         <h2 id="khach-tu-chon" className="text-lg font-bold text-stone-900">
           Tự chọn suất
         </h2>
-        <CustomSetBuilder
-          shopId={shop.id}
-          dishes={dishes
-            .filter((d) => d.isOrderable)
-            .map((d) => ({ id: d.id, name: d.name, priceVnd: d.priceVnd ?? 0 }))}
-        />
+        {priceTiers.length === 0 ? (
+          <p data-testid="custom-set-no-tier" className="text-sm text-stone-600">
+            Quán chưa đặt mức giá cho suất tự chọn.
+          </p>
+        ) : (
+          <CustomSetBuilder
+            shopId={shop.id}
+            dishes={dishes
+              .filter((d) => d.isOrderable)
+              .map((d) => ({ id: d.id, name: d.name, imageUrl: d.imageUrl }))}
+            priceTiers={priceTiers.map((t) => ({ id: t.id, priceVnd: t.priceVnd }))}
+          />
+        )}
       </section>
 
       <section aria-labelledby="khach-mon" className="space-y-2">

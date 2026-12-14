@@ -354,6 +354,9 @@ test.describe("tab Đơn của quán (cần database)", () => {
     const dish = await prisma!.dish.create({
       data: { shopId: sellerA.shopId, name: `Bún chả gộp ${tag}`, priceVnd: 40000 },
     });
+    const tier = await prisma!.shopPriceTier.create({
+      data: { shopId: sellerA.shopId, priceVnd: 40000 },
+    });
     mergeOrderId = await createOrder(sellerA, {
       code: code("M"),
       status: OrderStatus.NEW,
@@ -401,7 +404,7 @@ test.describe("tab Đơn của quán (cần database)", () => {
         customerName: "Minh đặt thêm",
         phone: mergePhone,
         deliveryPointId: pointId,
-        lines: [{ dishIds: [dish.id], quantity: 1 }],
+        lines: [{ dishIds: [dish.id], priceTierId: tier.id, quantity: 1 }],
       },
       { db: prisma!, now: () => lunchNow },
     );

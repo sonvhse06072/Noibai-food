@@ -8,6 +8,10 @@ FROM base AS deps
 COPY package.json package-lock.json ./
 RUN npm ci
 
+FROM deps AS migrate
+COPY prisma ./prisma
+CMD ["npx", "prisma", "migrate", "deploy"]
+
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .

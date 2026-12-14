@@ -7,3 +7,38 @@ export const DISH_PRICE_MAX = 10_000_000;
 export function formatPriceVnd(value: number): string {
   return `${value.toLocaleString("vi-VN")} đ`;
 }
+
+export const SET_MEAL_NAME_MAX = 120;
+export const SET_MEAL_MAX_DISHES = 20;
+
+/** Món trong suất như hàm `isSetMealOrderable` cần: chỉ hai cờ trạng thái. */
+export interface SetMealDishState {
+  isAvailable: boolean;
+  isHidden: boolean;
+}
+
+export interface SetMealOrderableInput {
+  isHidden: boolean;
+  items: ReadonlyArray<{ dish: SetMealDishState | null }>;
+}
+
+/**
+ * Suất đặt được khi: suất không bị ẩn, có ít nhất một món, và mọi món trong
+ * suất đều còn (`isAvailable`) và không bị ẩn. Hàm thuần, dùng được ở client.
+ */
+export function isSetMealOrderable(setMeal: SetMealOrderableInput): boolean {
+  if (setMeal.isHidden) return false;
+  if (setMeal.items.length === 0) return false;
+  return setMeal.items.every(
+    (item) => item.dish !== null && item.dish.isAvailable && !item.dish.isHidden,
+  );
+}
+
+/** Lý do suất không đặt được, để hiện cho người bán; null nếu đặt được. */
+export function setMealBlockReason(setMeal: SetMealOrderableInput): string | null {
+  if (setMeal.isHidden) return "Suất đã ẩn";
+  if (setMeal.items.length === 0) return "Suất chưa có món";
+  if (setMeal.items.some((i) => i.dish === null || i.dish.isHidden)) return "Có món đã ẩn";
+  if (setMeal.items.some((i) => i.dish !== null && !i.dish.isAvailable)) return "Có món đã hết";
+  return null;
+}

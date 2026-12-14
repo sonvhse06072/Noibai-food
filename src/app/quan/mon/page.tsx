@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { DISH_ERROR_MESSAGES, listShopDishes, type DishErrorCode } from "@/lib/quan/dishes";
 import { DishCard } from "./dish-card";
+import { MenuSubnav } from "./menu-subnav";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,7 @@ export default async function SellerMenuPage({
 
   return (
     <section className="space-y-4">
+      <MenuSubnav active="mon" />
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-stone-900">Món ({dishes.length})</h2>
         <Link

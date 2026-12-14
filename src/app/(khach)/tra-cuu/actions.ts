@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { clientIp } from "@/lib/client-ip";
+import { listActiveDeliveryPoints } from "@/lib/delivery-points";
 import { lookupOrdersByPhone, type LookupResult } from "@/lib/khach/lookup";
 import {
   amendOrder,
@@ -11,9 +12,28 @@ import {
   type CancelOrderInput,
 } from "@/lib/order/amend";
 
+export interface LookupDeliveryPoint {
+  id: string;
+  name: string;
+}
+
 export interface LookupFormState {
   phone: string;
   result: LookupResult | null;
+  /** Điểm giao đang mở, chỉ tải khi có đơn còn sửa được. */
+  deliveryPoints: LookupDeliveryPoint[];
+}
+
+/** Sau khi sửa/hủy thành công: đơn hôm nay đọc lại từ server. */
+export interface ChangeOrderResponse {
+  result: AmendResult;
+  lookup: LookupResult | null;
+}
+
+async function deliveryPointsFor(result: LookupResult): Promise<LookupDeliveryPoint[]> {
+  if (!result.ok || !result.orders.some((o) => o.editable)) return [];
+  const points = await listActiveDeliveryPoints();
+  return points.map((p) => ({ id: p.id, name: p.name }));
 }
 
 export async function lookupOrdersAction(
@@ -23,7 +43,16 @@ export async function lookupOrdersAction(
   const raw = formData.get("sdt");
   const phone = typeof raw === "string" ? raw : "";
   const result = await lookupOrdersByPhone(phone, { ip: clientIp(await headers()) });
-  return { phone, result };
+  return { phone, result, deliveryPoints: await deliveryPointsFor(result) };
+}
+
+/** Không đếm thêm: lần sửa/hủy vừa rồi đã lấy một lượt của giới hạn theo IP. */
+const alreadyCounted = { take: () => true };
+
+async function reload(result: AmendResult, phone: string): Promise<ChangeOrderResponse> {
+  if (!result.ok) return { result, lookup: null };
+  const lookup = await lookupOrdersByPhone(phone, { limiter: alreadyCounted });
+  return { result, lookup };
 }
 
 /**
@@ -37,4 +66,16 @@ export async function amendOrderAction(input: AmendOrderInput): Promise<AmendRes
 /** Khách hủy đơn hôm nay (cùng cách xác thực và giới hạn như sửa đơn). */
 export async function cancelOrderAction(input: CancelOrderInput): Promise<AmendResult> {
   return cancelOrder(input, { ip: clientIp(await headers()) });
+}
+
+/** Sửa đơn từ trang tra cứu; thành công thì trả kèm danh sách đơn mới. */
+export async function amendFromLookupAction(input: AmendOrderInput): Promise<ChangeOrderResponse> {
+  const result = await amendOrderAction(input);
+  return reload(result, typeof input?.phone === "string" ? input.phone : "");
+}
+
+/** Hủy đơn từ trang tra cứu; thành công thì trả kèm danh sách đơn mới. */
+export async function cancelFromLookupAction(input: CancelOrderInput): Promise<ChangeOrderResponse> {
+  const result = await cancelOrderAction(input);
+  return reload(result, typeof input?.phone === "string" ? input.phone : "");
 }

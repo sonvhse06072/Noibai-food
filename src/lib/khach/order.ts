@@ -1,10 +1,13 @@
 // Phần thuần của màn đặt đơn (dùng được cả ở client lẫn server action, không import prisma).
 import type { Cart } from "./cart";
 
-/** Một dòng gửi lên server: chỉ id và số lượng; giá do server tính lại từ DB. */
+/**
+ * Một dòng gửi lên server: chỉ id, mức giá (suất tự chọn), số lượng và ghi chú;
+ * giá do server tính lại từ DB.
+ */
 export type OrderLinePayload =
-  | { setMealId: string; quantity: number }
-  | { dishIds: string[]; quantity: number };
+  | { setMealId: string; quantity: number; note?: string }
+  | { dishIds: string[]; priceTierId?: string; quantity: number; note?: string };
 
 export interface PlaceOrderPayload {
   shopId: string;
@@ -22,11 +25,16 @@ export type PlaceOrderActionResult =
 export const SUGGEST_MIN_DIGITS = 7;
 
 export function cartToOrderLines(cart: Cart): OrderLinePayload[] {
-  return cart.lines.map((line) =>
-    line.kind === "set"
-      ? { setMealId: line.setMealId, quantity: line.quantity }
-      : { dishIds: [...line.dishIds], quantity: line.quantity },
-  );
+  return cart.lines.map((line) => {
+    const note = line.note ? { note: line.note } : {};
+    if (line.kind === "set") return { setMealId: line.setMealId, quantity: line.quantity, ...note };
+    return {
+      dishIds: [...line.dishIds],
+      ...(line.priceTierId ? { priceTierId: line.priceTierId } : {}),
+      quantity: line.quantity,
+      ...note,
+    };
+  });
 }
 
 /** Thông báo khi có món/suất vừa hết hoặc bị ẩn, kèm tên. */

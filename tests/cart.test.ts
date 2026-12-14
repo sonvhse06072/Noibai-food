@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CART_MAX_PORTIONS,
+  CART_STORAGE_VERSION,
   addToCart,
   cartPortions,
   cartStorageKey,
@@ -9,6 +10,7 @@ import {
   emptyCart,
   lineKey,
   loadCart,
+  NOTE_MAX,
   parseCart,
   remainingPortions,
   removeLine,
@@ -84,6 +86,88 @@ describe("tính tiền", () => {
   });
 });
 
+describe("mức giá và ghi chú", () => {
+  const tiered: CartItem = {
+    kind: "custom",
+    dishIds: ["d2", "d1"],
+    dishNames: ["Rau", "Cơm"],
+    priceTierId: "tier35",
+    unitPriceVnd: 35000,
+  };
+
+  it("suất tự chọn giữ mức giá; giá suất là giá mức giá", () => {
+    const cart = add(emptyCart(), tiered, 2);
+    expect(cart.lines[0]).toMatchObject({ priceTierId: "tier35", dishIds: ["d1", "d2"], unitPriceVnd: 35000 });
+    expect(cartTotalVnd(cart)).toBe(70000);
+    expect(lineKey(cart.lines[0])).toBe("custom:d1,d2@tier35");
+  });
+
+  it("cùng món nhưng khác mức giá hoặc khác ghi chú là dòng riêng; giống hệt thì gộp", () => {
+    let cart = add(emptyCart(), tiered, 1);
+    cart = add(cart, { ...tiered, priceTierId: "tier45", unitPriceVnd: 45000 }, 1);
+    cart = add(cart, { ...tiered, note: "Ít cơm" }, 1);
+    cart = add(cart, { ...tiered, note: "  Ít cơm " }, 1);
+    cart = add(cart, { ...setA, note: "Không hành" }, 1);
+    cart = add(cart, setA, 1);
+    expect(cart.lines.map(lineKey)).toEqual([
+      "custom:d1,d2@tier35",
+      "custom:d1,d2@tier45",
+      "custom:d1,d2@tier35#Ít cơm",
+      "set:setA#Không hành",
+      "set:setA",
+    ]);
+    expect(cart.lines.map((l) => l.quantity)).toEqual([1, 1, 2, 1, 1]);
+    expect(cartTotalVnd(cart)).toBe(35000 + 45000 + 2 * 35000 + 2 * 45000);
+  });
+
+  it("ghi chú: xuống dòng thành dấu cách, bỏ ký tự điều khiển trước khi kiểm độ dài", () => {
+    let cart = add(emptyCart(), { ...setA, note: "Ít cơm\nnhiều rau\r\nkhông hành" }, 1);
+    cart = add(cart, { ...setB, note: "a\u0000b\u0007c\td\u001Fe\u007Ff" }, 1);
+    cart = add(cart, { ...custom, note: "x".repeat(NOTE_MAX) + "\u0000".repeat(20) }, 1);
+    cart = add(cart, { ...setA, note: "\u0001\u007F\n" }, 1);
+    expect(cart.lines.map((l) => l.note)).toEqual([
+      "Ít cơm nhiều rau không hành",
+      "abcdef",
+      "x".repeat(NOTE_MAX),
+      undefined,
+    ]);
+    expect(cart.lines[3]).not.toHaveProperty("note");
+    expect(addToCart(cart, { ...setA, note: "\n" + "y".repeat(NOTE_MAX) + "z" }, 1).ok).toBe(false);
+  });
+
+  it(`ghi chú được trim; rỗng thì bỏ; quá ${NOTE_MAX} ký tự bị từ chối`, () => {
+    let cart = add(emptyCart(), { ...setA, note: "   " }, 1);
+    expect(cart.lines[0]).not.toHaveProperty("note");
+    cart = add(cart, { ...setB, note: "x".repeat(NOTE_MAX) }, 1);
+    expect(cart.lines[1].note).toHaveLength(NOTE_MAX);
+    expect(addToCart(cart, { ...setA, note: "x".repeat(NOTE_MAX + 1) }, 1)).toMatchObject({
+      ok: false,
+      reason: "INVALID",
+    });
+    expect(addToCart(cart, { ...setA, note: 5 as unknown as string }, 1).ok).toBe(false);
+  });
+
+  it("đọc lại từ localStorage giữ mức giá và ghi chú; dữ liệu sai bị bỏ", () => {
+    const storage = memoryStorage();
+    const cart = add(add(emptyCart(), { ...tiered, note: "Cay" }, 2), { ...setA, note: "Ít cơm" }, 1);
+    saveCart("shop1", cart, storage);
+    expect(loadCart("shop1", storage)).toEqual(cart);
+
+    const mixed = JSON.stringify({
+      v: CART_STORAGE_VERSION,
+      lines: [
+        { ...tiered, priceTierId: "../x", quantity: 1 },
+        { ...tiered, priceTierId: 35000, quantity: 1 },
+        { ...setA, note: "x".repeat(NOTE_MAX + 1), quantity: 1 },
+        { ...tiered, quantity: 1 },
+      ],
+    });
+    expect(loadCart("shop1", memoryStorage({ "cart:shop1": mixed })).lines.map(lineKey)).toEqual([
+      "custom:d1,d2@tier35",
+    ]);
+  });
+});
+
 describe("giới hạn 1–50 suất", () => {
   it("khớp giới hạn của server", () => {
     expect(CART_MAX_PORTIONS).toBe(ORDER_MAX_PORTIONS);
@@ -125,6 +209,24 @@ describe("giới hạn 1–50 suất", () => {
 });
 
 describe("localStorage", () => {
+  it("giỏ lưu trước khi có mức giá (phiên bản cũ hoặc không có phiên bản) bị bỏ khi đọc", () => {
+    expect(CART_STORAGE_VERSION).toBe(2);
+    const oldLines = [
+      { ...setA, quantity: 1 },
+      { ...custom, quantity: 2 },
+    ];
+    for (const v of [1, undefined, "2", 3]) {
+      const storage = memoryStorage({ "cart:shop1": JSON.stringify({ v, lines: oldLines }) });
+      expect(loadCart("shop1", storage)).toEqual(emptyCart());
+      // Xóa luôn khỏi storage để không đọc lại lần sau.
+      expect(storage.data.has("cart:shop1")).toBe(false);
+    }
+    const storage = memoryStorage();
+    saveCart("shop1", add(emptyCart(), setA, 1), storage);
+    expect(JSON.parse(storage.data.get("cart:shop1")!).v).toBe(CART_STORAGE_VERSION);
+    expect(loadCart("shop1", storage).lines).toHaveLength(1);
+  });
+
   it("mỗi quán một khóa riêng và đọc lại được", () => {
     const storage = memoryStorage();
     const cartA = add(emptyCart(), setA, 3);
@@ -153,6 +255,7 @@ describe("localStorage", () => {
       expect(loadCart("shop1", memoryStorage({ "cart:shop1": text }))).toEqual(emptyCart());
     }
     const mixed = JSON.stringify({
+      v: CART_STORAGE_VERSION,
       lines: [
         { ...setA, quantity: 2 },
         { ...setB, quantity: "3" },

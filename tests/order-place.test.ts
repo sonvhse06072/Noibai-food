@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import {
   ORDER_MAX_PORTIONS,
+  ORDER_NOTE_MAX,
   placeOrder,
   type PlaceOrderDb,
   type PlaceOrderInput,
@@ -32,10 +33,11 @@ interface State {
     id: string;
     shopId: string;
     name: string;
-    priceVnd: number;
+    priceVnd: number | null;
     isAvailable: boolean;
     isHidden: boolean;
   }[];
+  priceTiers: { id: string; shopId: string; priceVnd: number; deletedAt: Date | null }[];
   setMeals: {
     id: string;
     shopId: string;
@@ -66,6 +68,7 @@ interface State {
     itemName: string;
     unitPriceVnd: number;
     quantity: number;
+    note: string | null;
   }[];
   knownPhones: {
     phoneNormalized: string;
@@ -76,6 +79,8 @@ interface State {
   }[];
   notifications: { shopId: string; orderId: string; type: string; title: string; body: string }[];
   locks: unknown[][];
+  /** shopId của mỗi lần kiểm "quán có mức giá" (trong transaction). */
+  tierChecks: string[];
 }
 
 function seed(): State {
@@ -114,6 +119,13 @@ function seed(): State {
       { id: "d-egg", shopId: "shop-a", name: "Trứng rán", priceVnd: 8000, isAvailable: false, isHidden: false },
       { id: "d-fish", shopId: "shop-a", name: "Cá kho", priceVnd: 30000, isAvailable: true, isHidden: true },
       { id: "d-b", shopId: "shop-b", name: "Bún chả", priceVnd: 40000, isAvailable: true, isHidden: false },
+      { id: "d-veg", shopId: "shop-a", name: "Rau muống", priceVnd: null, isAvailable: true, isHidden: false },
+    ],
+    priceTiers: [
+      { id: "t-35", shopId: "shop-a", priceVnd: 35000, deletedAt: null },
+      { id: "t-45", shopId: "shop-a", priceVnd: 45000, deletedAt: null },
+      { id: "t-old", shopId: "shop-a", priceVnd: 30000, deletedAt: new Date("2026-12-01T00:00:00Z") },
+      { id: "t-b", shopId: "shop-b", priceVnd: 40000, deletedAt: null },
     ],
     setMeals: [
       { id: "s-pork", shopId: "shop-a", name: "Suất thịt kho", priceVnd: 35000, isAvailable: true, isHidden: false, dishIds: ["d-rice", "d-pork"] },
@@ -126,6 +138,7 @@ function seed(): State {
     knownPhones: [],
     notifications: [],
     locks: [],
+    tierChecks: [],
   };
 }
 
@@ -192,6 +205,24 @@ function fakeDb(state: State) {
         return state.dishes
           .filter((d) => where.id.in.includes(d.id) && d.shopId === where.shopId)
           .map((d) => ({ ...d }));
+      },
+    },
+    shopPriceTier: {
+      async findMany({
+        where,
+      }: {
+        where: { id: { in: string[] }; shopId: string; deletedAt: null };
+      }) {
+        expect(where.deletedAt).toBeNull();
+        return state.priceTiers
+          .filter((t) => where.id.in.includes(t.id) && t.shopId === where.shopId && t.deletedAt === null)
+          .map((t) => ({ id: t.id, priceVnd: t.priceVnd }));
+      },
+      async findFirst({ where }: { where: { shopId: string; deletedAt: null } }) {
+        expect(where.deletedAt).toBeNull();
+        state.tierChecks.push(where.shopId);
+        const t = state.priceTiers.find((x) => x.shopId === where.shopId && x.deletedAt === null);
+        return t ? { id: t.id } : null;
       },
     },
     order: {
@@ -285,12 +316,12 @@ function fakeDb(state: State) {
     // Serializes transactions and rolls back on error, like Postgres would.
     $transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
       const run = chain.then(async () => {
-        const snapshot = structuredClone({ ...state, locks: [] });
+        const snapshot = structuredClone({ ...state, locks: [], tierChecks: [] });
         try {
           return await fn(tx);
         } catch (err) {
-          const locks = state.locks;
-          Object.assign(state, snapshot, { locks });
+          const { locks, tierChecks } = state;
+          Object.assign(state, snapshot, { locks, tierChecks });
           throw err;
         }
       });
@@ -299,6 +330,11 @@ function fakeDb(state: State) {
     },
   };
   return db as unknown as PlaceOrderDb;
+}
+
+/** Quán không còn mức giá nào hiệu lực (xóa mềm hết). */
+function dropTiers(state: State, shopId: string) {
+  for (const t of state.priceTiers) if (t.shopId === shopId) t.deletedAt = vn("08:00");
 }
 
 function setup(now = vn("10:30")) {
@@ -463,17 +499,252 @@ describe("placeOrder — giá", () => {
     expect(state.orderItems.map((i) => i.unitPriceVnd)).toEqual([35000, 99000]);
   });
 
-  it("suất tự chọn tính bằng tổng giá món", async () => {
+  it("suất tự chọn có mức giá: giá theo mức giá, không cộng giá món", async () => {
     const { state, deps } = setup();
+    const r = await placeOrder(
+      input({
+        lines: [
+          { dishIds: ["d-rice", "d-pork"], priceTierId: "t-45", quantity: 2 },
+          { dishIds: ["d-pork"], priceTierId: "t-35", quantity: 1, priceVnd: 1 } as never,
+          // Món chưa có giá vẫn đặt được theo mức giá.
+          { dishIds: ["d-veg", "d-rice"], priceTierId: "t-35", quantity: 1 },
+        ],
+      }),
+      deps,
+    );
+    expect(r).toMatchObject({ ok: true, totalVnd: 45000 * 2 + 35000 + 35000 });
+    expect(state.orders[0].totalVnd).toBe(45000 * 2 + 35000 + 35000);
+    expect(state.orderItems).toMatchObject([
+      { itemName: "Suất tự chọn: Cơm trắng + Thịt kho", unitPriceVnd: 45000, quantity: 2, dishId: null },
+      { itemName: "Thịt kho", unitPriceVnd: 35000, quantity: 1, dishId: "d-pork" },
+      { itemName: "Suất tự chọn: Rau muống + Cơm trắng", unitPriceVnd: 35000, quantity: 1, dishId: null },
+    ]);
+  });
+
+  it("tổng tiền theo mức giá dù giá món khác; đổi mức giá sau đó thì đơn cũ không đổi", async () => {
+    const { state, deps } = setup();
+    state.dishes.find((d) => d.id === "d-pork")!.priceVnd = 999000;
+    const line = { dishIds: ["d-rice", "d-pork"], priceTierId: "t-35", quantity: 1 };
+    expect(await placeOrder(input({ lines: [line] }), deps)).toMatchObject({ ok: true, totalVnd: 35000 });
+    state.priceTiers.find((t) => t.id === "t-35")!.priceVnd = 38000;
+    expect(state.orderItems[0].unitPriceVnd).toBe(35000);
+    const r2 = await placeOrder(input({ customerName: "Bình", lines: [line] }), deps);
+    expect(r2).toMatchObject({ ok: true, merged: true, totalVnd: 35000 + 38000 });
+  });
+
+  it("quán chưa có mức giá: suất tự chọn không mức giá vẫn tính bằng tổng giá món", async () => {
+    const { state, deps } = setup();
+    dropTiers(state, "shop-a");
     const r = await placeOrder(
       input({ lines: [{ dishIds: ["d-rice", "d-pork"], quantity: 3 }, { dishIds: ["d-pork"], quantity: 1 }] }),
       deps,
     );
     expect(r).toMatchObject({ ok: true, totalVnd: 35000 * 3 + 25000 });
+    expect(state.tierChecks).toEqual(["shop-a"]);
     expect(state.orderItems).toMatchObject([
       { itemName: "Suất tự chọn: Cơm trắng + Thịt kho", unitPriceVnd: 35000, quantity: 3, dishId: null, setMealId: null },
       { itemName: "Thịt kho", unitPriceVnd: 25000, quantity: 1, dishId: "d-pork", setMealId: null },
     ]);
+  });
+});
+
+describe("placeOrder — mức giá suất tự chọn", () => {
+  it.each([
+    ["mức giá của quán khác", "t-b"],
+    ["mức giá đã xóa", "t-old"],
+    ["mức giá không tồn tại", "t-x"],
+  ])("%s bị từ chối, không ghi gì", async (_label, priceTierId) => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({
+        lines: [
+          { setMealId: "s-pork", quantity: 1 },
+          { dishIds: ["d-rice"], priceTierId, quantity: 1 },
+        ],
+      }),
+      deps,
+    );
+    expect(r).toMatchObject({
+      ok: false,
+      code: "PRICE_TIER_NOT_FOUND",
+      message: "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.",
+    });
+    nothingWritten(state);
+  });
+
+  it("mức giá bị xóa khi đã có đơn để gộp: đơn cũ không đổi", async () => {
+    const { state, deps } = setup();
+    const line = { dishIds: ["d-rice"], priceTierId: "t-35", quantity: 1 };
+    await placeOrder(input({ lines: [line] }), deps);
+    state.priceTiers.find((t) => t.id === "t-35")!.deletedAt = vn("10:00");
+    const r = await placeOrder(input({ customerName: "Bình", lines: [line] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+    expect(state.orders).toHaveLength(1);
+    expect(state.orders[0].totalVnd).toBe(35000);
+    expect(state.orderItems).toHaveLength(1);
+  });
+
+  it("món hết vẫn bị báo dù có mức giá hợp lệ", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({ lines: [{ dishIds: ["d-rice", "d-egg"], priceTierId: "t-35", quantity: 1 }] }),
+      deps,
+    );
+    expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Trứng rán"] });
+    nothingWritten(state);
+  });
+
+  it("món của quán khác vẫn bị từ chối dù có mức giá", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({ lines: [{ dishIds: ["d-b"], priceTierId: "t-35", quantity: 1 }] }),
+      deps,
+    );
+    expect(r).toMatchObject({ ok: false, code: "ITEM_NOT_FOUND" });
+    nothingWritten(state);
+  });
+
+  it("quán có mức giá: suất tự chọn thiếu priceTierId bị từ chối, không ghi gì", async () => {
+    const { state, deps } = setup();
+    // Giá món (10.000) rẻ hơn mức thấp nhất (35.000): không được lách bằng cách bỏ mức giá.
+    const r = await placeOrder(
+      input({
+        lines: [
+          { dishIds: ["d-rice", "d-pork"], priceTierId: "t-35", quantity: 1 },
+          { dishIds: ["d-rice"], quantity: 1 },
+        ],
+      }),
+      deps,
+    );
+    expect(r).toMatchObject({
+      ok: false,
+      code: "PRICE_TIER_NOT_FOUND",
+      message: "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.",
+    });
+    expect(state.tierChecks).toEqual(["shop-a"]);
+    nothingWritten(state);
+  });
+
+  it("quán có mức giá bị xóa giữa hai lần đặt: lần sau thiếu mức giá cũng bị từ chối", async () => {
+    const { state, deps } = setup();
+    dropTiers(state, "shop-a");
+    const line = { dishIds: ["d-rice"], quantity: 1 };
+    expect(await placeOrder(input({ lines: [line] }), deps)).toMatchObject({ ok: true, totalVnd: 10000 });
+    state.priceTiers.push({ id: "t-new", shopId: "shop-a", priceVnd: 40000, deletedAt: null });
+    const r = await placeOrder(input({ customerName: "Bình", lines: [line] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+    expect(state.orders[0].totalVnd).toBe(10000);
+    expect(state.orderItems).toHaveLength(1);
+  });
+
+  it("mức giá của quán khác không tính là 'quán có mức giá'", async () => {
+    const { state, deps } = setup();
+    dropTiers(state, "shop-a");
+    // shop-b vẫn có t-b; shop-a không còn mức nào.
+    const r = await placeOrder(input({ lines: [{ dishIds: ["d-pork"], quantity: 1 }] }), deps);
+    expect(r).toMatchObject({ ok: true, totalVnd: 25000 });
+  });
+
+  it("chỉ có suất mẫu thì không kiểm mức giá", async () => {
+    const { state, deps } = setup();
+    expect((await placeOrder(input(), deps)).ok).toBe(true);
+    expect(state.tierChecks).toEqual([]);
+  });
+
+  it("dòng kiểu cũ có món chưa có giá bị từ chối (không thành suất 0 đ)", async () => {
+    const { state, deps } = setup();
+    dropTiers(state, "shop-a");
+    const r = await placeOrder(input({ lines: [{ dishIds: ["d-rice", "d-veg"], quantity: 1 }] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Rau muống"] });
+    nothingWritten(state);
+  });
+
+  it.each([
+    ["mức giá rỗng", { dishIds: ["d-rice"], priceTierId: "  ", quantity: 1 }],
+    ["mức giá không phải chuỗi", { dishIds: ["d-rice"], priceTierId: 35000, quantity: 1 }],
+    ["suất mẫu kèm mức giá", { setMealId: "s-pork", priceTierId: "t-35", quantity: 1 }],
+  ])("%s: INVALID_INPUT", async (_label, line) => {
+    const { state, deps } = setup();
+    const r = await placeOrder(input({ lines: [line as never] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    nothingWritten(state);
+  });
+});
+
+describe("placeOrder — ghi chú", () => {
+  it("ghi chú của suất mẫu và suất tự chọn được lưu (đã trim); rỗng thành null", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({
+        lines: [
+          { setMealId: "s-pork", quantity: 1, note: "  ít cơm, nhiều rau  " },
+          { dishIds: ["d-rice", "d-pork"], priceTierId: "t-35", quantity: 2, note: "Không hành" },
+          { setMealId: "s-pork", quantity: 1, note: "   " },
+          { setMealId: "s-pork", quantity: 1 },
+        ],
+      }),
+      deps,
+    );
+    expect(r.ok).toBe(true);
+    expect(state.orderItems.map((i) => i.note)).toEqual([
+      "ít cơm, nhiều rau",
+      "Không hành",
+      null,
+      null,
+    ]);
+  });
+
+  it("xuống dòng thành dấu cách, ký tự điều khiển bị bỏ trước khi kiểm độ dài", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({
+        lines: [
+          { setMealId: "s-pork", quantity: 1, note: "Ít cơm\nnhiều rau\r\nkhông hành" },
+          { setMealId: "s-pork", quantity: 1, note: "a\u0000b\u0007c\td\u001Fe\u007Ff\u001B" },
+          { setMealId: "s-pork", quantity: 1, note: "\u0000\u0001\u007F\n" },
+          // 200 ký tự thật + 50 ký tự điều khiển: vẫn hợp lệ vì bỏ trước khi đếm.
+          {
+            setMealId: "s-pork",
+            quantity: 1,
+            note: "x".repeat(ORDER_NOTE_MAX) + "\u0000".repeat(50),
+          },
+        ],
+      }),
+      deps,
+    );
+    expect(r.ok).toBe(true);
+    expect(state.orderItems.map((i) => i.note)).toEqual([
+      "Ít cơm nhiều rau không hành",
+      "abcdef",
+      null,
+      "x".repeat(ORDER_NOTE_MAX),
+    ]);
+  });
+
+  it(`ghi chú đúng ${ORDER_NOTE_MAX} ký tự được nhận`, async () => {
+    const { state, deps } = setup();
+    const note = "ă".repeat(ORDER_NOTE_MAX);
+    const r = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 1, note }] }), deps);
+    expect(r.ok).toBe(true);
+    expect(state.orderItems[0].note).toBe(note);
+  });
+
+  it.each([
+    ["suất mẫu", { setMealId: "s-pork", quantity: 1, note: "x".repeat(ORDER_NOTE_MAX + 1) }],
+    [
+      "suất tự chọn",
+      { dishIds: ["d-rice"], priceTierId: "t-35", quantity: 1, note: "ơ".repeat(ORDER_NOTE_MAX + 1) },
+    ],
+    ["ghi chú không phải chuỗi", { setMealId: "s-pork", quantity: 1, note: 42 }],
+  ])("ghi chú quá dài/sai kiểu (%s) bị từ chối bằng tiếng Việt", async (_label, line) => {
+    const { state, deps } = setup();
+    const r = await placeOrder(input({ lines: [line as never] }), deps);
+    expect(r).toMatchObject({
+      ok: false,
+      code: "INVALID_NOTE",
+      message: `Ghi chú mỗi suất tối đa ${ORDER_NOTE_MAX} ký tự.`,
+    });
+    nothingWritten(state);
   });
 });
 
@@ -515,7 +786,7 @@ describe("placeOrder — từ chối, không ghi gì", () => {
         lines: [
           { setMealId: "s-pork", quantity: 1 },
           { setMealId: "s-egg", quantity: 1 },
-          { dishIds: ["d-rice", "d-fish"], quantity: 1 },
+          { dishIds: ["d-rice", "d-fish"], priceTierId: "t-35", quantity: 1 },
           { setMealId: "s-hidden", quantity: 1 },
         ],
       }),

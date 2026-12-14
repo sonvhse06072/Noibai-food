@@ -124,3 +124,38 @@ export async function recordLoginSuccess(
     where: { identifier: loginIdentifier(username) },
   });
 }
+
+/* ---- Per-key (e.g. per-IP) requests-per-minute limiter ---- */
+
+export const RATE_WINDOW_MS = 60 * 1000;
+
+export interface RequestRateLimiter {
+  /** Returns true when the request is allowed (and counts it). */
+  take(key: string, now?: Date): boolean;
+}
+
+/** In-memory sliding-window limiter. Independent of the login lockout. */
+export function createRequestRateLimiter(
+  limit: number,
+  windowMs: number = RATE_WINDOW_MS,
+): RequestRateLimiter {
+  const hits = new Map<string, number[]>();
+  return {
+    take(key, now = new Date()) {
+      const t = now.getTime();
+      const recent = (hits.get(key) ?? []).filter((x) => t - x < windowMs);
+      if (recent.length >= limit) {
+        hits.set(key, recent);
+        return false;
+      }
+      recent.push(t);
+      hits.set(key, recent);
+      if (hits.size > 10000) {
+        for (const [k, v] of hits) {
+          if (v.every((x) => t - x >= windowMs)) hits.delete(k);
+        }
+      }
+      return true;
+    },
+  };
+}

@@ -11,10 +11,26 @@ function Stop-Loi([string]$msg) {
     exit 1
 }
 
-# Chạy lệnh docker, thất bại thì dừng (ErrorActionPreference không bắt mã thoát của lệnh ngoài).
+# Chạy một lệnh ngoài (docker). Windows PowerShell 5.1 biến mọi dòng stderr thành lỗi dừng khi
+# $ErrorActionPreference = 'Stop' và stderr bị chuyển hướng, nên tạm đặt 'Continue' khi chạy;
+# thành công hay không chỉ dựa vào mã thoát ($script:NativeExit).
+function Invoke-Native([scriptblock]$Command) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Command
+        $script:NativeExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    return $out
+}
+
+# Chạy lệnh docker, hiện kết quả ra màn hình; thất bại (theo mã thoát) thì dừng.
 function Invoke-Docker {
-    & docker @args
-    if ($LASTEXITCODE -ne 0) { Stop-Loi "Lệnh 'docker $($args -join ' ')' không thành công (mã $LASTEXITCODE)." }
+    $a = $args
+    Invoke-Native { & docker @a | Out-Host } | Out-Null
+    if ($script:NativeExit -ne 0) { Stop-Loi "Lệnh 'docker $($a -join ' ')' không thành công (mã $($script:NativeExit))." }
 }
 
 Set-Location (Join-Path $PSScriptRoot '..\..')
@@ -22,8 +38,8 @@ Set-Location (Join-Path $PSScriptRoot '..\..')
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     Stop-Loi 'Không tìm thấy Docker. Hãy cài Docker Desktop rồi chạy lại.'
 }
-& docker info *> $null
-if ($LASTEXITCODE -ne 0) {
+Invoke-Native { & docker info *> $null } | Out-Null
+if ($script:NativeExit -ne 0) {
     Stop-Loi 'Docker Desktop chưa chạy. Hãy mở Docker Desktop, đợi biểu tượng báo "Running" rồi chạy lại.'
 }
 if (-not (Test-Path -LiteralPath '.env')) {
@@ -34,8 +50,8 @@ Write-Host 'Đang khởi động ứng dụng (lần đầu có thể mất vài
 Invoke-Docker compose up -d --build
 
 # Seed demo lần đầu: chỉ khi bảng món ăn chưa có dòng nào.
-$count = & docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM \"Dish\""' 2>$null
-if ($LASTEXITCODE -ne 0) {
+$count = Invoke-Native { & docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM \"Dish\""' 2>$null }
+if ($script:NativeExit -ne 0) {
     Stop-Loi 'Không kiểm tra được cơ sở dữ liệu. Chạy "docker compose logs" để xem chi tiết.'
 }
 if ((($count | Out-String).Trim()) -eq '0') {

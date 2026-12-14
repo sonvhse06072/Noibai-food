@@ -135,18 +135,19 @@ export default async function KhachShopPage({ params }: Params) {
         <h2 id="khach-tu-chon" className="text-lg font-bold text-stone-900">
           Tự chọn suất
         </h2>
-        <CustomSetBuilder
-          shopId={shop.id}
-          dishes={dishes
-            .filter((d) => d.isOrderable)
-            .map((d) => ({
-              id: d.id,
-              name: d.name,
-              imageUrl: d.imageUrl,
-              priceVnd: d.priceVnd ?? 0,
-            }))}
-          priceTiers={priceTiers.map((t) => ({ id: t.id, priceVnd: t.priceVnd }))}
-        />
+        {priceTiers.length === 0 ? (
+          <p data-testid="custom-set-no-tier" className="text-sm text-stone-600">
+            Quán chưa đặt mức giá cho suất tự chọn.
+          </p>
+        ) : (
+          <CustomSetBuilder
+            shopId={shop.id}
+            dishes={dishes
+              .filter((d) => d.isOrderable)
+              .map((d) => ({ id: d.id, name: d.name, imageUrl: d.imageUrl }))}
+            priceTiers={priceTiers.map((t) => ({ id: t.id, priceVnd: t.priceVnd }))}
+          />
+        )}
       </section>
 
       <section aria-labelledby="khach-mon" className="space-y-2">

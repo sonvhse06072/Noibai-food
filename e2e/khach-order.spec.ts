@@ -20,6 +20,7 @@ const ids = {
   shopMealOpen: "",
   rice: "",
   egg: "",
+  tier35: "",
   soup: "",
   setA: "",
   setB: "",
@@ -97,6 +98,7 @@ type SeedLine =
       kind: "custom";
       dishIds: string[];
       dishNames: string[];
+      priceTierId: string;
       unitPriceVnd: number;
       quantity: number;
     };
@@ -246,6 +248,7 @@ test.describe("khách đặt đơn (cần database)", () => {
     ids.rice = await dish(ids.shopOpen, `Cơm trắng ${tag}`, 10000);
     ids.egg = await dish(ids.shopOpen, names.egg, 15000);
     ids.soup = await dish(ids.shopOpen, `Canh rau ${tag}`, 7000);
+    ids.tier35 = (await db.shopPriceTier.create({ data: { shopId: ids.shopOpen, priceVnd: 35000 } })).id;
     const setMeal = async (shopId: string, name: string, priceVnd: number, dishIds: string[]) =>
       (
         await db.setMeal.create({
@@ -297,8 +300,9 @@ test.describe("khách đặt đơn (cần database)", () => {
     const builder = page.getByTestId("custom-set");
     await builder.getByLabel(`Cơm trắng ${tag}`).check();
     await builder.getByLabel(`Canh rau ${tag}`).check();
+    await builder.getByRole("button", { name: /^35\.000\s*đ$/ }).click();
     await builder.getByRole("button", { name: "Thêm suất vào giỏ" }).click();
-    const expected = 2 * 30000 + 20000 + (10000 + 7000);
+    const expected = 2 * 30000 + 20000 + 35000;
     await expect(page.getByTestId("cart-total")).toHaveText(priceText(expected));
 
     const orderLink = page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" });
@@ -413,11 +417,12 @@ test.describe("khách đặt đơn (cần database)", () => {
         kind: "custom",
         dishIds: [ids.egg],
         dishNames: [names.egg],
-        unitPriceVnd: 15000,
+        priceTierId: ids.tier35,
+        unitPriceVnd: 35000,
         quantity: 1,
       },
     ];
-    const expectedTotal = 2 * 30000 + 15000;
+    const expectedTotal = 2 * 30000 + 35000;
     await seedCart(page, ids.shopOpen, lines);
     await page.goto(`/quan/${ids.shopOpen}/dat-don`);
     await fillAndConfirm(page, phone, "Khách bấm đúp", ids.pointA);
@@ -560,7 +565,8 @@ test.describe("khách đặt đơn (cần database)", () => {
         kind: "custom",
         dishIds: [ids.egg],
         dishNames: [names.egg],
-        unitPriceVnd: 15000,
+        priceTierId: ids.tier35,
+        unitPriceVnd: 35000,
         quantity: 1,
       },
     ];
@@ -607,7 +613,7 @@ test.describe("khách đặt đơn (cần database)", () => {
         await expect(error, c.label).toBeVisible();
         for (const t of c.expectText) await expect(error, c.label).toContainText(t);
         await expect(page.getByTestId("order-done")).toHaveCount(0);
-        await expect(page.getByTestId("order-total")).toHaveText(priceText(2 * 20000 + 15000));
+        await expect(page.getByTestId("order-total")).toHaveText(priceText(2 * 20000 + 35000));
         await expectNoHorizontalScroll(page);
         expect(await storedCart(page, ids.shopOpen), c.label).toBe(before);
         expect(await orderCount(phone), c.label).toBe(0);
@@ -618,7 +624,7 @@ test.describe("khách đặt đơn (cần database)", () => {
       // Sau khi khôi phục, bấm lại thì đặt được với giỏ cũ.
       await page.getByRole("button", { name: "Đặt đơn" }).click();
       await expect(page.getByTestId("order-done"), c.label).toBeVisible();
-      await expect(page.getByTestId("order-done-total")).toHaveText(priceText(2 * 20000 + 15000));
+      await expect(page.getByTestId("order-done-total")).toHaveText(priceText(2 * 20000 + 35000));
       expect(await orderCount(phone), c.label).toBe(1);
     }
   });

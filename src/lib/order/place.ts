@@ -63,8 +63,9 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
 };
 
 /**
- * Một dòng đặt. Suất tự chọn gửi `priceTierId` (mức giá của quán); giá suất là
- * giá của mức đó, không cộng giá món. `note` là ghi chú của suất (tùy chọn).
+ * Một dòng đặt. Suất tự chọn bắt buộc gửi `priceTierId` (mức giá của quán); giá
+ * suất là giá của mức đó, không cộng giá món. Thiếu mức giá thì bị từ chối
+ * (PRICE_TIER_NOT_FOUND). `note` là ghi chú của suất (tùy chọn).
  */
 export type PlaceOrderLineInput =
   | { setMealId: string; quantity: number; note?: string | null }
@@ -106,7 +107,7 @@ export interface PlaceOrderTx {
   deliveryPoint: Pick<PrismaClient["deliveryPoint"], "findUnique">;
   setMeal: Pick<PrismaClient["setMeal"], "findMany">;
   dish: Pick<PrismaClient["dish"], "findMany">;
-  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany" | "findFirst">;
+  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
   order: Pick<PrismaClient["order"], "findFirst" | "create" | "update">;
   orderItem: Pick<PrismaClient["orderItem"], "createMany">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
@@ -178,8 +179,7 @@ type ValidLine =
   | {
       kind: "custom";
       dishIds: string[];
-      /** null = dòng kiểu cũ: chỉ nhận khi quán chưa có mức giá nào còn hiệu lực. */
-      priceTierId: string | null;
+      priceTierId: string;
       quantity: number;
       note: string | null;
     };
@@ -237,11 +237,12 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
         if (!dishIds.includes(id)) dishIds.push(id);
       }
       if (dishIds.length === 0 || dishIds.length > MAX_CUSTOM_DISHES) return fail("INVALID_INPUT");
-      let priceTierId: string | null = null;
-      if (line.priceTierId !== undefined) {
-        priceTierId = cleanId(line.priceTierId);
-        if (!priceTierId) return fail("INVALID_INPUT");
+      // Suất tự chọn luôn tính theo mức giá của quán; không còn đường cộng giá món.
+      if (line.priceTierId === undefined || line.priceTierId === null) {
+        return fail("PRICE_TIER_NOT_FOUND");
       }
+      const priceTierId = cleanId(line.priceTierId);
+      if (!priceTierId) return fail("INVALID_INPUT");
       lines.push({ kind: "custom", dishIds, priceTierId, quantity, note: note.note });
     } else {
       return fail("INVALID_INPUT");
@@ -309,7 +310,7 @@ async function loadCatalog(tx: AvailabilityTx, shopId: string, lines: Availabili
   const dishes = dishIds.length
     ? await tx.dish.findMany({
         where: { id: { in: dishIds }, shopId },
-        select: { id: true, name: true, priceVnd: true, isAvailable: true, isHidden: true },
+        select: { id: true, name: true, isAvailable: true, isHidden: true },
       })
     : [];
   return {
@@ -372,7 +373,7 @@ async function loadPriceTiers(
   lines: ValidLine[],
 ): Promise<Map<string, number>> {
   const ids = [
-    ...new Set(lines.flatMap((l) => (l.kind === "custom" && l.priceTierId ? [l.priceTierId] : []))),
+    ...new Set(lines.flatMap((l) => (l.kind === "custom" ? [l.priceTierId] : []))),
   ];
   if (ids.length === 0) return new Map();
   const tiers = await tx.shopPriceTier.findMany({
@@ -380,18 +381,6 @@ async function loadPriceTiers(
     select: { id: true, priceVnd: true },
   });
   return new Map(tiers.map((t) => [t.id, t.priceVnd]));
-}
-
-/** Quán có ít nhất một mức giá còn hiệu lực (đọc trong cùng transaction). */
-async function shopHasActiveTier(
-  tx: Pick<PlaceOrderTx, "shopPriceTier">,
-  shopId: string,
-): Promise<boolean> {
-  const tier = await tx.shopPriceTier.findFirst({
-    where: { shopId, deletedAt: null },
-    select: { id: true },
-  });
-  return tier !== null;
 }
 
 /**
@@ -408,15 +397,7 @@ async function priceLines(
   const catalog = await loadCatalog(tx, shopId, lines);
   if (lines.some((line) => !hasAll(line, catalog))) return fail("ITEM_NOT_FOUND");
   const tierPrice = await loadPriceTiers(tx, shopId, lines);
-  if (lines.some((l) => l.kind === "custom" && l.priceTierId && !tierPrice.has(l.priceTierId))) {
-    return fail("PRICE_TIER_NOT_FOUND");
-  }
-  // Quán đã có mức giá thì suất tự chọn bắt buộc chọn mức giá: không cho bỏ
-  // priceTierId để tính theo giá món (có thể rẻ hơn mức thấp nhất).
-  if (
-    lines.some((l) => l.kind === "custom" && !l.priceTierId) &&
-    (await shopHasActiveTier(tx, shopId))
-  ) {
+  if (lines.some((l) => l.kind === "custom" && !tierPrice.has(l.priceTierId))) {
     return fail("PRICE_TIER_NOT_FOUND");
   }
 
@@ -439,17 +420,7 @@ async function priceLines(
       });
     } else {
       const picked = line.dishIds.map((id) => catalog.dishById.get(id)!);
-      let unitPriceVnd: number;
-      if (line.priceTierId) {
-        unitPriceVnd = tierPrice.get(line.priceTierId)!;
-      } else {
-        // Quán chưa có mức giá nào: cộng giá món như trước. Món chưa có giá thì
-        // không bán theo cách này, tránh suất 0 đ.
-        for (const d of picked) {
-          if (d.priceVnd === null && !unavailable.includes(d.name)) unavailable.push(d.name);
-        }
-        unitPriceVnd = picked.reduce((sum, d) => sum + (d.priceVnd ?? 0), 0);
-      }
+      const unitPriceVnd = tierPrice.get(line.priceTierId)!;
       items.push({
         setMealId: null,
         dishId: picked.length === 1 ? picked[0].id : null,

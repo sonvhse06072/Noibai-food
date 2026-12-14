@@ -4,7 +4,6 @@ import { useId, useMemo, useState } from "react";
 import {
   CART_MAX_PORTIONS,
   NOTE_MAX,
-  customSetPriceVnd,
   normalizeNote,
   remainingPortions,
   type CartItem,
@@ -17,8 +16,6 @@ export interface BuilderDish {
   id: string;
   name: string;
   imageUrl: string | null;
-  /** Chỉ dùng tính giá khi quán chưa có mức giá; không hiển thị. */
-  priceVnd: number;
 }
 
 export interface BuilderPriceTier {
@@ -30,8 +27,8 @@ export interface BuilderPriceTier {
  * Tự chọn suất: lưới card món (ảnh, tên, ô tick; chạm cả card để tick), không
  * giới hạn số món. Thanh dính ở đáy màn hình: số món đã chọn, các mức giá của
  * quán, ghi chú và nút "Thêm suất vào giỏ" (thêm 1 suất) để khách không phải
- * cuộn lên. Quán có mức giá thì bắt buộc chọn một mức; giá suất = giá mức đó.
- * Quán chưa có mức giá thì giá suất = tổng giá các món (server tính lại).
+ * cuộn lên. Bắt buộc chọn một mức giá; giá suất = giá mức đó (server tính lại).
+ * Trang chỉ hiện builder khi quán có ít nhất một mức giá.
  */
 export function CustomSetBuilder({
   shopId,
@@ -51,19 +48,18 @@ export function CustomSetBuilder({
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   const selected = useMemo(() => dishes.filter((d) => picked.includes(d.id)), [dishes, picked]);
-  const hasTiers = priceTiers.length > 0;
   const tier = priceTiers.find((t) => t.id === tierId) ?? null;
   const room = remainingPortions(cart);
 
   const item: CartItem | null =
-    selected.length === 0 || (hasTiers && !tier)
+    selected.length === 0 || !tier
       ? null
       : {
           kind: "custom",
           dishIds: selected.map((d) => d.id),
           dishNames: selected.map((d) => d.name),
-          ...(tier ? { priceTierId: tier.id } : {}),
-          unitPriceVnd: tier ? tier.priceVnd : customSetPriceVnd(selected),
+          priceTierId: tier.id,
+          unitPriceVnd: tier.priceVnd,
         };
 
   function toggle(id: string, checked: boolean) {
@@ -93,14 +89,14 @@ export function CustomSetBuilder({
     }
   }
 
-  if (dishes.length === 0) {
+  if (dishes.length === 0 || priceTiers.length === 0) {
     return <p className="text-sm text-stone-600">Quán chưa có món để tự chọn.</p>;
   }
 
   let hint: string | null = null;
   if (room === 0) hint = `Giỏ đã đủ ${CART_MAX_PORTIONS} suất.`;
   else if (selected.length === 0) hint = "Chạm vào món để chọn.";
-  else if (hasTiers && !tier) hint = "Chọn mức giá cho suất.";
+  else if (!tier) hint = "Chọn mức giá cho suất.";
 
   return (
     <div className="min-w-0" data-testid="custom-set">
@@ -151,41 +147,32 @@ export function CustomSetBuilder({
         data-testid="custom-set-bar"
         className="sticky bottom-0 z-20 -mx-4 mt-3 min-w-0 space-y-2 border-t-2 border-amber-300 bg-white px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 shadow-[0_-4px_12px_rgba(0,0,0,0.08)]"
       >
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <p className="text-base font-bold text-stone-900" data-testid="custom-set-count">
-            Đã chọn {selected.length} món
-          </p>
-          {!hasTiers && item ? (
-            <p data-testid="custom-set-price" className="shrink-0 text-base font-bold text-amber-800">
-              {formatPriceVnd(item.unitPriceVnd)}
-            </p>
-          ) : null}
+        <p className="text-base font-bold text-stone-900" data-testid="custom-set-count">
+          Đã chọn {selected.length} món
+        </p>
+        <div role="group" aria-label="Mức giá suất" className="flex min-w-0 flex-wrap gap-2">
+          {priceTiers.map((t) => {
+            const active = t.id === tierId;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setTierId(active ? null : t.id);
+                  setMessage(null);
+                }}
+                className={`min-h-[44px] min-w-[44px] rounded-lg border-2 px-3 text-base font-semibold ${
+                  active
+                    ? "border-amber-600 bg-amber-600 text-white"
+                    : "border-stone-300 bg-white text-stone-900 hover:bg-stone-100"
+                }`}
+              >
+                {formatPriceVnd(t.priceVnd)}
+              </button>
+            );
+          })}
         </div>
-        {hasTiers ? (
-          <div role="group" aria-label="Mức giá suất" className="flex min-w-0 flex-wrap gap-2">
-            {priceTiers.map((t) => {
-              const active = t.id === tierId;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setTierId(active ? null : t.id);
-                    setMessage(null);
-                  }}
-                  className={`min-h-[44px] min-w-[44px] rounded-lg border-2 px-3 text-base font-semibold ${
-                    active
-                      ? "border-amber-600 bg-amber-600 text-white"
-                      : "border-stone-300 bg-white text-stone-900 hover:bg-stone-100"
-                  }`}
-                >
-                  {formatPriceVnd(t.priceVnd)}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
         <div className="flex min-w-0 items-center gap-2">
           <label htmlFor={noteId} className="shrink-0 text-sm font-semibold text-stone-700">
             Ghi chú

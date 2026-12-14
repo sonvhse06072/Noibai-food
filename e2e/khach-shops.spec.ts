@@ -139,6 +139,8 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const dish = (name: string, extra: { isAvailable?: boolean; isHidden?: boolean } = {}) =>
       db.dish.create({ data: { shopId: ids.shopOpen, name: `${name} ${tag}`, priceVnd: 30000, ...extra } });
     ids.dishOk = (await dish("Cơm rang")).id;
+    // Có mức giá thì trang mới hiện phần tự chọn suất.
+    await db.shopPriceTier.create({ data: { shopId: ids.shopOpen, priceVnd: 35000 } });
     ids.dishSoldOut = (await dish("Gà luộc", { isAvailable: false })).id;
     ids.dishHidden = (await dish("Canh cua", { isHidden: true })).id;
     const setMeal = (name: string, dishIds: string[], isHidden = false) =>

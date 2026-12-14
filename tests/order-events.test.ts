@@ -200,7 +200,7 @@ describe("placeOrder phát sự kiện sau khi commit", () => {
     customerName: "Lan",
     phone: "0912345678",
     deliveryPointId: "dp-1",
-    lines: [{ dishIds: ["d1"], quantity: 1 }],
+    lines: [{ dishIds: ["d1"], priceTierId: "t1", quantity: 1 }],
   };
   let listener: ReturnType<typeof vi.fn>;
   let off: () => void;

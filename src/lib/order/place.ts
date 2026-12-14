@@ -161,7 +161,7 @@ function cleanId(value: unknown): string | null {
  * Ghi chú: xuống dòng thành dấu cách, bỏ ký tự điều khiển (U+0000–U+001F, U+007F),
  * trim, rồi mới kiểm độ dài. Chuỗi rỗng = không có ghi chú.
  */
-function cleanNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
+export function cleanNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
   if (value === undefined || value === null) return { ok: true, note: null };
   if (typeof value !== "string") return { ok: false };
   const note = value

@@ -270,6 +270,9 @@ function createFakeDemoDb() {
   const dishes = fakeTable("dish", { isAvailable: true, isHidden: false });
   const setMeals = fakeTable("set", { isAvailable: true, isHidden: false });
   const setMealItems = fakeTable("item");
+  const priceTiers = fakeTable("tier", { deletedAt: null });
+  const categories: Row[] = [];
+  const shopCategories: Row[] = [];
   const shopMeals: Row[] = [];
   const orders: Row[] = [];
   let shopMealSeq = 0;
@@ -313,6 +316,44 @@ function createFakeDemoDb() {
     setMeal: setMeals.delegate,
     setMealItem: setMealItems.delegate,
     shopMeal,
+    shopPriceTier: priceTiers.delegate,
+    dishCategory: {
+      upsert: async ({
+        where,
+        create,
+      }: {
+        where: { nameKey: string };
+        create: Record<string, unknown>;
+      }) => {
+        let row = categories.find((c) => c.nameKey === where.nameKey);
+        if (!row) {
+          row = { ...create, id: `cat_${categories.length + 1}` };
+          categories.push(row);
+        }
+        return { ...row };
+      },
+      ...emptyArray(categories),
+    },
+    shopDishCategory: {
+      upsert: async ({
+        where,
+        create,
+      }: {
+        where: { shopId_categoryId: { shopId: string; categoryId: string } };
+        create: Record<string, unknown>;
+      }) => {
+        const key = where.shopId_categoryId;
+        let row = shopCategories.find(
+          (c) => c.shopId === key.shopId && c.categoryId === key.categoryId,
+        );
+        if (!row) {
+          row = { ...create, id: `sc_${shopCategories.length + 1}` };
+          shopCategories.push(row);
+        }
+        return { ...row };
+      },
+      ...emptyArray(shopCategories),
+    },
     order: emptyArray(orders),
     notification: emptyArray([]),
     knownPhone: emptyArray([]),
@@ -325,6 +366,9 @@ function createFakeDemoDb() {
     dishes: dishes.rows,
     setMeals: setMeals.rows,
     setMealItems: setMealItems.rows,
+    priceTiers: priceTiers.rows,
+    categories,
+    shopCategories,
     shopMeals,
     orders,
   };
@@ -645,17 +689,29 @@ describe("prisma/seed", () => {
     for (const shop of fake.shops) {
       expect(shop.isLocked).toBe(false);
       expect(shop.imageUrl).toMatch(/^\/uploads\/[a-f0-9]{32}\.png$/);
+      expect(shop.phone).toMatch(/^0[35789]\d{8}$/);
+      expect(shop.address).toBeTruthy();
+      const tiers = fake.priceTiers
+        .filter((t) => t.shopId === shop.id && t.deletedAt === null)
+        .map((t) => t.priceVnd);
+      expect(tiers).toEqual([35_000, 40_000, 45_000, 50_000]);
+      expect(
+        fake.shopCategories.filter((c) => c.shopId === shop.id).length,
+      ).toBeGreaterThan(0);
       const dishes = fake.dishes.filter((d) => d.shopId === shop.id);
       expect(dishes.length).toBeGreaterThan(0);
       for (const dish of dishes) {
         expect(dish.isAvailable).toBe(true);
         expect(dish.isHidden).toBe(false);
+        expect(dish.priceVnd).toBeNull();
         const name = String(dish.imageUrl).replace("/uploads/", "");
         expect(files).toContain(name);
       }
       const sets = fake.setMeals.filter((s) => s.shopId === shop.id);
       expect(sets).toHaveLength(2);
       for (const set of sets) {
+        expect(tiers).toContain(set.priceVnd);
+        expect(files).toContain(String(set.imageUrl).replace("/uploads/", ""));
         const items = fake.setMealItems.filter((i) => i.setMealId === set.id);
         expect(items.length).toBeGreaterThan(0);
         const orderable = isSetMealOrderable({
@@ -707,6 +763,9 @@ describe("prisma/seed", () => {
       dishes: fake.dishes.length,
       setMeals: fake.setMeals.length,
       setMealItems: fake.setMealItems.length,
+      priceTiers: fake.priceTiers.length,
+      categories: fake.categories.length,
+      shopCategories: fake.shopCategories.length,
       deliveryPoints: fake.deliveryPoints.length,
       mealWindows: fake.mealWindows.length,
       shopMeals: fake.shopMeals.length,
@@ -736,6 +795,9 @@ describe("prisma/seed", () => {
       dishes: fake.dishes.length,
       setMeals: fake.setMeals.length,
       setMealItems: fake.setMealItems.length,
+      priceTiers: fake.priceTiers.length,
+      categories: fake.categories.length,
+      shopCategories: fake.shopCategories.length,
       deliveryPoints: fake.deliveryPoints.length,
       mealWindows: fake.mealWindows.length,
       shopMeals: fake.shopMeals.length,

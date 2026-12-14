@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { MealType, PrismaClient, Role } from "@prisma/client";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
+import { categoryKey, cleanCategoryName } from "../src/lib/admin/category-match";
 import { normalizeUsername } from "../src/lib/auth/username";
 import { getCurrentMeal, getVnDate, type MealWindows } from "../src/lib/time";
 import { UPLOAD_NAME_PATTERN } from "../src/lib/upload";
@@ -35,6 +36,12 @@ export interface DemoSeedDb extends SeedDb {
   setMeal: Pick<PrismaClient["setMeal"], "findFirst" | "create" | "update">;
   setMealItem: Pick<PrismaClient["setMealItem"], "deleteMany" | "createMany">;
   shopMeal: Pick<PrismaClient["shopMeal"], "upsert">;
+  shopPriceTier: Pick<
+    PrismaClient["shopPriceTier"],
+    "findFirst" | "create" | "update"
+  >;
+  dishCategory: Pick<PrismaClient["dishCategory"], "upsert">;
+  shopDishCategory: Pick<PrismaClient["shopDishCategory"], "upsert">;
 }
 
 /** Tables wiped by `--demo --reset`, in an order that respects foreign keys. */
@@ -44,6 +51,9 @@ export const RESET_TABLES = [
   "shopMeal",
   "setMeal",
   "dish",
+  "shopPriceTier",
+  "shopDishCategory",
+  "dishCategory",
   "session",
   "account",
   "shop",
@@ -89,10 +99,12 @@ export interface SeedResult {
   openedMeal: "lunch" | "dinner" | null;
 }
 
+/** Price tiers every demo shop offers; set meal prices must be one of them. */
+export const DEMO_PRICE_TIERS = [35_000, 40_000, 45_000, 50_000] as const;
+
 export interface DemoDish {
   name: string;
   description: string;
-  priceVnd: number;
   /** Background colour of the generated sample image. */
   color: string;
 }
@@ -100,7 +112,10 @@ export interface DemoDish {
 export interface DemoSetMeal {
   name: string;
   description: string;
+  /** One of `DEMO_PRICE_TIERS`. */
   priceVnd: number;
+  /** Background colour of the generated sample image. */
+  color: string;
   dishNames: readonly string[];
 }
 
@@ -109,7 +124,9 @@ export interface DemoShop {
   name: string;
   description: string;
   address: string;
-  phone: null;
+  phone: string;
+  /** Dish categories shown on the home page. */
+  categories: readonly string[];
   color: string;
   seller: { username: string; displayName: string };
   dishes: readonly DemoDish[];
@@ -122,27 +139,30 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     name: "Cơm Nhà Nội Bài",
     description: "Cơm văn phòng, món mặn truyền thống giao nhanh khu vực sân bay.",
     address: "Khu dịch vụ Nội Bài, Sóc Sơn, Hà Nội",
-    phone: null,
+    phone: "0901234561",
+    categories: ["Cơm văn phòng", "Món mặn"],
     color: "#c2410c",
     seller: { username: "comnha", displayName: "Chủ quán Cơm Nhà" },
     dishes: [
-      { name: "Cơm trắng", description: "Một bát cơm trắng.", priceVnd: 5_000, color: "#f5f5f4" },
-      { name: "Thịt kho trứng", description: "Thịt ba chỉ kho trứng vịt.", priceVnd: 30_000, color: "#92400e" },
-      { name: "Cá rô phi sốt cà chua", description: "Cá rô phi chiên sốt cà chua.", priceVnd: 35_000, color: "#dc2626" },
-      { name: "Rau muống xào tỏi", description: "Rau muống xào tỏi giòn.", priceVnd: 15_000, color: "#16a34a" },
-      { name: "Canh bí nấu tôm", description: "Canh bí xanh nấu tôm khô.", priceVnd: 10_000, color: "#65a30d" },
+      { name: "Cơm trắng", description: "Một bát cơm trắng.", color: "#f5f5f4" },
+      { name: "Thịt kho trứng", description: "Thịt ba chỉ kho trứng vịt.", color: "#92400e" },
+      { name: "Cá rô phi sốt cà chua", description: "Cá rô phi chiên sốt cà chua.", color: "#dc2626" },
+      { name: "Rau muống xào tỏi", description: "Rau muống xào tỏi giòn.", color: "#16a34a" },
+      { name: "Canh bí nấu tôm", description: "Canh bí xanh nấu tôm khô.", color: "#65a30d" },
     ],
     setMeals: [
       {
         name: "Suất thịt kho",
         description: "Cơm, thịt kho trứng, rau muống, canh bí.",
         priceVnd: 45_000,
+        color: "#b45309",
         dishNames: ["Cơm trắng", "Thịt kho trứng", "Rau muống xào tỏi", "Canh bí nấu tôm"],
       },
       {
         name: "Suất cá sốt",
         description: "Cơm, cá rô phi sốt cà chua, rau muống.",
         priceVnd: 50_000,
+        color: "#ea580c",
         dishNames: ["Cơm trắng", "Cá rô phi sốt cà chua", "Rau muống xào tỏi"],
       },
     ],
@@ -152,27 +172,30 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     name: "Bún Phở Sân Bay",
     description: "Bún bò, phở bò, bún chả nóng hổi phục vụ trưa và tối.",
     address: "Đường Võ Văn Kiệt, Nội Bài, Sóc Sơn, Hà Nội",
-    phone: null,
+    phone: "0901234562",
+    categories: ["Bún phở", "Món nước"],
     color: "#b45309",
     seller: { username: "bunpho", displayName: "Chủ quán Bún Phở" },
     dishes: [
-      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", priceVnd: 45_000, color: "#ca8a04" },
-      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", priceVnd: 45_000, color: "#a16207" },
-      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", priceVnd: 50_000, color: "#b91c1c" },
-      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", priceVnd: 5_000, color: "#eab308" },
-      { name: "Trà đá", description: "Một cốc trà đá.", priceVnd: 3_000, color: "#78716c" },
+      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", color: "#ca8a04" },
+      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", color: "#a16207" },
+      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", color: "#b91c1c" },
+      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", color: "#eab308" },
+      { name: "Trà đá", description: "Một cốc trà đá.", color: "#78716c" },
     ],
     setMeals: [
       {
         name: "Suất phở đầy đủ",
         description: "Phở bò tái, quẩy, trà đá.",
         priceVnd: 50_000,
+        color: "#ca8a04",
         dishNames: ["Phở bò tái", "Quẩy", "Trà đá"],
       },
       {
         name: "Suất bún chả",
         description: "Bún chả Hà Nội kèm trà đá.",
         priceVnd: 45_000,
+        color: "#a16207",
         dishNames: ["Bún chả Hà Nội", "Trà đá"],
       },
     ],
@@ -182,27 +205,30 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     name: "Bếp Xanh Healthy",
     description: "Cơm gạo lứt, salad, ức gà cho nhân viên hàng không.",
     address: "Cổng A Nhà ga T1, Nội Bài, Sóc Sơn, Hà Nội",
-    phone: null,
+    phone: "0901234563",
+    categories: ["Healthy", "Salad"],
     color: "#15803d",
     seller: { username: "bepxanh", displayName: "Chủ quán Bếp Xanh" },
     dishes: [
-      { name: "Cơm gạo lứt", description: "Một hộp cơm gạo lứt.", priceVnd: 10_000, color: "#78350f" },
-      { name: "Ức gà áp chảo", description: "Ức gà áp chảo sốt tiêu đen.", priceVnd: 40_000, color: "#d97706" },
-      { name: "Cá hồi nướng", description: "Cá hồi nướng chanh dây.", priceVnd: 70_000, color: "#f97316" },
-      { name: "Salad rau củ", description: "Salad xà lách, cà chua, dưa chuột.", priceVnd: 25_000, color: "#22c55e" },
-      { name: "Nước ép cam", description: "Nước ép cam nguyên chất.", priceVnd: 20_000, color: "#fb923c" },
+      { name: "Cơm gạo lứt", description: "Một hộp cơm gạo lứt.", color: "#78350f" },
+      { name: "Ức gà áp chảo", description: "Ức gà áp chảo sốt tiêu đen.", color: "#d97706" },
+      { name: "Cá hồi nướng", description: "Cá hồi nướng chanh dây.", color: "#f97316" },
+      { name: "Salad rau củ", description: "Salad xà lách, cà chua, dưa chuột.", color: "#22c55e" },
+      { name: "Nước ép cam", description: "Nước ép cam nguyên chất.", color: "#fb923c" },
     ],
     setMeals: [
       {
         name: "Suất ức gà",
         description: "Cơm gạo lứt, ức gà áp chảo, salad rau củ.",
-        priceVnd: 65_000,
+        priceVnd: 40_000,
+        color: "#d97706",
         dishNames: ["Cơm gạo lứt", "Ức gà áp chảo", "Salad rau củ"],
       },
       {
         name: "Suất cá hồi",
         description: "Cơm gạo lứt, cá hồi nướng, nước ép cam.",
-        priceVnd: 90_000,
+        priceVnd: 50_000,
+        color: "#f97316",
         dishNames: ["Cơm gạo lứt", "Cá hồi nướng", "Nước ép cam"],
       },
     ],
@@ -407,7 +433,7 @@ async function upsertDish(
 ): Promise<string> {
   const data = {
     description: dish.description,
-    priceVnd: dish.priceVnd,
+    priceVnd: null,
     imageUrl,
     isAvailable: true,
     isHidden: false,
@@ -433,9 +459,16 @@ async function upsertSetMeal(
   setMeal: DemoSetMeal,
   sortOrder: number,
   dishIds: Map<string, string>,
+  imageUrl: string,
 ): Promise<void> {
+  if (!(DEMO_PRICE_TIERS as readonly number[]).includes(setMeal.priceVnd)) {
+    throw new Error(
+      `Suất mẫu "${setMeal.name}" có giá ${setMeal.priceVnd} không thuộc mức giá của quán.`,
+    );
+  }
   const data = {
     description: setMeal.description,
+    imageUrl,
     priceVnd: setMeal.priceVnd,
     isAvailable: true,
     isHidden: false,
@@ -465,6 +498,48 @@ async function upsertSetMeal(
       return { setMealId, dishId, quantity: 1 };
     }),
   });
+}
+
+/** Makes the shop's active price tiers exactly `DEMO_PRICE_TIERS`. */
+async function upsertPriceTiers(db: DemoSeedDb, shopId: string): Promise<void> {
+  for (const [index, priceVnd] of DEMO_PRICE_TIERS.entries()) {
+    const existing = await db.shopPriceTier.findFirst({
+      where: { shopId, priceVnd, deletedAt: null },
+      select: { id: true },
+    });
+    if (existing) {
+      await db.shopPriceTier.update({
+        where: { id: existing.id },
+        data: { sortOrder: index + 1 },
+      });
+    } else {
+      await db.shopPriceTier.create({
+        data: { shopId, priceVnd, sortOrder: index + 1 },
+      });
+    }
+  }
+}
+
+async function upsertShopCategories(
+  db: DemoSeedDb,
+  shopId: string,
+  names: readonly string[],
+): Promise<void> {
+  for (const raw of names) {
+    const name = cleanCategoryName(raw);
+    const nameKey = categoryKey(name);
+    const category = await db.dishCategory.upsert({
+      where: { nameKey },
+      update: {},
+      create: { name, nameKey },
+      select: { id: true },
+    });
+    await db.shopDishCategory.upsert({
+      where: { shopId_categoryId: { shopId, categoryId: category.id } },
+      update: {},
+      create: { shopId, categoryId: category.id },
+    });
+  }
 }
 
 function demoWindows(): MealWindows {
@@ -650,8 +725,20 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
       dishesCount += 1;
     }
 
+    await upsertPriceTiers(db, row.id);
+    await upsertShopCategories(db, row.id, shop.categories);
+
     for (const [index, setMeal] of shop.setMeals.entries()) {
-      await upsertSetMeal(db, row.id, setMeal, index + 1, dishIds);
+      const image = await writeDemoImage(uploadDir, setMeal.color);
+      images.add(image);
+      await upsertSetMeal(
+        db,
+        row.id,
+        setMeal,
+        index + 1,
+        dishIds,
+        `/uploads/${image}`,
+      );
       setMealsCount += 1;
     }
 

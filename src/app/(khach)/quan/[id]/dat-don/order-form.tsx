@@ -260,6 +260,11 @@ export function OrderForm({
           >
             <span className="min-w-0 break-words">
               {lineName(line)} × {line.quantity}
+              {line.note ? (
+                <span data-testid="order-line-note" className="block text-xs text-stone-600">
+                  Ghi chú: {line.note}
+                </span>
+              ) : null}
             </span>
             <span className="shrink-0 font-semibold">{formatPriceVnd(lineTotalVnd(line))}</span>
           </li>

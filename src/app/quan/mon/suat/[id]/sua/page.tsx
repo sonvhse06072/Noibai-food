@@ -39,7 +39,7 @@ export default async function EditSetMealPage({
           dishes={dishes.map((d) => ({
             id: d.id,
             name: d.name,
-            priceVnd: d.priceVnd,
+            priceVnd: d.priceVnd ?? 0,
             isAvailable: d.isAvailable,
           }))}
           initialValues={{

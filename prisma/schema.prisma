@@ -38,12 +38,14 @@ model Shop {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  accounts      Account[]
-  dishes        Dish[]
-  setMeals      SetMeal[]
-  shopMeals     ShopMeal[]
-  orders        Order[]
-  notifications Notification[]
+  accounts       Account[]
+  dishes         Dish[]
+  setMeals       SetMeal[]
+  shopMeals      ShopMeal[]
+  orders         Order[]
+  notifications  Notification[]
+  priceTiers     ShopPriceTier[]
+  dishCategories ShopDishCategory[]
 }
 
 model Account {
@@ -85,7 +87,7 @@ model Dish {
   name        String
   description String?
   imageUrl    String?
-  priceVnd    Int
+  priceVnd    Int?
   isAvailable Boolean  @default(true)
   isHidden    Boolean  @default(false)
   sortOrder   Int      @default(0)
@@ -267,4 +269,41 @@ model LoginAttempt {
   updatedAt    DateTime  @updatedAt
 
   @@index([lockedUntil])
+}
+
+model ShopPriceTier {
+  id        String    @id @default(cuid())
+  shopId    String
+  shop      Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  priceVnd  Int
+  sortOrder Int       @default(0)
+  /// Soft delete: null = active. A partial unique index (shopId, priceVnd) WHERE deletedAt IS NULL
+  /// is created in the migration SQL (Prisma cannot express it).
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([shopId, deletedAt])
+}
+
+model DishCategory {
+  id        String   @id @default(cuid())
+  name      String
+  /// Lowercase, accent-stripped name used for uniqueness.
+  nameKey   String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  shops ShopDishCategory[]
+}
+
+model ShopDishCategory {
+  shopId     String
+  shop       Shop         @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   DishCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  createdAt  DateTime     @default(now())
+
+  @@id([shopId, categoryId])
+  @@index([categoryId])
 }

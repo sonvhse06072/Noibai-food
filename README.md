@@ -48,6 +48,7 @@
    ```bash
    docker compose up --build
    ```
+   Service `migrate` sẽ tự động chạy `npx prisma migrate deploy` sau khi `postgres` sẵn sàng rồi mới khởi động `app`. Tài khoản quản trị (`ADMIN`) không tự seed; nếu cần vẫn chạy seed tay như mục **Chạy local** (`npx prisma db seed` hoặc `npx prisma db seed -- --demo`).
    Ứng dụng khởi động tại cổng `3000`: mở `http://localhost:3000`.
 3. Dừng các container khi không dùng nữa:
    ```bash

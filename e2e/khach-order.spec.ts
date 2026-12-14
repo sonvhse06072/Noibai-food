@@ -1,0 +1,626 @@
+import { randomBytes, randomInt } from "node:crypto";
+import { MealType, PrismaClient } from "@prisma/client";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
+
+/**
+ * Màn đặt đơn của khách (cần database; bỏ qua nếu không có DATABASE_URL).
+ * Khung giờ là cấu hình chung: spec đặt bữa trưa quanh giờ VN hiện tại rồi
+ * khôi phục khi xong; playwright.config.ts chạy spec này riêng, sau các spec khác.
+ */
+
+const hasDb = Boolean(process.env.DATABASE_URL);
+const prisma = hasDb ? new PrismaClient() : null;
+const tag = randomBytes(4).toString("hex");
+
+const ids = {
+  shopOpen: "",
+  shopNotOpened: "",
+  shopClosed: "",
+  shopMealOpen: "",
+  rice: "",
+  egg: "",
+  soup: "",
+  setA: "",
+  setB: "",
+  setClosed: "",
+  pointA: "",
+  pointB: "",
+  pointHidden: "",
+};
+const names = {
+  egg: `Trứng rán ${tag}`,
+  setA: `Suất trứng ${tag}`,
+  setB: `Suất canh ${tag}`,
+  pointA: `Cổng A ${tag}`,
+  pointB: `Sảnh B ${tag}`,
+  pointHidden: `Điểm ẩn ${tag}`,
+};
+const phones: string[] = [];
+let savedWindows: { mealType: MealType; startTime: string; endTime: string }[] = [];
+let snapshotted = false;
+
+function newPhone(): string {
+  const phone = `09${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
+  phones.push(phone);
+  return phone;
+}
+
+const priceText = (vnd: number) =>
+  new RegExp(`^${vnd.toLocaleString("vi-VN").replace(/\./g, "\\.")}\\s*đ$`);
+
+function hhmm(minutes: number): string {
+  const m = Math.max(0, Math.min(23 * 60 + 59, minutes));
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+function nowMinutesVn(): number {
+  const { hour, minute } = getVnDateTimeParts(new Date());
+  return hour * 60 + minute;
+}
+
+/** Bữa trưa bao giờ hiện tại; bữa tối nằm ở phía còn lại, không chồng. */
+async function setWindowsAroundNow() {
+  const m = nowMinutesVn();
+  const start = Math.max(0, m - 30);
+  const end = Math.min(23 * 60 + 59, m + 60);
+  const dinner: [string, string] =
+    end < 23 * 60 + 59 ? [hhmm(end), "23:59"] : ["00:00", hhmm(Math.max(1, start))];
+  await prisma!.$transaction([
+    prisma!.mealWindow.deleteMany(),
+    prisma!.mealWindow.createMany({
+      data: [
+        { mealType: MealType.LUNCH, startTime: hhmm(start), endTime: hhmm(end) },
+        { mealType: MealType.DINNER, startTime: dinner[0], endTime: dinner[1] },
+      ],
+    }),
+  ]);
+}
+
+async function expectNoHorizontalScroll(page: Page) {
+  const { sw, cw } = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    cw: document.documentElement.clientWidth,
+  }));
+  expect(sw).toBeLessThanOrEqual(cw);
+}
+
+async function expectTouchHeight(el: Locator) {
+  const box = await el.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+}
+
+type SeedLine =
+  | { kind: "set"; setMealId: string; name: string; unitPriceVnd: number; quantity: number }
+  | {
+      kind: "custom";
+      dishIds: string[];
+      dishNames: string[];
+      unitPriceVnd: number;
+      quantity: number;
+    };
+
+/** Đặt giỏ thẳng vào localStorage (định dạng của src/lib/khach/cart.ts). */
+async function seedCart(page: Page, shopId: string, lines: SeedLine[]) {
+  await page.goto(`/quan/${shopId}`);
+  await page.evaluate(
+    ([id, value]) => localStorage.setItem(`cart:${id}`, value),
+    [shopId, JSON.stringify({ v: 1, lines })] as const,
+  );
+}
+
+const storedCart = (page: Page, shopId: string) =>
+  page.evaluate((id) => localStorage.getItem(`cart:${id}`), shopId);
+
+const phoneInput = (page: Page) => page.getByLabel("Số điện thoại");
+const pointSelect = (page: Page) => page.getByLabel("Điểm giao");
+const suggestions = (page: Page) => page.getByTestId("phone-suggestions");
+
+async function fillAndConfirm(page: Page, phone: string, name: string, pointId: string) {
+  await phoneInput(page).fill(phone);
+  await page.getByLabel("Tên người đặt").fill(name);
+  await pointSelect(page).selectOption(pointId);
+  await page.getByRole("button", { name: "Tiếp tục" }).click();
+  await expect(page.getByTestId("order-confirm")).toBeVisible();
+}
+
+function parsePlaceOrderBody(postData: string | null): unknown[] | null {
+  if (!postData) return null;
+  try {
+    const parsed: unknown = JSON.parse(postData);
+    if (!Array.isArray(parsed) || parsed.length !== 1) return null;
+    const payload = parsed[0];
+    if (payload && typeof payload === "object" && "shopId" in payload && "lines" in payload) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lấy request gọi `placeOrderAction` thật (bấm Đặt đơn rồi chặn request lại,
+ * không tạo đơn), để test có thể gọi thẳng server action với dữ liệu tùy ý.
+ */
+async function captureActionRequest(page: Page) {
+  await seedCart(page, ids.shopOpen, [
+    { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 1 },
+  ]);
+  await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+  await fillAndConfirm(page, newPhone(), "Khách chặn", ids.pointA);
+  let captured: { url: string; headers: Record<string, string>; body: unknown[] } | null = null;
+  await page.route(`**/quan/${ids.shopOpen}/dat-don`, async (route) => {
+    const req = route.request();
+    const headers = req.headers();
+    if (req.method() === "POST" && headers["next-action"]) {
+      const body = parsePlaceOrderBody(req.postData());
+      if (body) {
+        captured = { url: req.url(), headers, body };
+        await route.abort();
+        return;
+      }
+    }
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Đặt đơn" }).click();
+  await expect.poll(() => captured !== null).toBe(true);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  const c = captured as unknown as { url: string; headers: Record<string, string>; body: unknown[] };
+  expect(Array.isArray(c.body)).toBe(true);
+  return c;
+}
+
+async function callPlaceOrder(
+  request: APIRequestContext,
+  captured: { url: string; headers: Record<string, string> },
+  payload: Record<string, unknown>,
+): Promise<string> {
+  const res = await request.post(captured.url, {
+    headers: {
+      "next-action": captured.headers["next-action"],
+      "content-type": captured.headers["content-type"] ?? "text/plain;charset=UTF-8",
+      accept: "text/x-component",
+    },
+    data: JSON.stringify([payload]),
+  });
+  expect(res.status()).toBe(200);
+  return res.text();
+}
+
+async function orderCount(phone: string) {
+  return prisma!.order.count({ where: { phoneNormalized: phone } });
+}
+
+test.describe("khách đặt đơn (cần database)", () => {
+  test.skip(!hasDb, "DATABASE_URL chưa được đặt");
+  test.describe.configure({ mode: "serial" });
+
+  test.beforeAll(async () => {
+    if (!prisma) return;
+    test.skip(nowMinutesVn() >= 23 * 60 + 45, "quá sát nửa đêm giờ VN");
+    const db = prisma;
+    savedWindows = (await db.mealWindow.findMany()).map((r) => ({
+      mealType: r.mealType,
+      startTime: r.startTime,
+      endTime: r.endTime,
+    }));
+    snapshotted = true;
+    await setWindowsAroundNow();
+
+    const shop = async (key: string, name: string) =>
+      (await db.shop.create({ data: { slug: `e2e-order-${key}-${tag}`, name: `${name} ${tag}` } }))
+        .id;
+    ids.shopOpen = await shop("open", "Quán đặt");
+    ids.shopNotOpened = await shop("not", "Quán chưa mở");
+    ids.shopClosed = await shop("closed", "Quán đã đóng");
+
+    const now = Date.now();
+    const serviceDate = new Date(`${getVnDate()}T00:00:00.000Z`);
+    ids.shopMealOpen = (
+      await db.shopMeal.create({
+        data: {
+          shopId: ids.shopOpen,
+          serviceDate,
+          mealType: MealType.LUNCH,
+          openAt: new Date(now - 60_000),
+          closeAt: new Date(now + 2 * 60 * 60_000),
+          isOpen: true,
+        },
+      })
+    ).id;
+    await db.shopMeal.create({
+      data: {
+        shopId: ids.shopClosed,
+        serviceDate,
+        mealType: MealType.LUNCH,
+        openAt: new Date(now - 60 * 60_000),
+        closeAt: new Date(now - 60_000),
+        isOpen: false,
+      },
+    });
+
+    const dish = async (shopId: string, name: string, priceVnd: number) =>
+      (await db.dish.create({ data: { shopId, name, priceVnd } })).id;
+    ids.rice = await dish(ids.shopOpen, `Cơm trắng ${tag}`, 10000);
+    ids.egg = await dish(ids.shopOpen, names.egg, 15000);
+    ids.soup = await dish(ids.shopOpen, `Canh rau ${tag}`, 7000);
+    const setMeal = async (shopId: string, name: string, priceVnd: number, dishIds: string[]) =>
+      (
+        await db.setMeal.create({
+          data: { shopId, name, priceVnd, items: { create: dishIds.map((dishId) => ({ dishId })) } },
+        })
+      ).id;
+    ids.setA = await setMeal(ids.shopOpen, names.setA, 30000, [ids.rice, ids.egg]);
+    ids.setB = await setMeal(ids.shopOpen, names.setB, 20000, [ids.rice, ids.soup]);
+    const closedDish = await dish(ids.shopClosed, `Bún ${tag}`, 25000);
+    ids.setClosed = await setMeal(ids.shopClosed, `Suất bún ${tag}`, 25000, [closedDish]);
+    await dish(ids.shopNotOpened, `Phở ${tag}`, 35000);
+
+    const point = async (name: string, sortOrder: number, isHidden = false) =>
+      (await db.deliveryPoint.create({ data: { name, sortOrder, isHidden } })).id;
+    ids.pointA = await point(names.pointA, 9000);
+    ids.pointB = await point(names.pointB, 9001);
+    ids.pointHidden = await point(names.pointHidden, 9002, true);
+  });
+
+  test.afterAll(async () => {
+    if (!prisma) return;
+    const shopIds = [ids.shopOpen, ids.shopNotOpened, ids.shopClosed].filter(Boolean);
+    await prisma.order.deleteMany({ where: { shopId: { in: shopIds } } });
+    await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
+    await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
+    await prisma.knownPhone.deleteMany({ where: { phoneNormalized: { in: phones } } });
+    await prisma.deliveryPoint.deleteMany({
+      where: { id: { in: [ids.pointA, ids.pointB, ids.pointHidden].filter(Boolean) } },
+    });
+    if (snapshotted) {
+      await prisma.$transaction([
+        prisma.mealWindow.deleteMany(),
+        prisma.mealWindow.createMany({ data: savedWindows }),
+      ]);
+    }
+    await prisma.$disconnect();
+  });
+
+  test("đặt một lần nhiều suất khác nhau thành công, tổng tiền khớp; không có bước thanh toán", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopOpen}`);
+    const card = (id: string) => page.locator(`li[data-set-meal-id="${id}"]`);
+    await card(ids.setA).getByRole("button", { name: "Thêm một suất" }).click();
+    await card(ids.setA).getByRole("button", { name: "Thêm một suất" }).click();
+    await card(ids.setA).getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await card(ids.setB).getByRole("button", { name: "Thêm một suất" }).click();
+    await card(ids.setB).getByRole("button", { name: "Thêm vào giỏ" }).click();
+    const builder = page.getByTestId("custom-set");
+    await builder.getByLabel(`Cơm trắng ${tag}`).check();
+    await builder.getByLabel(`Canh rau ${tag}`).check();
+    await builder.getByRole("button", { name: "Thêm một suất" }).click();
+    await builder.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    const expected = 2 * 30000 + 20000 + (10000 + 7000);
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(expected));
+
+    const orderLink = page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" });
+    await expectTouchHeight(orderLink);
+    await orderLink.click();
+    await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}/dat-don$`));
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(expected));
+    await expect(page.getByTestId("order-portions")).toHaveText("4 suất");
+
+    // Điểm ẩn không có trong danh sách.
+    await expect(pointSelect(page).locator("option", { hasText: names.pointA })).toHaveCount(1);
+    await expect(pointSelect(page).locator("option", { hasText: names.pointHidden })).toHaveCount(0);
+    await expectTouchHeight(phoneInput(page));
+    await expectTouchHeight(pointSelect(page));
+    await expectTouchHeight(page.getByRole("button", { name: "Tiếp tục" }));
+    await expectNoHorizontalScroll(page);
+
+    const phone = newPhone();
+    await fillAndConfirm(page, phone, "Nguyễn Văn Khách", ids.pointA);
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(expected));
+    await expect(page.getByTestId("confirm-point")).toHaveText(names.pointA);
+    await expect(page.getByTestId("confirm-phone")).toHaveText(phone);
+    await expect(page.getByText(/thanh toán trực tuyến|chuyển khoản/i)).toHaveCount(0);
+    const submit = page.getByRole("button", { name: "Đặt đơn" });
+    await expectTouchHeight(submit);
+    await expectNoHorizontalScroll(page);
+    await submit.click();
+
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    await expect(page.getByText("Cảm ơn bạn đã đặt đơn!")).toBeVisible();
+    const code = (await page.getByTestId("order-code").textContent())?.trim() ?? "";
+    expect(code).toMatch(/^[A-Z0-9]{8}$/);
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(expected));
+    await expectNoHorizontalScroll(page);
+    // Thành công thì giỏ được xóa.
+    expect(await storedCart(page, ids.shopOpen)).toBeNull();
+
+    const order = await prisma!.order.findUnique({ where: { code }, include: { items: true } });
+    expect(order?.shopId).toBe(ids.shopOpen);
+    expect(order?.totalVnd).toBe(expected);
+    expect(order?.deliveryPointId).toBe(ids.pointA);
+    expect(order?.phoneNormalized).toBe(phone);
+    expect(order?.items).toHaveLength(3);
+    expect(order?.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0)).toBe(expected);
+  });
+
+  test("gợi ý số: 6 chữ số chưa gợi ý, 7 chữ số thì có; chọn số điền điểm giao, sửa được; lần sau điền điểm mới", async ({
+    page,
+  }) => {
+    const phone = newPhone();
+    // Số đã lưu từ một đơn trước, giao ở điểm A.
+    await prisma!.knownPhone.create({
+      data: {
+        phoneNormalized: phone,
+        lastCustomerName: "Khách cũ",
+        lastDeliveryPointId: ids.pointA,
+        orderCount: 1,
+        lastOrderAt: new Date(),
+      },
+    });
+    const cartLines: SeedLine[] = [
+      { kind: "set", setMealId: ids.setB, name: names.setB, unitPriceVnd: 20000, quantity: 1 },
+    ];
+    await seedCart(page, ids.shopOpen, cartLines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+
+    await phoneInput(page).fill(phone.slice(0, 6));
+    await page.waitForTimeout(800);
+    await expect(suggestions(page)).toHaveCount(0);
+
+    await phoneInput(page).fill(phone.slice(0, 7));
+    const option = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    await expect(option).toBeVisible();
+    await expect(option).toContainText(`Giao lần trước: ${names.pointA}`);
+    expect(await suggestions(page).getByRole("button").count()).toBeLessThanOrEqual(5);
+    await expectTouchHeight(option);
+    await expectNoHorizontalScroll(page);
+    await option.click();
+    await expect(phoneInput(page)).toHaveValue(phone);
+    await expect(pointSelect(page)).toHaveValue(ids.pointA);
+    await expect(suggestions(page)).toHaveCount(0);
+
+    // Vẫn sửa được điểm giao.
+    await pointSelect(page).selectOption(ids.pointB);
+    await page.getByLabel("Tên người đặt").fill("Khách quen");
+    await page.getByRole("button", { name: "Tiếp tục" }).click();
+    await expect(page.getByTestId("confirm-point")).toHaveText(names.pointB);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+
+    // Lần đặt sau: gợi ý điền điểm mới (B); gõ đủ 10 chữ số vẫn hiện gợi ý để bấm điền điểm giao.
+    await seedCart(page, ids.shopOpen, cartLines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await phoneInput(page).fill(phone.slice(0, 7));
+    const again = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    await expect(again).toContainText(`Giao lần trước: ${names.pointB}`);
+    await phoneInput(page).fill("");
+    await expect(suggestions(page)).toHaveCount(0);
+    await phoneInput(page).fill(phone);
+    const exact = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    await expect(exact).toBeVisible();
+    await expect(exact).toContainText(`Giao lần trước: ${names.pointB}`);
+    await exact.click();
+    await expect(pointSelect(page)).toHaveValue(ids.pointB);
+  });
+
+  test("bấm đúp Đặt đơn chỉ gửi một lần, không nhân đôi suất trong đơn", async ({ page }) => {
+    const phone = newPhone();
+    const lines: SeedLine[] = [
+      { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 2 },
+      {
+        kind: "custom",
+        dishIds: [ids.egg],
+        dishNames: [names.egg],
+        unitPriceVnd: 15000,
+        quantity: 1,
+      },
+    ];
+    const expectedTotal = 2 * 30000 + 15000;
+    await seedCart(page, ids.shopOpen, lines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await fillAndConfirm(page, phone, "Khách bấm đúp", ids.pointA);
+
+    let placeOrderCalls = 0;
+    let releaseRequest!: () => void;
+    const requestHeld = new Promise<void>((resolve) => {
+      releaseRequest = resolve;
+    });
+    let markRequestSeen!: () => void;
+    const firstRequestArrived = new Promise<void>((resolve) => {
+      markRequestSeen = resolve;
+    });
+    await page.route(`**/quan/${ids.shopOpen}/dat-don`, async (route) => {
+      const req = route.request();
+      if (
+        req.method() === "POST" &&
+        req.headers()["next-action"] &&
+        parsePlaceOrderBody(req.postData()) !== null
+      ) {
+        placeOrderCalls++;
+        markRequestSeen();
+        await requestHeld;
+      }
+      await route.continue();
+    });
+
+    try {
+      await page.getByRole("button", { name: "Đặt đơn" }).dblclick();
+      await firstRequestArrived;
+      await expect(page.getByRole("button", { name: "Đang gửi đơn…" })).toBeDisabled();
+      releaseRequest();
+      await expect(page.getByTestId("order-done")).toBeVisible();
+    } finally {
+      releaseRequest();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+
+    expect(placeOrderCalls).toBe(1);
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(expectedTotal));
+
+    const orders = await prisma!.order.findMany({
+      where: { phoneNormalized: phone },
+      include: { items: true },
+    });
+    expect(orders).toHaveLength(1);
+    expect(orders[0].totalVnd).toBe(expectedTotal);
+    expect(orders[0].items).toHaveLength(2);
+    const setItem = orders[0].items.find((i) => i.setMealId === ids.setA);
+    const customItem = orders[0].items.find((i) => i.setMealId === null && i.dishId === ids.egg);
+    expect(setItem?.quantity).toBe(2);
+    expect(customItem?.quantity).toBe(1);
+  });
+
+  test("số điện thoại sai bị từ chối bằng tiếng Việt (form và server action)", async ({
+    page,
+    request,
+  }) => {
+    await seedCart(page, ids.shopOpen, [
+      { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 1 },
+    ]);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    const message = "Số điện thoại không hợp lệ. Vui lòng nhập 10 chữ số, bắt đầu bằng 0.";
+    for (const bad of ["12345", "091234567", "1912345678"]) {
+      await phoneInput(page).fill(bad);
+      await page.getByLabel("Tên người đặt").fill("Khách");
+      await pointSelect(page).selectOption(ids.pointA);
+      await page.getByRole("button", { name: "Tiếp tục" }).click();
+      await expect(page.getByText(message)).toBeVisible();
+      await expect(page.getByTestId("order-confirm")).toHaveCount(0);
+    }
+
+    const captured = await captureActionRequest(page);
+    const text = await callPlaceOrder(request, captured, {
+      shopId: ids.shopOpen,
+      customerName: "Khách",
+      phone: "12345",
+      deliveryPointId: ids.pointA,
+      lines: [{ setMealId: ids.setA, quantity: 1 }],
+    });
+    expect(text).toContain('"code":"INVALID_PHONE"');
+    expect(text).toContain(message);
+  });
+
+  test("quán chưa mở hoặc đã đóng thì không đặt được, cả khi gọi thẳng server action", async ({
+    page,
+    request,
+  }) => {
+    for (const shopId of [ids.shopNotOpened, ids.shopClosed]) {
+      await seedCart(page, shopId, [
+        { kind: "set", setMealId: ids.setClosed, name: "Suất", unitPriceVnd: 25000, quantity: 1 },
+      ]);
+      await page.goto(`/quan/${shopId}/dat-don`);
+      await expect(page.getByTestId("order-closed")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Tiếp tục" })).toBeDisabled();
+      await expectNoHorizontalScroll(page);
+    }
+
+    const captured = await captureActionRequest(page);
+    // Gọi đúng action thật: quán đang mở thì đặt được (đảm bảo cách gọi thẳng là đúng).
+    const okPhone = newPhone();
+    const okText = await callPlaceOrder(request, captured, {
+      shopId: ids.shopOpen,
+      customerName: "Khách gọi thẳng",
+      phone: okPhone,
+      deliveryPointId: ids.pointA,
+      lines: [{ setMealId: ids.setA, quantity: 1 }],
+    });
+    expect(okText).toContain('"ok":true');
+    expect(await orderCount(okPhone)).toBe(1);
+
+    for (const [shopId, lines] of [
+      [ids.shopClosed, [{ setMealId: ids.setClosed, quantity: 1 }]],
+      [ids.shopNotOpened, [{ setMealId: ids.setA, quantity: 1 }]],
+    ] as const) {
+      const phone = newPhone();
+      const text = await callPlaceOrder(request, captured, {
+        shopId,
+        customerName: "Khách gọi thẳng",
+        phone,
+        deliveryPointId: ids.pointA,
+        lines,
+      });
+      expect(text).toContain('"code":"NOT_OPEN"');
+      expect(text).toContain("Quán chưa mở hoặc đã đóng nhận đơn cho bữa này.");
+      expect(await orderCount(phone)).toBe(0);
+    }
+    expect(
+      await prisma!.order.count({ where: { shopId: { in: [ids.shopClosed, ids.shopNotOpened] } } }),
+    ).toBe(0);
+  });
+
+  test("món vừa hết/ẩn hoặc quán vừa đóng lúc bấm Đặt: không tạo đơn, báo tên món, giỏ giữ nguyên", async ({
+    page,
+  }) => {
+    const db = prisma!;
+    const lines: SeedLine[] = [
+      { kind: "set", setMealId: ids.setB, name: names.setB, unitPriceVnd: 20000, quantity: 2 },
+      {
+        kind: "custom",
+        dishIds: [ids.egg],
+        dishNames: [names.egg],
+        unitPriceVnd: 15000,
+        quantity: 1,
+      },
+    ];
+    const cases: Array<{
+      label: string;
+      breakIt: () => Promise<unknown>;
+      fixIt: () => Promise<unknown>;
+      expectText: string[];
+    }> = [
+      {
+        label: "món vừa hết",
+        breakIt: () => db.dish.update({ where: { id: ids.egg }, data: { isAvailable: false } }),
+        fixIt: () => db.dish.update({ where: { id: ids.egg }, data: { isAvailable: true } }),
+        expectText: ["Món đã hết hoặc ngừng bán", names.egg],
+      },
+      {
+        label: "suất vừa ẩn",
+        breakIt: () => db.setMeal.update({ where: { id: ids.setB }, data: { isHidden: true } }),
+        fixIt: () => db.setMeal.update({ where: { id: ids.setB }, data: { isHidden: false } }),
+        expectText: ["Món đã hết hoặc ngừng bán", names.setB],
+      },
+      {
+        label: "quán vừa đóng",
+        breakIt: () =>
+          db.shopMeal.update({ where: { id: ids.shopMealOpen }, data: { isOpen: false } }),
+        fixIt: () =>
+          db.shopMeal.update({ where: { id: ids.shopMealOpen }, data: { isOpen: true } }),
+        expectText: ["Quán chưa mở hoặc đã đóng nhận đơn cho bữa này."],
+      },
+    ];
+
+    for (const c of cases) {
+      const phone = newPhone();
+      await seedCart(page, ids.shopOpen, lines);
+      await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+      await fillAndConfirm(page, phone, "Khách", ids.pointA);
+      const before = await storedCart(page, ids.shopOpen);
+      expect(before, c.label).not.toBeNull();
+
+      await c.breakIt();
+      try {
+        await page.getByRole("button", { name: "Đặt đơn" }).click();
+        const error = page.getByTestId("order-error");
+        await expect(error, c.label).toBeVisible();
+        for (const t of c.expectText) await expect(error, c.label).toContainText(t);
+        await expect(page.getByTestId("order-done")).toHaveCount(0);
+        await expect(page.getByTestId("order-total")).toHaveText(priceText(2 * 20000 + 15000));
+        await expectNoHorizontalScroll(page);
+        expect(await storedCart(page, ids.shopOpen), c.label).toBe(before);
+        expect(await orderCount(phone), c.label).toBe(0);
+      } finally {
+        await c.fixIt();
+      }
+
+      // Sau khi khôi phục, bấm lại thì đặt được với giỏ cũ.
+      await page.getByRole("button", { name: "Đặt đơn" }).click();
+      await expect(page.getByTestId("order-done"), c.label).toBeVisible();
+      await expect(page.getByTestId("order-done-total")).toHaveText(priceText(2 * 20000 + 15000));
+      expect(await orderCount(phone), c.label).toBe(1);
+    }
+  });
+});

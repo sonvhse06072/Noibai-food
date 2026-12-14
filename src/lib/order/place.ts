@@ -11,6 +11,7 @@ import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
 import { publishShopEvent } from "./events";
+import { CUSTOM_PREFIX } from "./custom-item";
 
 /**
  * Đặt đơn của khách. Mọi kiểm tra và mọi lần ghi nằm trong một transaction,
@@ -259,6 +260,7 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
 interface PricedItem {
   setMealId: string | null;
   dishId: string | null;
+  customDishIds: string[];
   itemName: string;
   unitPriceVnd: number;
   quantity: number;
@@ -413,6 +415,7 @@ async function priceLines(
       items.push({
         setMealId: set.id,
         dishId: null,
+        customDishIds: [],
         itemName: set.name,
         unitPriceVnd: assertVnd(set.priceVnd),
         quantity: line.quantity,
@@ -424,10 +427,11 @@ async function priceLines(
       items.push({
         setMealId: null,
         dishId: picked.length === 1 ? picked[0].id : null,
+        customDishIds: picked.map((d) => d.id),
         itemName:
           picked.length === 1
             ? picked[0].name
-            : `Suất tự chọn: ${picked.map((d) => d.name).join(" + ")}`,
+            : `${CUSTOM_PREFIX}${picked.map((d) => d.name).join(" + ")}`,
         unitPriceVnd: assertVnd(unitPriceVnd),
         quantity: line.quantity,
         note: line.note,
@@ -538,6 +542,7 @@ async function placeInTx(
       orderId: order.id,
       setMealId: item.setMealId,
       dishId: item.dishId,
+      customDishIds: item.customDishIds,
       ordererName: customerName,
       itemName: item.itemName,
       unitPriceVnd: item.unitPriceVnd,

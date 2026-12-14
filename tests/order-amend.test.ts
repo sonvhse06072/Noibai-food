@@ -30,6 +30,7 @@ interface Item {
   orderId: string;
   setMealId: string | null;
   dishId: string | null;
+  customDishIds: string[];
   ordererName: string;
   itemName: string;
   unitPriceVnd: number;
@@ -87,6 +88,7 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
     orderId: order.id,
     setMealId: null,
     dishId: null,
+    customDishIds: [],
     ordererName: "An",
     itemName: "Suất",
     unitPriceVnd: 10000,
@@ -548,21 +550,44 @@ describe("amendOrder", () => {
       ).toMatchObject({ ok: true });
     });
 
-    it("suất đã bị xóa hoặc suất tự chọn nhiều món (không lưu id): không tăng được, giảm được", async () => {
+    it("suất tự chọn nhiều món kiểu cũ (không lưu id): mã lỗi riêng, giảm/sửa tên/ghi chú vẫn được", async () => {
       const state = seed({}, [
         { ordererName: "An", itemName: "Suất tự chọn: Cơm + Thịt kho", unitPriceVnd: 35000, quantity: 2 },
       ]);
       const d = deps(state);
-      expect(
-        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
-      ).toMatchObject({
+      const r = await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d);
+      expect(r).toEqual({
         ok: false,
-        code: "ITEM_UNAVAILABLE",
-        itemNames: ["Suất tự chọn: Cơm + Thịt kho"],
+        code: "CUSTOM_NOT_INCREASABLE",
+        message: "Suất này không tăng được, vui lòng đặt thêm đơn mới",
       });
       expect(
-        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1 }] }, d),
+        await amendOrder(
+          { ...base, items: [{ itemId: "i1", quantity: 1, ordererName: "Bình", note: "ít cơm" }] },
+          d,
+        ),
       ).toMatchObject({ ok: true, totalVnd: 35000 });
+      expect(state.items[0]).toMatchObject({ quantity: 1, ordererName: "Bình", note: "ít cơm" });
+    });
+
+    it("suất tự chọn nhiều món có id món: tăng được, một món hết thì báo đúng tên món", async () => {
+      const state = seed({}, [
+        {
+          ordererName: "An",
+          itemName: "Suất tự chọn: Cơm + Thịt kho",
+          unitPriceVnd: 35000,
+          quantity: 1,
+          customDishIds: ["com", "thit"],
+        },
+      ]);
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 2 }] }, d),
+      ).toMatchObject({ ok: true, totalVnd: 70000 });
+      state.dishes.find((x) => x.id === "thit")!.isAvailable = false;
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
+      ).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Thịt kho"] });
     });
 
     it("suất thuộc quán khác (dữ liệu lệch): coi như không còn bán", async () => {

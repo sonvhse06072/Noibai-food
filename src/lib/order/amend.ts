@@ -5,6 +5,12 @@ import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { customerIpLimiter, LOOKUP_RATE_LIMITED_MESSAGE } from "@/lib/khach/lookup";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
+import {
+  CUSTOM_NOT_INCREASABLE_MESSAGE,
+  customDishIdsOf,
+  isCustomItem,
+  isLegacyCustomItem,
+} from "./custom-item";
 import { publishShopEvent } from "./events";
 import {
   checkLinesAvailability,
@@ -32,6 +38,9 @@ import {
  *   khách đổi mức giá của suất tự chọn (`priceTierId`) thì giá suất = giá mức đó,
  *   cùng quy tắc với `placeOrder` (mức giá phải thuộc quán và chưa bị xóa).
  * - Khách sửa được ghi chú từng suất (≤ ORDER_NOTE_MAX ký tự, làm sạch như `placeOrder`).
+ * - Tăng suất tự chọn: kiểm từng món đã lưu (`customDishIds`) còn bán, cùng quy
+ *   tắc với `placeOrder`. Dòng tự chọn nhiều món kiểu cũ (không lưu id món) không
+ *   tăng được (CUSTOM_NOT_INCREASABLE); giảm/bỏ/đổi tên/ghi chú vẫn được.
  * - Bỏ hết suất thì đơn thành CANCELLED. Thêm suất mới không xử lý ở đây:
  *   khách đặt mới qua `placeOrder` (sẽ được gộp vào đơn).
  * - Sự kiện SSE cho quán chỉ phát sau khi transaction đã commit.
@@ -62,6 +71,7 @@ export type AmendErrorCode =
   | "NOT_OPEN_FOR_MORE"
   | "SHOP_LOCKED"
   | "ITEM_UNAVAILABLE"
+  | "CUSTOM_NOT_INCREASABLE"
   | "TOO_MANY_PORTIONS"
   | "ORDER_READY"
   | "ORDER_SHIPPED"
@@ -110,6 +120,8 @@ export function amendErrorMessage(
       return itemNames.length > 0
         ? `Món đã hết hoặc không còn bán, không tăng thêm được: ${itemNames.join(", ")}.`
         : "Có món đã hết hoặc không còn bán, không tăng thêm được.";
+    case "CUSTOM_NOT_INCREASABLE":
+      return CUSTOM_NOT_INCREASABLE_MESSAGE;
     case "TOO_MANY_PORTIONS":
       return `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`;
     case "ORDER_READY":
@@ -482,12 +494,18 @@ async function assertCanAddMore(
   increased: {
     setMealId: string | null;
     dishId: string | null;
+    customDishIds: string[];
     itemName: string;
     unitPriceVnd: number;
   }[],
   remaining: { quantity: number }[],
   current: Date,
 ): Promise<void> {
+  // Suất tự chọn cũ (không lưu id từng món): báo đúng lý do, không phải "món đã hết".
+  if (increased.some(isLegacyCustomItem)) {
+    throw new AmendAbort(fail("CUSTOM_NOT_INCREASABLE", "amend"));
+  }
+
   assertOpenForMore(order, current);
 
   const portions = remaining.reduce((sum, i) => sum + i.quantity, 0);
@@ -514,14 +532,16 @@ async function assertCanAddMore(
   const mark = (name: string) => {
     if (!unavailable.includes(name)) unavailable.push(name);
   };
-  // Dòng không còn tham chiếu kiểm được (suất/món đã bị xóa, hoặc suất tự chọn
-  // nhiều món không lưu id từng món) thì coi như không còn bán.
+  // Suất mẫu kiểm theo suất; suất tự chọn kiểm từng món đã lưu (`customDishIds`,
+  // hoặc `dishId` với dòng một món kiểu cũ). Dòng không còn tham chiếu kiểm được
+  // (suất mẫu đã bị xóa) thì coi như không còn bán.
   const checkable: { line: AvailabilityLine; itemName: string }[] = [];
   for (const item of increased) {
+    const dishIds = item.setMealId ? null : customDishIdsOf(item);
     if (item.setMealId) {
       checkable.push({ line: { kind: "set", setMealId: item.setMealId }, itemName: item.itemName });
-    } else if (item.dishId) {
-      checkable.push({ line: { kind: "custom", dishIds: [item.dishId] }, itemName: item.itemName });
+    } else if (dishIds) {
+      checkable.push({ line: { kind: "custom", dishIds }, itemName: item.itemName });
     } else {
       mark(item.itemName);
     }
@@ -539,12 +559,6 @@ async function assertCanAddMore(
     throw new AmendAbort(fail("ITEM_UNAVAILABLE", "amend", unavailable));
   }
 }
-
-/** Dòng tự chọn: không phải suất mẫu (một món lẻ, hoặc nhiều món ghép). */
-function isCustomItem(item: { setMealId: string | null; dishId: string | null; itemName: string }) {
-  return item.setMealId === null && (item.dishId !== null || item.itemName.startsWith(CUSTOM_PREFIX));
-}
-const CUSTOM_PREFIX = "Suất tự chọn: ";
 
 /**
  * Giá các mức giá được chọn: phải thuộc quán và chưa bị xóa mềm (cùng quy tắc
@@ -586,6 +600,7 @@ async function amendInTx(
       id: true,
       setMealId: true,
       dishId: true,
+      customDishIds: true,
       itemName: true,
       ordererName: true,
       unitPriceVnd: true,

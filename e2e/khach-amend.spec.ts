@@ -10,7 +10,8 @@ import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
  *
  * Tra cứu, sửa và hủy dùng chung giới hạn theo IP (10 lần/phút, mọi request e2e
  * cùng một khóa), nên cả luồng chỉ tra cứu 2 lần và chạy trong project riêng,
- * sau các spec khác (playwright.config.ts).
+ * sau các spec khác (playwright.config.ts). Test suất tự chọn thêm 1 lượt tra cứu
+ * và 2 lần sửa, cộng lại vẫn dưới giới hạn.
  */
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
@@ -18,11 +19,13 @@ const hasDb = Boolean(process.env.DATABASE_URL);
 const prisma = hasDb ? new PrismaClient() : null;
 const tag = randomBytes(4).toString("hex");
 const phone = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
+const customPhone = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
 
 let shopId = "";
 let username = "";
 let pointA = "";
 let pointB = "";
+let mealId = "";
 const pointBName = `Điểm B sửa ${tag}`;
 const noteBefore = `Ít cơm ${tag}`;
 const noteAfter = `Thêm ớt ${tag}`;
@@ -162,6 +165,7 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
         },
       })
     ).id;
+    mealId = shopMealId;
     orders.fresh = await createOrder(orderCode("N"), OrderStatus.NEW, shopMealId, new Date(now - 30_000));
     orders.cooking = await createOrder(orderCode("C"), OrderStatus.COOKING, shopMealId, new Date(now - 20_000));
     orders.ready = await createOrder(orderCode("R"), OrderStatus.READY, shopMealId, new Date(now - 10_000));
@@ -335,5 +339,134 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
     } finally {
       await seller.ctx.close();
     }
+  });
+
+  test("suất tự chọn nhiều món: tăng 1 → 2 suất đúng tổng mới, đổi mức giá; suất kiểu cũ không tăng được", async ({
+    page,
+  }) => {
+    const db = prisma!;
+    const [rice, meat, greens] = await Promise.all(
+      ["Cơm trắng", "Thịt kho trứng", "Rau muống"].map((name) =>
+        db.dish.create({ data: { shopId, name: `${name} ${tag}`, priceVnd: null } }),
+      ),
+    );
+    await db.shopPriceTier.createMany({
+      data: [
+        { shopId, priceVnd: 35000, sortOrder: 0 },
+        { shopId, priceVnd: 40000, sortOrder: 1 },
+      ],
+    });
+    const customName = `Suất tự chọn: ${rice.name} + ${meat.name} + ${greens.name}`;
+    const legacyName = `Suất tự chọn: Cơm + Cá ${tag}`;
+    const now = Date.now();
+    const order = await db.order.create({
+      data: {
+        code: orderCode("T"),
+        shopId,
+        shopMealId: mealId,
+        deliveryPointId: pointA,
+        phoneNormalized: customPhone,
+        totalVnd: 40000 + 45000,
+        createdAt: new Date(now - 5_000),
+        items: {
+          create: [
+            {
+              ordererName: "Lan",
+              itemName: customName,
+              customDishIds: [rice.id, meat.id, greens.id],
+              unitPriceVnd: 40000,
+              quantity: 1,
+              createdAt: new Date(now - 5_000),
+            },
+            {
+              ordererName: "Minh",
+              itemName: `Suất cá ${tag}`,
+              unitPriceVnd: 45000,
+              quantity: 1,
+              createdAt: new Date(now - 4_999),
+            },
+          ],
+        },
+      },
+      select: { id: true, code: true },
+    });
+    // Đơn có suất tự chọn đặt trước khi lưu id món; giá không còn là mức giá của quán.
+    const old = await db.order.create({
+      data: {
+        code: orderCode("U"),
+        shopId,
+        shopMealId: mealId,
+        deliveryPointId: pointA,
+        phoneNormalized: customPhone,
+        status: OrderStatus.COOKING,
+        totalVnd: 30000,
+        createdAt: new Date(now - 4_000),
+        items: {
+          create: [{ ordererName: "Hà", itemName: legacyName, unitPriceVnd: 30000, quantity: 1 }],
+        },
+      },
+      select: { code: true },
+    });
+
+    // Tra cứu (1 lượt).
+    await page.goto("/tra-cuu");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Số điện thoại").fill(customPhone);
+    await page.getByRole("button", { name: "Tra cứu" }).click();
+    const card = lookupCard(page, order.code);
+    await expect(card).toBeVisible();
+
+    /* --- Suất kiểu cũ: nút + tắt, có lời nhắn; giá không còn là mức nào nên không chọn sẵn. --- */
+    const oldCard = lookupCard(page, old.code);
+    await oldCard.getByRole("button", { name: "Sửa đơn" }).click();
+    const legacy = oldCard.getByTestId("edit-line").first();
+    await expect(legacy.getByRole("button", { name: `Tăng ${legacyName}` })).toBeDisabled();
+    await expect(legacy.getByTestId("edit-no-increase")).toHaveText(
+      "Suất này không tăng được, vui lòng đặt thêm đơn mới",
+    );
+    await expect(legacy.getByRole("radio")).toHaveCount(2);
+    await expect(legacy.getByRole("radio", { checked: true })).toHaveCount(0);
+    await oldCard.getByRole("button", { name: "Thôi" }).click();
+
+    /* --- Tăng suất tự chọn 1 → 2: tổng mới 125.000 đ. --- */
+    await card.getByRole("button", { name: "Sửa đơn" }).click();
+    const form = card.getByTestId("order-edit-form");
+    const lines = form.getByTestId("edit-line");
+    const custom = lines.nth(0);
+    // Mức giá: mặc định chọn mức khớp giá dòng; suất không phải tự chọn không có.
+    await expect(custom.getByRole("radio", { name: "40.000 đ" })).toBeChecked();
+    await expect(custom.getByRole("radio", { name: "35.000 đ" })).not.toBeChecked();
+    await expect(lines.nth(1).getByTestId("edit-tier")).toHaveCount(0);
+
+    await custom.getByRole("button", { name: `Tăng ${customName}` }).click();
+    await expect(form.getByTestId("edit-total")).toHaveText("Tổng mới: 125.000 đ");
+    await expectTapTarget(custom.getByTestId("edit-tier").locator("label").first());
+    await expectNoHorizontalScroll(page);
+    await form.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page.getByTestId("order-change-notice")).toContainText(order.code);
+    await expect(card.getByTestId("lookup-total")).toContainText("125.000");
+    let saved = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
+    expect(saved.totalVnd).toBe(125000);
+    expect(saved.items.find((i) => i.itemName === customName)).toMatchObject({
+      quantity: 2,
+      unitPriceVnd: 40000,
+    });
+
+    /* --- Đổi mức giá suất tự chọn 40.000 → 35.000 đ. --- */
+    await card.getByRole("button", { name: "Sửa đơn" }).click();
+    const custom2 = card.getByTestId("order-edit-form").getByTestId("edit-line").nth(0);
+    await custom2.getByTestId("edit-tier").getByText("35.000 đ", { exact: true }).click();
+    await expect(custom2.getByRole("radio", { name: "35.000 đ" })).toBeChecked();
+    await expect(custom2).toContainText("35.000 đ/suất");
+    await expect(card.getByTestId("edit-total")).toHaveText("Tổng mới: 115.000 đ");
+    await card.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(card.getByTestId("lookup-total")).toContainText("115.000");
+    saved = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
+    expect(saved.totalVnd).toBe(115000);
+    expect(saved.items.find((i) => i.itemName === customName)).toMatchObject({
+      quantity: 2,
+      unitPriceVnd: 35000,
+    });
+    expect(saved.lastChangeSummary).toContain("40.000 đ → 35.000 đ");
   });
 });

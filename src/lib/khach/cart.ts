@@ -1,0 +1,216 @@
+// Giỏ hàng của khách, lưu trong localStorage theo từng quán (khóa `cart:<shopId>`).
+// Hàm thuần, dùng được ở client component (không import prisma).
+// Giá trong giỏ chỉ để hiển thị: khi gửi đơn, server tính lại giá từ DB.
+
+/** Tổng số suất tối đa một giỏ (khớp ORDER_MAX_PORTIONS của server). */
+export const CART_MAX_PORTIONS = 50;
+export const CART_MIN_PORTIONS = 1;
+/** Số món tối đa trong một suất tự chọn (khớp giới hạn của server). */
+export const CUSTOM_SET_MAX_DISHES = 20;
+/** Chặn giá hỏng/giả mạo trong localStorage: giá một suất không quá mức này. */
+const UNIT_PRICE_MAX = 100_000_000;
+const NAME_MAX = 200;
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const STORAGE_VERSION = 1;
+
+export interface CartSetLine {
+  kind: "set";
+  setMealId: string;
+  name: string;
+  unitPriceVnd: number;
+  quantity: number;
+}
+
+export interface CartCustomLine {
+  kind: "custom";
+  /** Id món, đã sắp xếp và không trùng. */
+  dishIds: string[];
+  dishNames: string[];
+  unitPriceVnd: number;
+  quantity: number;
+}
+
+export type CartLine = CartSetLine | CartCustomLine;
+
+export interface Cart {
+  lines: CartLine[];
+}
+
+/** Dòng chưa có số lượng, dùng khi thêm vào giỏ. */
+export type CartItem = Omit<CartSetLine, "quantity"> | Omit<CartCustomLine, "quantity">;
+
+export type AddResult = { ok: true; cart: Cart } | { ok: false; cart: Cart; reason: "LIMIT" | "INVALID" };
+
+export function emptyCart(): Cart {
+  return { lines: [] };
+}
+
+export function isValidShopId(shopId: string): boolean {
+  return typeof shopId === "string" && ID_PATTERN.test(shopId);
+}
+
+export function cartStorageKey(shopId: string): string {
+  return `cart:${shopId}`;
+}
+
+/** Khóa nhận diện dòng: hai suất giống hệt nhau gộp thành một dòng. */
+export function lineKey(line: CartItem): string {
+  return line.kind === "set" ? `set:${line.setMealId}` : `custom:${line.dishIds.join(",")}`;
+}
+
+export function cartPortions(cart: Cart): number {
+  return cart.lines.reduce((sum, l) => sum + l.quantity, 0);
+}
+
+export function lineTotalVnd(line: CartLine): number {
+  return line.unitPriceVnd * line.quantity;
+}
+
+export function cartTotalVnd(cart: Cart): number {
+  return cart.lines.reduce((sum, l) => sum + lineTotalVnd(l), 0);
+}
+
+/** Giá suất tự chọn = tổng giá các món đã chọn. */
+export function customSetPriceVnd(dishes: ReadonlyArray<{ priceVnd: number }>): number {
+  return dishes.reduce((sum, d) => sum + d.priceVnd, 0);
+}
+
+/** Số suất còn thêm được trước khi chạm giới hạn. */
+export function remainingPortions(cart: Cart): number {
+  return Math.max(0, CART_MAX_PORTIONS - cartPortions(cart));
+}
+
+function isInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function isName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= NAME_MAX;
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === "string" && ID_PATTERN.test(value);
+}
+
+/** Kiểm tra và chuẩn hóa một dòng (không có số lượng); null nếu không hợp lệ. */
+export function normalizeItem(raw: unknown): CartItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (!isInt(r.unitPriceVnd, 0, UNIT_PRICE_MAX)) return null;
+  if (r.kind === "set") {
+    if (!isId(r.setMealId) || !isName(r.name)) return null;
+    return { kind: "set", setMealId: r.setMealId, name: r.name, unitPriceVnd: r.unitPriceVnd };
+  }
+  if (r.kind === "custom") {
+    const ids = r.dishIds;
+    const names = r.dishNames;
+    if (!Array.isArray(ids) || !Array.isArray(names) || ids.length !== names.length) return null;
+    if (ids.length === 0 || ids.length > CUSTOM_SET_MAX_DISHES) return null;
+    if (!ids.every(isId) || !names.every(isName)) return null;
+    const pairs = ids.map((id, i) => [id as string, names[i] as string] as const);
+    pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    if (pairs.some((p, i) => i > 0 && p[0] === pairs[i - 1][0])) return null;
+    return {
+      kind: "custom",
+      dishIds: pairs.map((p) => p[0]),
+      dishNames: pairs.map((p) => p[1]),
+      unitPriceVnd: r.unitPriceVnd,
+    };
+  }
+  return null;
+}
+
+/**
+ * Đọc giỏ từ dữ liệu bất kỳ (đã JSON.parse). Dữ liệu hỏng không bao giờ ném
+ * lỗi: dòng sai bị bỏ, dòng trùng được gộp, phần vượt quá 50 suất bị cắt.
+ */
+export function parseCart(raw: unknown): Cart {
+  if (!raw || typeof raw !== "object") return emptyCart();
+  const lines = (raw as Record<string, unknown>).lines;
+  if (!Array.isArray(lines)) return emptyCart();
+  let cart = emptyCart();
+  for (const rawLine of lines) {
+    const item = normalizeItem(rawLine);
+    const quantity = (rawLine as Record<string, unknown> | null)?.quantity;
+    if (!item || !isInt(quantity, 1, CART_MAX_PORTIONS)) continue;
+    const room = remainingPortions(cart);
+    if (room === 0) break;
+    cart = addToCart(cart, item, Math.min(quantity, room)).cart;
+  }
+  return cart;
+}
+
+/** Thêm `quantity` suất; gộp vào dòng giống hệt nếu có. Không vượt quá 50 suất. */
+export function addToCart(cart: Cart, item: CartItem, quantity: number): AddResult {
+  const normalized = normalizeItem(item);
+  if (!normalized || !isInt(quantity, 1, CART_MAX_PORTIONS)) {
+    return { ok: false, cart, reason: "INVALID" };
+  }
+  if (quantity > remainingPortions(cart)) return { ok: false, cart, reason: "LIMIT" };
+  const key = lineKey(normalized);
+  const index = cart.lines.findIndex((l) => lineKey(l) === key);
+  if (index === -1) {
+    return { ok: true, cart: { lines: [...cart.lines, { ...normalized, quantity } as CartLine] } };
+  }
+  const lines = cart.lines.map((l, i) =>
+    i === index ? ({ ...normalized, quantity: l.quantity + quantity } as CartLine) : l,
+  );
+  return { ok: true, cart: { lines } };
+}
+
+/** Đặt số lượng một dòng (0 = xóa dòng). Trả về giỏ cũ nếu vượt giới hạn. */
+export function setLineQuantity(cart: Cart, key: string, quantity: number): Cart {
+  if (!Number.isInteger(quantity) || quantity < 0) return cart;
+  const index = cart.lines.findIndex((l) => lineKey(l) === key);
+  if (index === -1) return cart;
+  if (quantity === 0) return removeLine(cart, key);
+  const others = cartPortions(cart) - cart.lines[index].quantity;
+  if (others + quantity > CART_MAX_PORTIONS) return cart;
+  return { lines: cart.lines.map((l, i) => (i === index ? { ...l, quantity } : l)) };
+}
+
+export function removeLine(cart: Cart, key: string): Cart {
+  return { lines: cart.lines.filter((l) => lineKey(l) !== key) };
+}
+
+/* ---------- localStorage ---------- */
+
+export type CartStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+function defaultStorage(): CartStorage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    // Trình duyệt chặn localStorage (chế độ riêng tư, cookie bị tắt...).
+    return null;
+  }
+}
+
+/** Đọc giỏ của quán; dữ liệu hỏng hoặc không đọc được thì trả giỏ rỗng. */
+export function loadCart(shopId: string, storage: CartStorage | null = defaultStorage()): Cart {
+  if (!storage || !isValidShopId(shopId)) return emptyCart();
+  try {
+    const text = storage.getItem(cartStorageKey(shopId));
+    if (!text) return emptyCart();
+    return parseCart(JSON.parse(text));
+  } catch {
+    return emptyCart();
+  }
+}
+
+/** Ghi giỏ; giỏ rỗng thì xóa khóa. Trả về false nếu không ghi được. */
+export function saveCart(
+  shopId: string,
+  cart: Cart,
+  storage: CartStorage | null = defaultStorage(),
+): boolean {
+  if (!storage || !isValidShopId(shopId)) return false;
+  try {
+    const key = cartStorageKey(shopId);
+    if (cart.lines.length === 0) storage.removeItem(key);
+    else storage.setItem(key, JSON.stringify({ v: STORAGE_VERSION, lines: cart.lines }));
+    return true;
+  } catch {
+    return false;
+  }
+}

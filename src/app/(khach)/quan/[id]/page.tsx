@@ -7,6 +7,9 @@ import { APP_NAME } from "@/lib/app-info";
 import { getKhachShopMenu } from "@/lib/khach/menu";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { ShopImage } from "../../shop-image";
+import { AddToCart } from "./add-to-cart";
+import { CartPanel } from "./cart-panel";
+import { CustomSetBuilder } from "./custom-set-builder";
 
 export const dynamic = "force-dynamic";
 
@@ -99,13 +102,36 @@ export default async function KhachShopPage({ params }: Params) {
                     </li>
                   ))}
                 </ul>
-                {sm.isOrderable ? null : (
+                {sm.isOrderable ? (
+                  <AddToCart
+                    shopId={shop.id}
+                    label={sm.name}
+                    item={{
+                      kind: "set",
+                      setMealId: sm.id,
+                      name: sm.name,
+                      unitPriceVnd: sm.priceVnd,
+                    }}
+                  />
+                ) : (
                   <p className="mt-1 text-xs font-semibold text-stone-600">Tạm hết</p>
                 )}
               </li>
             ))}
           </ul>
         )}
+      </section>
+
+      <section aria-labelledby="khach-tu-chon" className="space-y-2">
+        <h2 id="khach-tu-chon" className="text-lg font-bold text-stone-900">
+          Tự chọn suất
+        </h2>
+        <CustomSetBuilder
+          shopId={shop.id}
+          dishes={dishes
+            .filter((d) => d.isOrderable)
+            .map((d) => ({ id: d.id, name: d.name, priceVnd: d.priceVnd }))}
+        />
       </section>
 
       <section aria-labelledby="khach-mon" className="space-y-2">
@@ -154,6 +180,8 @@ export default async function KhachShopPage({ params }: Params) {
           </ul>
         )}
       </section>
+
+      <CartPanel shopId={shop.id} />
     </article>
   );
 }

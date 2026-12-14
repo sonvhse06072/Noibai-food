@@ -1,0 +1,94 @@
+"use client";
+
+import {
+  CART_MAX_PORTIONS,
+  cartPortions,
+  cartTotalVnd,
+  lineKey,
+  lineTotalVnd,
+  removeLine,
+  setLineQuantity,
+  type CartLine,
+} from "@/lib/khach/cart";
+import { formatPriceVnd } from "@/lib/quan/format";
+import { QuantityStepper } from "./quantity-stepper";
+import { useCart } from "./use-cart";
+
+function lineName(line: CartLine): string {
+  return line.kind === "set" ? line.name : `Suất tự chọn: ${line.dishNames.join(", ")}`;
+}
+
+/** Giỏ của quán đang xem, kèm tổng tiền. Giá chỉ để xem; server tính lại khi đặt. */
+export function CartPanel({ shopId }: { shopId: string }) {
+  const { cart, update } = useCart(shopId);
+  const portions = cartPortions(cart);
+  const total = cartTotalVnd(cart);
+
+  return (
+    <section
+      aria-labelledby="khach-gio"
+      data-testid="cart"
+      data-portions={portions}
+      className="min-w-0 space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3"
+    >
+      <h2 id="khach-gio" className="text-lg font-bold text-stone-900">
+        Giỏ hàng
+      </h2>
+      {cart.lines.length === 0 ? (
+        <p className="text-sm text-stone-600">Giỏ đang trống.</p>
+      ) : (
+        <ul aria-label="Giỏ hàng" className="space-y-2">
+          {cart.lines.map((line) => {
+            const key = lineKey(line);
+            const name = lineName(line);
+            const othersMax = CART_MAX_PORTIONS - (portions - line.quantity);
+            return (
+              <li
+                key={key}
+                data-cart-line={key}
+                data-quantity={line.quantity}
+                className="min-w-0 rounded-xl border border-stone-200 bg-white p-2"
+              >
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <p className="min-w-0 break-words text-sm font-semibold text-stone-900">{name}</p>
+                  <p className="shrink-0 text-sm text-stone-700">
+                    {formatPriceVnd(line.unitPriceVnd)}/suất
+                  </p>
+                </div>
+                <div className="mt-1 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <QuantityStepper
+                    value={line.quantity}
+                    min={1}
+                    max={othersMax}
+                    onChange={(v) => update((c) => setLineQuantity(c, key, v))}
+                    label={`Số suất ${name}`}
+                  />
+                  <p className="shrink-0 text-base font-semibold text-amber-800">
+                    {formatPriceVnd(lineTotalVnd(line))}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Xóa ${name}`}
+                  onClick={() => update((c) => removeLine(c, key))}
+                  className="mt-1 min-h-[44px] min-w-[44px] text-sm font-semibold text-red-700 underline"
+                >
+                  Xóa
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="flex items-center justify-between gap-2 border-t border-amber-200 pt-2 text-base font-bold text-stone-900">
+        <span data-testid="cart-portions">{portions} suất</span>
+        <span>
+          Tổng: <span data-testid="cart-total">{formatPriceVnd(total)}</span>
+        </span>
+      </p>
+      <p className="text-xs text-stone-600">
+        Tối đa {CART_MAX_PORTIONS} suất mỗi lần đặt. Giá sẽ được tính lại khi gửi đơn.
+      </p>
+    </section>
+  );
+}

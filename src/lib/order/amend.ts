@@ -6,7 +6,14 @@ import { customerIpLimiter, LOOKUP_RATE_LIMITED_MESSAGE } from "@/lib/khach/look
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { publishShopEvent } from "./events";
-import { CUSTOMER_NAME_MAX, MERGEABLE_STATUSES, ORDER_MAX_PORTIONS } from "./place";
+import {
+  checkLinesAvailability,
+  CUSTOMER_NAME_MAX,
+  MERGEABLE_STATUSES,
+  ORDER_MAX_PORTIONS,
+  type AvailabilityLine,
+  type AvailabilityTx,
+} from "./place";
 
 /**
  * Khách sửa hoặc hủy đơn hôm nay của mình (xác thực bằng số điện thoại khớp đơn).
@@ -44,6 +51,9 @@ export type AmendErrorCode =
   | "DELIVERY_POINT_NOT_FOUND"
   | "NO_CHANGES"
   | "NOT_OPEN_FOR_MORE"
+  | "SHOP_LOCKED"
+  | "ITEM_UNAVAILABLE"
+  | "TOO_MANY_PORTIONS"
   | "ORDER_READY"
   | "ORDER_SHIPPED"
   | "ORDER_CANCELLED";
@@ -52,7 +62,11 @@ export type AmendAction = "amend" | "cancel";
 
 const VERB: Record<AmendAction, string> = { amend: "sửa", cancel: "hủy" };
 
-export function amendErrorMessage(code: AmendErrorCode, action: AmendAction = "amend"): string {
+export function amendErrorMessage(
+  code: AmendErrorCode,
+  action: AmendAction = "amend",
+  itemNames: string[] = [],
+): string {
   const verb = VERB[action];
   switch (code) {
     case "RATE_LIMITED":
@@ -75,6 +89,14 @@ export function amendErrorMessage(code: AmendErrorCode, action: AmendAction = "a
       return "Bạn chưa thay đổi gì trong đơn.";
     case "NOT_OPEN_FOR_MORE":
       return "Quán đã đóng nhận đơn, chỉ giảm hoặc bỏ suất được.";
+    case "SHOP_LOCKED":
+      return "Quán đang tạm khóa, chỉ giảm hoặc bỏ suất được.";
+    case "ITEM_UNAVAILABLE":
+      return itemNames.length > 0
+        ? `Món đã hết hoặc không còn bán, không tăng thêm được: ${itemNames.join(", ")}.`
+        : "Có món đã hết hoặc không còn bán, không tăng thêm được.";
+    case "TOO_MANY_PORTIONS":
+      return `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`;
     case "ORDER_READY":
       return `Quán đã làm xong, không ${verb} được.`;
     case "ORDER_SHIPPED":
@@ -84,7 +106,13 @@ export function amendErrorMessage(code: AmendErrorCode, action: AmendAction = "a
   }
 }
 
-export type AmendFailure = { ok: false; code: AmendErrorCode; message: string };
+export type AmendFailure = {
+  ok: false;
+  code: AmendErrorCode;
+  message: string;
+  /** Tên món/suất đã hết hoặc bị ẩn (chỉ có với ITEM_UNAVAILABLE). */
+  itemNames?: string[];
+};
 
 export type AmendResult =
   | {
@@ -124,7 +152,7 @@ export interface CancelOrderInput {
   phone: string;
 }
 
-export interface AmendTx {
+export interface AmendTx extends AvailabilityTx {
   $executeRaw: PrismaClient["$executeRaw"];
   order: Pick<PrismaClient["order"], "findUnique" | "updateMany">;
   orderItem: Pick<PrismaClient["orderItem"], "findMany" | "update" | "delete">;
@@ -147,8 +175,13 @@ export interface AmendDeps {
   ip?: string;
 }
 
-function fail(code: AmendErrorCode, action: AmendAction): AmendFailure {
-  return { ok: false, code, message: amendErrorMessage(code, action) };
+function fail(code: AmendErrorCode, action: AmendAction, itemNames?: string[]): AmendFailure {
+  return {
+    ok: false,
+    code,
+    message: amendErrorMessage(code, action, itemNames),
+    ...(itemNames ? { itemNames } : {}),
+  };
 }
 
 /** Hủy transaction (rollback) và trả lỗi cố định. */
@@ -273,6 +306,7 @@ interface LockedOrder {
   deliveryPointId: string;
   deliveryChanged: boolean;
   deliveryPoint: { name: string };
+  shop: { isLocked: boolean };
   shopMeal: { isOpen: boolean; openAt: Date; closeAt: Date };
 }
 
@@ -318,6 +352,7 @@ async function lockOrder(
       deliveryPointId: true,
       deliveryChanged: true,
       deliveryPoint: { select: { name: true } },
+      shop: { select: { isLocked: true } },
       shopMeal: { select: { isOpen: true, openAt: true, closeAt: true } },
     },
   });
@@ -387,6 +422,58 @@ async function cancelInTx(
   };
 }
 
+/**
+ * Tăng số lượng một dòng giống như đặt thêm: bữa còn mở, quán không bị khóa,
+ * tổng suất của đơn sau khi sửa không quá ORDER_MAX_PORTIONS, và món/suất của
+ * các dòng tăng còn bán (cùng quy tắc với `placeOrder`). Giảm/bỏ/đổi tên/đổi
+ * điểm giao không qua kiểm tra này.
+ */
+async function assertCanAddMore(
+  tx: AmendTx,
+  order: LockedOrder,
+  increased: { setMealId: string | null; dishId: string | null; itemName: string }[],
+  remaining: { quantity: number }[],
+  current: Date,
+): Promise<void> {
+  if (order.shop.isLocked) throw new AmendAbort(fail("SHOP_LOCKED", "amend"));
+  const { isOpen, openAt, closeAt } = order.shopMeal;
+  const open =
+    isOpen && current.getTime() >= openAt.getTime() && current.getTime() < closeAt.getTime();
+  if (!open) throw new AmendAbort(fail("NOT_OPEN_FOR_MORE", "amend"));
+
+  const portions = remaining.reduce((sum, i) => sum + i.quantity, 0);
+  if (portions > ORDER_MAX_PORTIONS) throw new AmendAbort(fail("TOO_MANY_PORTIONS", "amend"));
+
+  const unavailable: string[] = [];
+  const mark = (name: string) => {
+    if (!unavailable.includes(name)) unavailable.push(name);
+  };
+  // Dòng không còn tham chiếu kiểm được (suất/món đã bị xóa, hoặc suất tự chọn
+  // nhiều món không lưu id từng món) thì coi như không còn bán.
+  const checkable: { line: AvailabilityLine; itemName: string }[] = [];
+  for (const item of increased) {
+    if (item.setMealId) {
+      checkable.push({ line: { kind: "set", setMealId: item.setMealId }, itemName: item.itemName });
+    } else if (item.dishId) {
+      checkable.push({ line: { kind: "custom", dishIds: [item.dishId] }, itemName: item.itemName });
+    } else {
+      mark(item.itemName);
+    }
+  }
+  const verdicts = await checkLinesAvailability(
+    tx,
+    order.shopId,
+    checkable.map((c) => c.line),
+  );
+  verdicts.forEach((verdict, idx) => {
+    if (verdict === "missing") mark(checkable[idx].itemName);
+    else if (verdict) verdict.forEach(mark);
+  });
+  if (unavailable.length > 0) {
+    throw new AmendAbort(fail("ITEM_UNAVAILABLE", "amend", unavailable));
+  }
+}
+
 async function amendInTx(
   tx: AmendTx,
   input: { code: string; phone: string; changes: ValidChange[]; deliveryPointId: string | null },
@@ -397,7 +484,15 @@ async function amendInTx(
   const items = await tx.orderItem.findMany({
     where: { orderId: order.id },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true, itemName: true, ordererName: true, unitPriceVnd: true, quantity: true },
+    select: {
+      id: true,
+      setMealId: true,
+      dishId: true,
+      itemName: true,
+      ordererName: true,
+      unitPriceVnd: true,
+      quantity: true,
+    },
   });
   const byId = new Map(items.map((i) => [i.id, i]));
   if (input.changes.some((c) => !byId.has(c.itemId))) {
@@ -406,7 +501,7 @@ async function amendInTx(
 
   const parts: string[] = [];
   const writes: { id: string; quantity: number; ordererName: string }[] = [];
-  let increased = false;
+  const increased: typeof items = [];
   for (const item of items) {
     const change = input.changes.find((c) => c.itemId === item.id);
     if (!change) continue;
@@ -420,7 +515,7 @@ async function amendInTx(
     const qtyChanged = change.quantity !== item.quantity;
     const nameChanged = name !== item.ordererName;
     if (!qtyChanged && !nameChanged) continue;
-    if (change.quantity > item.quantity) increased = true;
+    if (change.quantity > item.quantity) increased.push(item);
     if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
     if (nameChanged) parts.push(`Đổi tên ${item.itemName}: ${item.ordererName} → ${name}`);
     writes.push({ id: item.id, quantity: change.quantity, ordererName: name });
@@ -438,14 +533,7 @@ async function amendInTx(
     return cancelInTx(tx, order, current, clip(`Khách bỏ hết suất, đơn bị hủy. ${parts.join("; ")}`));
   }
 
-  if (increased) {
-    const { isOpen, openAt, closeAt } = order.shopMeal;
-    const open =
-      isOpen &&
-      current.getTime() >= openAt.getTime() &&
-      current.getTime() < closeAt.getTime();
-    if (!open) throw new AmendAbort(fail("NOT_OPEN_FOR_MORE", "amend"));
-  }
+  if (increased.length > 0) await assertCanAddMore(tx, order, increased, remaining, current);
 
   let moved: { id: string; name: string } | null = null;
   if (input.deliveryPointId && input.deliveryPointId !== order.deliveryPointId) {
@@ -536,7 +624,7 @@ async function run(
     }
     return result;
   } catch (err) {
-    if (err instanceof AmendAbort) return fail(err.failure.code, action);
+    if (err instanceof AmendAbort) return fail(err.failure.code, action, err.failure.itemNames);
     throw err;
   }
 }

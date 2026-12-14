@@ -6,6 +6,7 @@ import {
   type AmendDb,
   type AmendDeps,
 } from "@/lib/order/amend";
+import { ORDER_MAX_PORTIONS } from "@/lib/order/place";
 import { subscribeShopEvents, type ShopEvent } from "@/lib/order/events";
 import { advanceOrderStatus, type AdvanceStatusDb } from "@/lib/order/status";
 
@@ -27,13 +28,26 @@ interface Order {
 interface Item {
   id: string;
   orderId: string;
+  setMealId: string | null;
+  dishId: string | null;
   ordererName: string;
   itemName: string;
   unitPriceVnd: number;
   quantity: number;
   createdAt: Date;
 }
+interface Dish {
+  id: string;
+  shopId: string;
+  name: string;
+  priceVnd: number;
+  isAvailable: boolean;
+  isHidden: boolean;
+}
 interface State {
+  shopLocked: boolean;
+  dishes: Dish[];
+  setMeals: (Omit<Dish, "shopId"> & { shopId: string; dishIds: string[] })[];
   shopMeals: { id: string; serviceDate: Date; isOpen: boolean; openAt: Date; closeAt: Date }[];
   deliveryPoints: { id: string; name: string; isHidden: boolean }[];
   orders: Order[];
@@ -63,12 +77,14 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
   };
   const rows: Item[] = (
     items ?? [
-      { id: "i1", ordererName: "An", itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 2 },
-      { id: "i2", ordererName: "An", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 1 },
+      { id: "i1", ordererName: "An", itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 2, setMealId: "set1" },
+      { id: "i2", ordererName: "An", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 1, dishId: "ca" },
     ]
   ).map((i, idx) => ({
     id: `i${idx + 1}`,
     orderId: order.id,
+    setMealId: null,
+    dishId: null,
     ordererName: "An",
     itemName: "Suất",
     unitPriceVnd: 10000,
@@ -78,6 +94,23 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
   }));
   if (!over.totalVnd) order.totalVnd = rows.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0);
   return {
+    shopLocked: false,
+    dishes: [
+      { id: "com", shopId: "shop1", name: "Cơm", priceVnd: 10000, isAvailable: true, isHidden: false },
+      { id: "thit", shopId: "shop1", name: "Thịt kho", priceVnd: 25000, isAvailable: true, isHidden: false },
+      { id: "ca", shopId: "shop1", name: "Suất cá", priceVnd: 45000, isAvailable: true, isHidden: false },
+    ],
+    setMeals: [
+      {
+        id: "set1",
+        shopId: "shop1",
+        name: "Suất thịt kho",
+        priceVnd: 39000,
+        isAvailable: true,
+        isHidden: false,
+        dishIds: ["com", "thit"],
+      },
+    ],
     shopMeals: [
       {
         id: "sm1",
@@ -114,7 +147,12 @@ function fakeDb(state: State, hooks: Hooks = {}): AmendDb {
     const pickOrder = (o: Order) => {
       const sm = s.shopMeals.find((m) => m.id === o.shopMealId)!;
       const dp = s.deliveryPoints.find((d) => d.id === o.deliveryPointId)!;
-      return { ...o, shopMeal: { ...sm }, deliveryPoint: { name: dp.name } };
+      return {
+        ...o,
+        shop: { isLocked: s.shopLocked },
+        shopMeal: { ...sm },
+        deliveryPoint: { name: dp.name },
+      };
     };
     return {
       $executeRaw: async (_strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -172,6 +210,19 @@ function fakeDb(state: State, hooks: Hooks = {}): AmendDb {
           const idx = s.items.findIndex((x) => x.id === where.id);
           return s.items.splice(idx, 1)[0];
         },
+      },
+      setMeal: {
+        findMany: async ({ where }: { where: { id: { in: string[] }; shopId: string } }) =>
+          s.setMeals
+            .filter((m) => where.id.in.includes(m.id) && m.shopId === where.shopId)
+            .map((m) => ({
+              ...m,
+              items: m.dishIds.map((id) => ({ dish: { ...s.dishes.find((d) => d.id === id)! } })),
+            })),
+      },
+      dish: {
+        findMany: async ({ where }: { where: { id: { in: string[] }; shopId: string } }) =>
+          s.dishes.filter((d) => where.id.in.includes(d.id) && d.shopId === where.shopId),
       },
       deliveryPoint: {
         findUnique: async ({ where }: { where: { id: string } }) =>
@@ -418,6 +469,158 @@ describe("amendOrder", () => {
       d,
     );
     expect(down).toMatchObject({ ok: true, totalVnd: 75000 });
+  });
+
+  describe("tăng suất chỉ khi món còn bán (cùng quy tắc với placeOrder)", () => {
+    const base = { code: "ABCD2345", phone: PHONE };
+
+    it("suất bị ẩn hoặc hết: tăng bị từ chối kèm tên, giảm/đổi tên/đổi điểm giao vẫn được", async () => {
+      for (const flag of [{ isHidden: true }, { isAvailable: false }]) {
+        const state = seed();
+        Object.assign(state.setMeals[0], flag);
+        const d = deps(state);
+        const up = await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d);
+        expect(up).toEqual({
+          ok: false,
+          code: "ITEM_UNAVAILABLE",
+          message: "Món đã hết hoặc không còn bán, không tăng thêm được: Suất thịt kho.",
+          itemNames: ["Suất thịt kho"],
+        });
+        expect(state.items[0].quantity).toBe(2);
+        expect(state.orders[0].editedAt).toBeNull();
+
+        const down = await amendOrder(
+          {
+            ...base,
+            items: [{ itemId: "i1", quantity: 1, ordererName: "Ánh" }],
+            deliveryPointId: "dp2",
+          },
+          d,
+        );
+        expect(down).toMatchObject({ ok: true, totalVnd: 75000, deliveryChanged: true });
+        expect(state.items[0]).toMatchObject({ quantity: 1, ordererName: "Ánh" });
+      }
+    });
+
+    it("món trong suất hết: tăng bị từ chối với tên món", async () => {
+      const state = seed();
+      state.dishes.find((x) => x.id === "thit")!.isAvailable = false;
+      const r = await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, deps(state));
+      expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Thịt kho"] });
+    });
+
+    it("món lẻ bị ẩn: tăng bị từ chối; món lẻ còn bán thì tăng được", async () => {
+      const state = seed();
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, d),
+      ).toMatchObject({ ok: true, totalVnd: 2 * 35000 + 2 * 40000 });
+      state.dishes.find((x) => x.id === "ca")!.isHidden = true;
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 3 }] }, d),
+      ).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Suất cá"] });
+      // Món của dòng khác bị ẩn không chặn việc tăng dòng còn bán.
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
+      ).toMatchObject({ ok: true });
+    });
+
+    it("suất đã bị xóa hoặc suất tự chọn nhiều món (không lưu id): không tăng được, giảm được", async () => {
+      const state = seed({}, [
+        { ordererName: "An", itemName: "Suất tự chọn: Cơm + Thịt kho", unitPriceVnd: 35000, quantity: 2 },
+      ]);
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
+      ).toMatchObject({
+        ok: false,
+        code: "ITEM_UNAVAILABLE",
+        itemNames: ["Suất tự chọn: Cơm + Thịt kho"],
+      });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1 }] }, d),
+      ).toMatchObject({ ok: true, totalVnd: 35000 });
+    });
+
+    it("suất thuộc quán khác (dữ liệu lệch): coi như không còn bán", async () => {
+      const state = seed();
+      state.setMeals[0].shopId = "shop2";
+      const r = await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, deps(state));
+      expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Suất thịt kho"] });
+    });
+
+    it("quán bị khóa: không tăng được, giảm và hủy vẫn được", async () => {
+      const state = seed();
+      state.shopLocked = true;
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
+      ).toMatchObject({
+        ok: false,
+        code: "SHOP_LOCKED",
+        message: "Quán đang tạm khóa, chỉ giảm hoặc bỏ suất được.",
+      });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1 }] }, d),
+      ).toMatchObject({ ok: true });
+      expect(await cancelOrder(base, d)).toMatchObject({ ok: true, status: "CANCELLED" });
+    });
+  });
+
+  describe(`tổng suất của đơn sau khi tăng không quá ${ORDER_MAX_PORTIONS}`, () => {
+    const base = { code: "ABCD2345", phone: PHONE };
+
+    it("tăng làm đơn vượt giới hạn thì từ chối; đúng bằng giới hạn thì được", async () => {
+      // i1 = 2, i2 = 1 → tăng i1 lên 50 thì đơn có 51 suất.
+      const state = seed();
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: ORDER_MAX_PORTIONS }] }, d),
+      ).toEqual({
+        ok: false,
+        code: "TOO_MANY_PORTIONS",
+        message: `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`,
+      });
+      expect(state.items[0].quantity).toBe(2);
+      expect(
+        await amendOrder(
+          { ...base, items: [{ itemId: "i1", quantity: ORDER_MAX_PORTIONS - 1 }] },
+          d,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(state.items.reduce((sum, i) => sum + i.quantity, 0)).toBe(ORDER_MAX_PORTIONS);
+    });
+
+    it("tăng dòng này và giảm dòng khác: tính theo tổng sau khi sửa", async () => {
+      const state = seed({}, [
+        { ordererName: "An", itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 30, setMealId: "set1" },
+        { ordererName: "Bình", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 20, dishId: "ca" },
+      ]);
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 31 }] }, d),
+      ).toMatchObject({ code: "TOO_MANY_PORTIONS" });
+      expect(
+        await amendOrder(
+          { ...base, items: [{ itemId: "i1", quantity: 35 }, { itemId: "i2", quantity: 15 }] },
+          d,
+        ),
+      ).toMatchObject({ ok: true });
+    });
+
+    it("đơn gộp đã quá giới hạn: giảm vẫn được, tăng thì không", async () => {
+      const state = seed({}, [
+        { ordererName: "An", itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 40, setMealId: "set1" },
+        { ordererName: "Bình", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 30, dishId: "ca" },
+      ]);
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 29 }] }, d),
+      ).toMatchObject({ ok: true });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 30 }] }, d),
+      ).toMatchObject({ code: "TOO_MANY_PORTIONS" });
+    });
   });
 
   it("dùng chung giới hạn IP: hết lượt thì từ chối trước khi đọc DB", async () => {

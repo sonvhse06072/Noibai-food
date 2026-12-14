@@ -7,7 +7,7 @@ import { createRequestRateLimiter } from "@/lib/auth/ratelimit";
 import { prisma } from "@/lib/db";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { amendOrder, cancelOrder, type AmendDeps } from "@/lib/order/amend";
-import { placeOrder } from "@/lib/order/place";
+import { ORDER_MAX_PORTIONS, placeOrder } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 
@@ -229,6 +229,87 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
       expect(row.totalVnd).toBe(row.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0));
       expect(row.totalVnd).toBe(60000);
     }
+  });
+
+  it("suất bị ẩn hoặc món hết: tăng bị từ chối, giảm vẫn được", async () => {
+    const hide = [
+      {
+        name: "suất bị ẩn",
+        on: () => prisma.setMeal.update({ where: { id: ids.set }, data: { isHidden: true } }),
+        off: () => prisma.setMeal.update({ where: { id: ids.set }, data: { isHidden: false } }),
+        names: ["Suất cơm"],
+      },
+      {
+        name: "món trong suất hết",
+        on: () => prisma.dish.update({ where: { id: ids.rice }, data: { isAvailable: false } }),
+        off: () => prisma.dish.update({ where: { id: ids.rice }, data: { isAvailable: true } }),
+        names: ["Cơm"],
+      },
+    ];
+    for (const c of hide) {
+      const phone = newPhone();
+      const placed = await place(phone, "An", 2);
+      const [item] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+      await c.on();
+      try {
+        const up = await amendOrder(
+          { code: placed.code, phone, items: [{ itemId: item.id, quantity: 3 }] },
+          deps,
+        );
+        expect(up, c.name).toMatchObject({
+          ok: false,
+          code: "ITEM_UNAVAILABLE",
+          itemNames: c.names,
+        });
+        let row = await prisma.order.findUniqueOrThrow({
+          where: { id: placed.orderId },
+          include: { items: true },
+        });
+        expect(row.items[0].quantity).toBe(2);
+        expect(row.totalVnd).toBe(60000);
+        expect(row.editedAt).toBeNull();
+
+        const down = await amendOrder(
+          { code: placed.code, phone, items: [{ itemId: item.id, quantity: 1 }] },
+          deps,
+        );
+        expect(down, c.name).toMatchObject({ ok: true, totalVnd: 30000 });
+        row = await prisma.order.findUniqueOrThrow({
+          where: { id: placed.orderId },
+          include: { items: true },
+        });
+        expect(row.items[0].quantity).toBe(1);
+        expect(row.totalVnd).toBe(30000);
+      } finally {
+        await c.off();
+      }
+    }
+  });
+
+  it(`tăng làm đơn quá ${ORDER_MAX_PORTIONS} suất thì từ chối`, async () => {
+    const phone = newPhone();
+    const placed = await place(phone, "An", 2);
+    const [item] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+    const r = await amendOrder(
+      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS }] },
+      deps,
+    );
+    expect(r).toMatchObject({ ok: true });
+    await place(phone, "Bình", 1);
+    const again = await amendOrder(
+      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS }] },
+      deps,
+    );
+    expect(again).toMatchObject({ ok: false, code: "NO_CHANGES" });
+    const rows = await prisma.orderItem.findMany({
+      where: { orderId: placed.orderId },
+      orderBy: { createdAt: "asc" },
+    });
+    const bump = await amendOrder(
+      { code: placed.code, phone, items: [{ itemId: rows[1].id, quantity: 2 }] },
+      deps,
+    );
+    expect(bump).toMatchObject({ ok: false, code: "TOO_MANY_PORTIONS" });
   });
 
   it("số điện thoại khác không hủy được; bỏ hết suất thì CANCELLED", async () => {

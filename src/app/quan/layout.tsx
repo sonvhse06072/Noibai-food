@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { logoutAction } from "@/app/dang-nhap/actions";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
+import { countUnseenOrders } from "@/lib/quan/orders";
 import { getShopMealStatus } from "@/lib/quan/shop-meal";
 import { MealToggle } from "./meal-toggle";
 import { QuanTabs } from "./quan-tabs";
@@ -16,7 +17,9 @@ export const dynamic = "force-dynamic";
 export default async function SellerLayout({ children }: { children: ReactNode }) {
   const session = await requireRolePage("SELLER");
   const shopId = session.user.shopId;
-  const status = shopId ? await getShopMealStatus(shopId) : null;
+  const [status, unseenOrders] = shopId
+    ? await Promise.all([getShopMealStatus(shopId), countUnseenOrders(shopId)])
+    : [null, 0];
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-md flex-col bg-stone-50">
@@ -47,7 +50,7 @@ export default async function SellerLayout({ children }: { children: ReactNode }
           </form>
         </div>
       </header>
-      <QuanTabs />
+      <QuanTabs unseenOrders={unseenOrders} />
       <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
     </div>
   );

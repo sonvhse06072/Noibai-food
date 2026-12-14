@@ -1,0 +1,567 @@
+import { OrderStatus, type PrismaClient } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import type { RequestRateLimiter } from "@/lib/auth/ratelimit";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
+import { customerIpLimiter, LOOKUP_RATE_LIMITED_MESSAGE } from "@/lib/khach/lookup";
+import { validatePhone } from "@/lib/phone";
+import { vnServiceDate } from "@/lib/quan/shop-meal";
+import { publishShopEvent } from "./events";
+import { CUSTOMER_NAME_MAX, MERGEABLE_STATUSES, ORDER_MAX_PORTIONS } from "./place";
+
+/**
+ * Khách sửa hoặc hủy đơn hôm nay của mình (xác thực bằng số điện thoại khớp đơn).
+ *
+ * - Mọi kiểm tra và mọi lần ghi nằm trong một transaction, lấy cùng advisory
+ *   lock (ShopMeal, số điện thoại) như `placeOrder`, nên lần đặt thêm (gộp đơn)
+ *   và lần sửa/hủy cùng số không ghi đè nhau.
+ * - Trạng thái NEW/COOKING được kiểm bằng update có điều kiện (`updateMany`
+ *   với `status IN (NEW, COOKING)`): nếu quán vừa bấm "Làm xong" thì count = 0,
+ *   transaction rollback và khách nhận thông báo tiếng Việt. Ngược lại, lần bấm
+ *   của quán chạy sau và thấy đơn đã hủy (STATUS_MISMATCH).
+ * - Giá từng suất giữ nguyên (`unitPriceVnd`); tổng tiền tính lại từ các suất còn lại.
+ * - Bỏ hết suất thì đơn thành CANCELLED. Thêm suất mới không xử lý ở đây:
+ *   khách đặt mới qua `placeOrder` (sẽ được gộp vào đơn).
+ * - Sự kiện SSE cho quán chỉ phát sau khi transaction đã commit.
+ */
+
+export const EDITABLE_STATUSES = MERGEABLE_STATUSES;
+
+export const NOTIFICATION_ORDER_AMENDED = "ORDER_AMENDED";
+export const NOTIFICATION_ORDER_CANCELLED = "ORDER_CANCELLED";
+
+/** Độ dài tối đa của chuỗi tóm tắt thay đổi lưu trên đơn. */
+export const CHANGE_SUMMARY_MAX = 500;
+const MAX_ITEM_CHANGES = 100;
+
+export type AmendErrorCode =
+  | "RATE_LIMITED"
+  | "INVALID_INPUT"
+  | "INVALID_PHONE"
+  | "INVALID_NAME"
+  | "INVALID_QUANTITY"
+  | "ORDER_NOT_FOUND"
+  | "ITEM_NOT_FOUND"
+  | "DELIVERY_POINT_NOT_FOUND"
+  | "NO_CHANGES"
+  | "NOT_OPEN_FOR_MORE"
+  | "ORDER_READY"
+  | "ORDER_SHIPPED"
+  | "ORDER_CANCELLED";
+
+export type AmendAction = "amend" | "cancel";
+
+const VERB: Record<AmendAction, string> = { amend: "sửa", cancel: "hủy" };
+
+export function amendErrorMessage(code: AmendErrorCode, action: AmendAction = "amend"): string {
+  const verb = VERB[action];
+  switch (code) {
+    case "RATE_LIMITED":
+      return LOOKUP_RATE_LIMITED_MESSAGE;
+    case "INVALID_INPUT":
+      return "Yêu cầu không hợp lệ.";
+    case "INVALID_PHONE":
+      return "Số điện thoại không hợp lệ. Vui lòng nhập 10 chữ số, bắt đầu bằng 0.";
+    case "INVALID_NAME":
+      return `Vui lòng nhập tên người đặt (tối đa ${CUSTOMER_NAME_MAX} ký tự).`;
+    case "INVALID_QUANTITY":
+      return `Số lượng mỗi suất từ 0 đến ${ORDER_MAX_PORTIONS}.`;
+    case "ORDER_NOT_FOUND":
+      return "Không tìm thấy đơn hôm nay của số điện thoại này.";
+    case "ITEM_NOT_FOUND":
+      return "Có suất không thuộc đơn này. Vui lòng tải lại đơn.";
+    case "DELIVERY_POINT_NOT_FOUND":
+      return "Điểm giao không hợp lệ.";
+    case "NO_CHANGES":
+      return "Bạn chưa thay đổi gì trong đơn.";
+    case "NOT_OPEN_FOR_MORE":
+      return "Quán đã đóng nhận đơn, chỉ giảm hoặc bỏ suất được.";
+    case "ORDER_READY":
+      return `Quán đã làm xong, không ${verb} được.`;
+    case "ORDER_SHIPPED":
+      return `Đơn đã giao ship, không ${verb} được.`;
+    case "ORDER_CANCELLED":
+      return `Đơn đã bị hủy, không ${verb} được.`;
+  }
+}
+
+export type AmendFailure = { ok: false; code: AmendErrorCode; message: string };
+
+export type AmendResult =
+  | {
+      ok: true;
+      orderId: string;
+      code: string;
+      shopId: string;
+      status: OrderStatus;
+      /** true khi đơn bị hủy (khách bấm Hủy hoặc bỏ hết suất). */
+      cancelled: boolean;
+      totalVnd: number;
+      deliveryChanged: boolean;
+      summary: string;
+    }
+  | AmendFailure;
+
+export interface AmendItemChange {
+  /** id của OrderItem trong đơn. */
+  itemId: string;
+  /** Số lượng mới; 0 là bỏ suất. */
+  quantity: number;
+  /** Tên người đặt mới cho suất này (bỏ trống thì giữ nguyên). */
+  ordererName?: string;
+}
+
+export interface AmendOrderInput {
+  /** Mã đơn khách thấy khi tra cứu. */
+  code: string;
+  phone: string;
+  /** Chỉ các suất cần đổi; suất không nhắc tới giữ nguyên. */
+  items?: AmendItemChange[];
+  deliveryPointId?: string;
+}
+
+export interface CancelOrderInput {
+  code: string;
+  phone: string;
+}
+
+export interface AmendTx {
+  $executeRaw: PrismaClient["$executeRaw"];
+  order: Pick<PrismaClient["order"], "findUnique" | "updateMany">;
+  orderItem: Pick<PrismaClient["orderItem"], "findMany" | "update" | "delete">;
+  deliveryPoint: Pick<PrismaClient["deliveryPoint"], "findUnique">;
+  notification: Pick<PrismaClient["notification"], "create">;
+}
+
+export interface AmendDb {
+  $transaction<T>(
+    fn: (tx: AmendTx) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
+  ): Promise<T>;
+}
+
+export interface AmendDeps {
+  db?: AmendDb;
+  now?: () => Date;
+  /** Giới hạn theo IP; mặc định dùng chung với tra cứu đơn. */
+  limiter?: RequestRateLimiter;
+  ip?: string;
+}
+
+function fail(code: AmendErrorCode, action: AmendAction): AmendFailure {
+  return { ok: false, code, message: amendErrorMessage(code, action) };
+}
+
+/** Hủy transaction (rollback) và trả lỗi cố định. */
+class AmendAbort extends Error {
+  constructor(public readonly failure: AmendFailure) {
+    super(failure.code);
+  }
+}
+
+function lockedCode(status: OrderStatus): AmendErrorCode {
+  if (status === OrderStatus.CANCELLED) return "ORDER_CANCELLED";
+  if (status === OrderStatus.SHIPPED) return "ORDER_SHIPPED";
+  return "ORDER_READY";
+}
+
+function isEditable(status: OrderStatus): boolean {
+  return EDITABLE_STATUSES.includes(status);
+}
+
+function cleanId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
+}
+
+function cleanCode(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const code = value.trim().toUpperCase();
+  return /^[A-Z0-9]{1,32}$/.test(code) ? code : null;
+}
+
+function cleanName(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function clip(summary: string): string {
+  return summary.length <= CHANGE_SUMMARY_MAX
+    ? summary
+    : `${summary.slice(0, CHANGE_SUMMARY_MAX - 1)}…`;
+}
+
+function vnd(value: number): string {
+  return `${value.toLocaleString("vi-VN")} đ`;
+}
+
+interface ValidChange {
+  itemId: string;
+  quantity: number;
+  ordererName: string | null;
+}
+
+type Validated<T> = { ok: true; data: T } | AmendFailure;
+
+function validateBase(
+  raw: { code?: unknown; phone?: unknown },
+  action: AmendAction,
+): Validated<{ code: string; phone: string }> {
+  const code = cleanCode(raw.code);
+  if (!code) return fail("INVALID_INPUT", action);
+  if (typeof raw.phone !== "string") return fail("INVALID_PHONE", action);
+  const phone = validatePhone(raw.phone);
+  if (!phone.ok) return fail("INVALID_PHONE", action);
+  return { ok: true, data: { code, phone: phone.phone } };
+}
+
+function validateAmend(
+  raw: AmendOrderInput,
+): Validated<{ code: string; phone: string; changes: ValidChange[]; deliveryPointId: string | null }> {
+  const input = (raw ?? {}) as Partial<Record<keyof AmendOrderInput, unknown>>;
+  const base = validateBase(input, "amend");
+  if (!base.ok) return base;
+
+  let deliveryPointId: string | null = null;
+  if (input.deliveryPointId !== undefined && input.deliveryPointId !== null) {
+    deliveryPointId = cleanId(input.deliveryPointId);
+    if (!deliveryPointId) return fail("INVALID_INPUT", "amend");
+  }
+
+  const changes: ValidChange[] = [];
+  if (input.items !== undefined && input.items !== null) {
+    if (!Array.isArray(input.items) || input.items.length > MAX_ITEM_CHANGES) {
+      return fail("INVALID_INPUT", "amend");
+    }
+    for (const rawItem of input.items as unknown[]) {
+      if (!rawItem || typeof rawItem !== "object") return fail("INVALID_INPUT", "amend");
+      const item = rawItem as Record<string, unknown>;
+      const itemId = cleanId(item.itemId);
+      if (!itemId || changes.some((c) => c.itemId === itemId)) {
+        return fail("INVALID_INPUT", "amend");
+      }
+      const quantity = item.quantity;
+      if (
+        typeof quantity !== "number" ||
+        !Number.isInteger(quantity) ||
+        quantity < 0 ||
+        quantity > ORDER_MAX_PORTIONS
+      ) {
+        return fail("INVALID_QUANTITY", "amend");
+      }
+      let ordererName: string | null = null;
+      if (item.ordererName !== undefined && item.ordererName !== null) {
+        if (typeof item.ordererName !== "string") return fail("INVALID_NAME", "amend");
+        ordererName = cleanName(item.ordererName);
+        if (!ordererName || ordererName.length > CUSTOMER_NAME_MAX) {
+          return fail("INVALID_NAME", "amend");
+        }
+      }
+      changes.push({ itemId, quantity, ordererName });
+    }
+  }
+
+  if (changes.length === 0 && !deliveryPointId) return fail("NO_CHANGES", "amend");
+  return { ok: true, data: { ...base.data, changes, deliveryPointId } };
+}
+
+interface LockedOrder {
+  id: string;
+  code: string;
+  shopId: string;
+  status: OrderStatus;
+  totalVnd: number;
+  deliveryPointId: string;
+  deliveryChanged: boolean;
+  deliveryPoint: { name: string };
+  shopMeal: { isOpen: boolean; openAt: Date; closeAt: Date };
+}
+
+/**
+ * Tìm đơn hôm nay đúng số điện thoại, lấy advisory lock (ShopMeal, số) như
+ * `placeOrder`, rồi đọc lại đơn sau khi có khóa. Không lộ việc mã đơn tồn tại
+ * với số khác: mọi trường hợp không khớp đều là ORDER_NOT_FOUND.
+ */
+async function lockOrder(
+  tx: AmendTx,
+  code: string,
+  phone: string,
+  current: Date,
+  action: AmendAction,
+): Promise<LockedOrder> {
+  const found = await tx.order.findUnique({
+    where: { code },
+    select: {
+      id: true,
+      shopMealId: true,
+      phoneNormalized: true,
+      shopMeal: { select: { serviceDate: true } },
+    },
+  });
+  if (
+    !found ||
+    found.phoneNormalized !== phone ||
+    found.shopMeal.serviceDate.getTime() !== vnServiceDate(current).getTime()
+  ) {
+    throw new AmendAbort(fail("ORDER_NOT_FOUND", action));
+  }
+
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${found.shopMealId}), hashtext(${phone}))`;
+
+  const order = await tx.order.findUnique({
+    where: { id: found.id },
+    select: {
+      id: true,
+      code: true,
+      shopId: true,
+      status: true,
+      totalVnd: true,
+      deliveryPointId: true,
+      deliveryChanged: true,
+      deliveryPoint: { select: { name: true } },
+      shopMeal: { select: { isOpen: true, openAt: true, closeAt: true } },
+    },
+  });
+  if (!order) throw new AmendAbort(fail("ORDER_NOT_FOUND", action));
+  if (!isEditable(order.status)) throw new AmendAbort(fail(lockedCode(order.status), action));
+  return order;
+}
+
+/**
+ * Ghi có điều kiện: chỉ khi đơn vẫn ở NEW/COOKING. Thua tranh chấp (quán vừa
+ * đổi trạng thái) thì đọc trạng thái mới và hủy transaction với lỗi tiếng Việt.
+ */
+async function conditionalUpdate(
+  tx: AmendTx,
+  orderId: string,
+  data: {
+    status?: OrderStatus;
+    totalVnd?: number;
+    deliveryPointId?: string;
+    deliveryChanged?: boolean;
+    editedAt: Date;
+    lastChangeSummary: string;
+  },
+  action: AmendAction,
+): Promise<void> {
+  const { count } = await tx.order.updateMany({
+    where: { id: orderId, status: { in: [...EDITABLE_STATUSES] } },
+    data,
+  });
+  if (count === 1) return;
+  const now = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+  if (!now) throw new AmendAbort(fail("ORDER_NOT_FOUND", action));
+  throw new AmendAbort(fail(lockedCode(now.status), action));
+}
+
+async function cancelInTx(
+  tx: AmendTx,
+  order: LockedOrder,
+  current: Date,
+  summary: string,
+): Promise<AmendResult> {
+  await conditionalUpdate(
+    tx,
+    order.id,
+    { status: OrderStatus.CANCELLED, editedAt: current, lastChangeSummary: summary },
+    "cancel",
+  );
+  await tx.notification.create({
+    data: {
+      shopId: order.shopId,
+      orderId: order.id,
+      type: NOTIFICATION_ORDER_CANCELLED,
+      title: `Đơn ${order.code} bị khách hủy`,
+      body: summary,
+    },
+  });
+  return {
+    ok: true,
+    orderId: order.id,
+    code: order.code,
+    shopId: order.shopId,
+    status: OrderStatus.CANCELLED,
+    cancelled: true,
+    totalVnd: order.totalVnd,
+    deliveryChanged: order.deliveryChanged,
+    summary,
+  };
+}
+
+async function amendInTx(
+  tx: AmendTx,
+  input: { code: string; phone: string; changes: ValidChange[]; deliveryPointId: string | null },
+  current: Date,
+): Promise<AmendResult> {
+  const order = await lockOrder(tx, input.code, input.phone, current, "amend");
+
+  const items = await tx.orderItem.findMany({
+    where: { orderId: order.id },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, itemName: true, ordererName: true, unitPriceVnd: true, quantity: true },
+  });
+  const byId = new Map(items.map((i) => [i.id, i]));
+  if (input.changes.some((c) => !byId.has(c.itemId))) {
+    throw new AmendAbort(fail("ITEM_NOT_FOUND", "amend"));
+  }
+
+  const parts: string[] = [];
+  const writes: { id: string; quantity: number; ordererName: string }[] = [];
+  let increased = false;
+  for (const item of items) {
+    const change = input.changes.find((c) => c.itemId === item.id);
+    if (!change) continue;
+    const label = `${item.itemName} (${item.ordererName})`;
+    const name = change.ordererName ?? item.ordererName;
+    if (change.quantity === 0) {
+      parts.push(`Bỏ ${item.quantity} ${label}`);
+      writes.push({ id: item.id, quantity: 0, ordererName: name });
+      continue;
+    }
+    const qtyChanged = change.quantity !== item.quantity;
+    const nameChanged = name !== item.ordererName;
+    if (!qtyChanged && !nameChanged) continue;
+    if (change.quantity > item.quantity) increased = true;
+    if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
+    if (nameChanged) parts.push(`Đổi tên ${item.itemName}: ${item.ordererName} → ${name}`);
+    writes.push({ id: item.id, quantity: change.quantity, ordererName: name });
+  }
+
+  const remaining = items
+    .map((item) => {
+      const w = writes.find((x) => x.id === item.id);
+      return w ? { ...item, quantity: w.quantity } : item;
+    })
+    .filter((item) => item.quantity > 0);
+
+  if (remaining.length === 0) {
+    // Bỏ hết suất: hủy đơn (giữ lại các dòng để quán thấy đơn đã có gì).
+    return cancelInTx(tx, order, current, clip(`Khách bỏ hết suất, đơn bị hủy. ${parts.join("; ")}`));
+  }
+
+  if (increased) {
+    const { isOpen, openAt, closeAt } = order.shopMeal;
+    const open =
+      isOpen &&
+      current.getTime() >= openAt.getTime() &&
+      current.getTime() < closeAt.getTime();
+    if (!open) throw new AmendAbort(fail("NOT_OPEN_FOR_MORE", "amend"));
+  }
+
+  let moved: { id: string; name: string } | null = null;
+  if (input.deliveryPointId && input.deliveryPointId !== order.deliveryPointId) {
+    const dp = await tx.deliveryPoint.findUnique({
+      where: { id: input.deliveryPointId },
+      select: { id: true, name: true, isHidden: true },
+    });
+    if (!dp || dp.isHidden) throw new AmendAbort(fail("DELIVERY_POINT_NOT_FOUND", "amend"));
+    moved = { id: dp.id, name: dp.name };
+    parts.push(`Đổi điểm giao: ${order.deliveryPoint.name} → ${dp.name}`);
+  }
+
+  if (parts.length === 0) throw new AmendAbort(fail("NO_CHANGES", "amend"));
+
+  const totalVnd = remaining.reduce((sum, i) => sum + i.unitPriceVnd * i.quantity, 0);
+  if (!Number.isSafeInteger(totalVnd) || totalVnd < 0) throw new Error("Tổng tiền không hợp lệ");
+  if (totalVnd !== order.totalVnd) {
+    parts.push(`Tổng tiền: ${vnd(order.totalVnd)} → ${vnd(totalVnd)}`);
+  }
+  const summary = clip(parts.join("; "));
+  const deliveryChanged = moved ? true : order.deliveryChanged;
+
+  await conditionalUpdate(
+    tx,
+    order.id,
+    {
+      totalVnd,
+      ...(moved ? { deliveryPointId: moved.id, deliveryChanged: true } : {}),
+      editedAt: current,
+      lastChangeSummary: summary,
+    },
+    "amend",
+  );
+
+  for (const w of writes) {
+    if (w.quantity === 0) {
+      await tx.orderItem.delete({ where: { id: w.id } });
+    } else {
+      await tx.orderItem.update({
+        where: { id: w.id },
+        data: { quantity: w.quantity, ordererName: w.ordererName },
+      });
+    }
+  }
+
+  await tx.notification.create({
+    data: {
+      shopId: order.shopId,
+      orderId: order.id,
+      type: NOTIFICATION_ORDER_AMENDED,
+      title: `Đơn ${order.code} được khách sửa`,
+      body: summary,
+    },
+  });
+
+  return {
+    ok: true,
+    orderId: order.id,
+    code: order.code,
+    shopId: order.shopId,
+    status: order.status,
+    cancelled: false,
+    totalVnd,
+    deliveryChanged,
+    summary,
+  };
+}
+
+async function run(
+  action: AmendAction,
+  deps: AmendDeps | undefined,
+  body: (tx: AmendTx, current: Date) => Promise<AmendResult>,
+): Promise<AmendResult> {
+  const db: AmendDb = deps?.db ?? prisma;
+  const current = deps?.now?.() ?? new Date();
+  try {
+    const result = await db.$transaction((tx) => body(tx, current), {
+      maxWait: 10_000,
+      timeout: 15_000,
+    });
+    if (result.ok) {
+      // Đã commit: báo cho trang Đơn của quán đang mở (SSE).
+      publishShopEvent(
+        result.shopId,
+        result.cancelled ? NOTIFICATION_ORDER_CANCELLED : NOTIFICATION_ORDER_AMENDED,
+        result.orderId,
+      );
+    }
+    return result;
+  } catch (err) {
+    if (err instanceof AmendAbort) return fail(err.failure.code, action);
+    throw err;
+  }
+}
+
+function takeLimit(deps: AmendDeps | undefined, action: AmendAction): AmendFailure | null {
+  const limiter = deps?.limiter ?? customerIpLimiter;
+  const now = deps?.now?.() ?? new Date();
+  return limiter.take(deps?.ip ?? DIRECT_CLIENT_KEY, now) ? null : fail("RATE_LIMITED", action);
+}
+
+export async function amendOrder(raw: AmendOrderInput, deps?: AmendDeps): Promise<AmendResult> {
+  const limited = takeLimit(deps, "amend");
+  if (limited) return limited;
+  const validated = validateAmend(raw);
+  if (!validated.ok) return validated;
+  return run("amend", deps, (tx, current) => amendInTx(tx, validated.data, current));
+}
+
+export async function cancelOrder(raw: CancelOrderInput, deps?: AmendDeps): Promise<AmendResult> {
+  const limited = takeLimit(deps, "cancel");
+  if (limited) return limited;
+  const base = validateBase((raw ?? {}) as { code?: unknown; phone?: unknown }, "cancel");
+  if (!base.ok) return base;
+  return run("cancel", deps, async (tx, current) => {
+    const order = await lockOrder(tx, base.data.code, base.data.phone, current, "cancel");
+    return cancelInTx(tx, order, current, "Khách hủy đơn.");
+  });
+}

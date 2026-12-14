@@ -40,9 +40,10 @@ Mật khẩu là giá trị bạn tự đặt trong `.env`. Tài liệu này kh�
 
 Dữ liệu demo dùng trong các bước bên dưới:
 
-- **Cơm Nhà Nội Bài**: món Cơm trắng 5.000 đ, Thịt kho trứng 30.000 đ, Cá rô phi sốt cà chua 35.000 đ, Rau muống xào tỏi 15.000 đ, Canh bí nấu tôm 10.000 đ. Suất mẫu "Suất thịt kho" 45.000 đ (cơm, thịt kho, rau muống, canh bí) và "Suất cá sốt" 50.000 đ (cơm, cá sốt, rau muống).
-- **Bún Phở Sân Bay**: Phở bò tái, Bún chả Hà Nội, Bún bò Huế, Quẩy, Trà đá; suất "Suất phở đầy đủ", "Suất bún chả".
-- **Bếp Xanh Healthy**: Cơm gạo lứt, Ức gà áp chảo, Cá hồi nướng, Salad rau củ, Nước ép cam; suất "Suất ức gà", "Suất cá hồi".
+- **Mức giá**: mỗi quán có 4 mức giá 35.000 đ, 40.000 đ, 45.000 đ, 50.000 đ. Món lẻ không có giá; giá chỉ nằm ở suất mẫu (chọn từ mức giá) và suất tự chọn. Mỗi quán có địa chỉ, số điện thoại (giả) và loại món hiển thị ở trang chủ; mỗi suất mẫu có ảnh.
+- **Cơm Nhà Nội Bài** (loại món: Cơm văn phòng, Món mặn): món Cơm trắng, Thịt kho trứng, Cá rô phi sốt cà chua, Rau muống xào tỏi, Canh bí nấu tôm. Suất mẫu "Suất thịt kho" 45.000 đ (cơm, thịt kho, rau muống, canh bí) và "Suất cá sốt" 50.000 đ (cơm, cá sốt, rau muống).
+- **Bún Phở Sân Bay** (Bún phở, Món nước): Phở bò tái, Bún chả Hà Nội, Bún bò Huế, Quẩy, Trà đá; suất "Suất phở đầy đủ" 50.000 đ, "Suất bún chả" 45.000 đ.
+- **Bếp Xanh Healthy** (Healthy, Salad): Cơm gạo lứt, Ức gà áp chảo, Cá hồi nướng, Salad rau củ, Nước ép cam; suất "Suất ức gà" 40.000 đ, "Suất cá hồi" 50.000 đ.
 - **5 điểm giao** theo thứ tự: Nhà ga T1 - Cổng nhân viên; Nhà ga T2 - Sảnh đến; Khu hàng hóa ALS / NCTS; Tòa nhà điều hành VAECO / VIAGS; Cảng vụ hàng không miền Bắc.
 - **Khung giờ**: bữa trưa 00:00–12:00, bữa tối 12:00–23:59 (giờ Việt Nam). Lúc nạp demo, bữa đang diễn ra được mở sẵn cho cả 3 quán. Nếu test vào ngày khác hoặc đã sang bữa khác, đăng nhập quán và bấm "Nhận đơn trưa" hoặc "Nhận đơn tối" trên thanh trên cùng trước.
 - **Số điện thoại thử**: dùng số giả, ví dụ `0912345678`, `0987654321`, `0901112223`. Số hợp lệ là di động VN 10 số, bắt đầu bằng 03, 05, 07, 08 hoặc 09.
@@ -632,16 +633,16 @@ Tiêu chí: P3.3, P3.12 (phần "không có bước thanh toán")
 **Tiền đề:** Cửa sổ K, trang Cơm Nhà Nội Bài (quán đang nhận đơn), giỏ trống.
 
 **Các bước:**
-1. Mục "Tự chọn suất": tick "Thịt kho trứng" (30.000), "Rau muống xào tỏi" (15.000), "Canh bí nấu tôm" (10.000).
-2. Xem dòng "Giá suất (3 món)", bấm "Thêm vào giỏ".
+1. Mục "Tự chọn suất": tick "Thịt kho trứng", "Rau muống xào tỏi", "Canh bí nấu tôm" (món lẻ không có giá), rồi chọn mức giá 40.000 đ.
+2. Xem giá suất, bấm "Thêm vào giỏ".
 3. Ở "Suất cá sốt", bấm nút "+" (Thêm một suất) cho đến khi ra 5 suất, bấm "Thêm vào giỏ".
 4. Xem "Giỏ hàng" ở cuối trang; tải lại trang (F5).
 5. Bấm "Đặt đơn", nhập số, tên, điểm giao, bấm "Tiếp tục", rồi bấm "Đặt đơn".
 
 **Kết quả mong đợi:**
-- Bước 2: giá suất 55.000 đ (30.000 + 15.000 + 10.000).
-- Bước 4: giỏ có 2 dòng: "Suất tự chọn: …" × 1 và "Suất cá sốt" × 5; "Tổng:" 305.000 đ (55.000 + 5 × 50.000). Tải lại vẫn còn.
-- Bước 5: màn "Xác nhận đơn" liệt kê đủ suất và tổng tiền, ghi "Thanh toán khi nhận hàng."; không có bước thanh toán nào. Đặt xong hiện "Cảm ơn bạn đã đặt đơn!" và tổng 305.000 đ.
+- Bước 2: giá suất 40.000 đ (đúng mức giá đã chọn, không cộng giá món).
+- Bước 4: giỏ có 2 dòng: "Suất tự chọn: …" × 1 và "Suất cá sốt" × 5; "Tổng:" 290.000 đ (40.000 + 5 × 50.000). Tải lại vẫn còn.
+- Bước 5: màn "Xác nhận đơn" liệt kê đủ suất và tổng tiền, ghi "Thanh toán khi nhận hàng."; không có bước thanh toán nào. Đặt xong hiện "Cảm ơn bạn đã đặt đơn!" và tổng 290.000 đ.
 
 - [ ] Đạt
 

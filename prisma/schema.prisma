@@ -87,6 +87,7 @@ model Dish {
   imageUrl    String?
   priceVnd    Int
   isAvailable Boolean  @default(true)
+  isHidden    Boolean  @default(false)
   sortOrder   Int      @default(0)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -96,6 +97,7 @@ model Dish {
 
   @@index([shopId])
   @@index([shopId, isAvailable])
+  @@index([shopId, isHidden])
 }
 
 model SetMeal {
@@ -107,6 +109,7 @@ model SetMeal {
   imageUrl    String?
   priceVnd    Int
   isAvailable Boolean  @default(true)
+  isHidden    Boolean  @default(false)
   sortOrder   Int      @default(0)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -115,6 +118,7 @@ model SetMeal {
   orderItems OrderItem[]
 
   @@index([shopId])
+  @@index([shopId, isHidden])
 }
 
 model SetMealItem {

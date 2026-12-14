@@ -1,0 +1,357 @@
+import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
+import path from "node:path";
+import { MealType, PrismaClient, Role } from "@prisma/client";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import sharp from "sharp";
+import { hashPassword } from "../src/lib/auth/password";
+import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
+
+const PASSWORD = "mat-khau-thu-nghiem-1";
+
+/* ---------- Không cần database ---------- */
+
+test.describe("chặn route món khi chưa đăng nhập", () => {
+  test("các route /quan/mon/* chuyển về /dang-nhap", async ({ page }) => {
+    for (const path of ["/quan/mon", "/quan/mon/them", "/quan/mon/khong-ton-tai/sua"]) {
+      await page.goto(path);
+      await expect(page, path).toHaveURL(/\/dang-nhap$/);
+    }
+  });
+});
+
+/* ---------- Cần database (bỏ qua nếu không có DATABASE_URL) ---------- */
+
+const hasDb = Boolean(process.env.DATABASE_URL);
+const prisma = hasDb ? new PrismaClient() : null;
+
+interface Seller {
+  shopId: string;
+  accountId: string;
+  username: string;
+}
+
+const tag = randomBytes(4).toString("hex");
+let sellerA: Seller;
+let sellerB: Seller;
+let dishB = "";
+let orderedDishA = "";
+let orderId = "";
+let shopMealId = "";
+let deliveryPointId = "";
+const uploadedFiles = new Set<string>();
+
+function recordUploadedImage(imageUrl: string | null) {
+  if (!imageUrl || !imageUrl.startsWith("/uploads/")) return;
+  const name = imageUrl.slice("/uploads/".length);
+  if (UPLOAD_NAME_PATTERN.test(name)) uploadedFiles.add(name);
+}
+
+async function createSeller(label: string): Promise<Seller> {
+  if (!prisma) throw new Error("no database");
+  const username = `e2e-qd-${label}-${tag}`;
+  const shop = await prisma.shop.create({
+    data: { slug: `e2e-qd-${label}-${tag}`, name: `Quán ${label} ${tag}` },
+  });
+  const account = await prisma.account.create({
+    data: {
+      username,
+      displayName: `Người bán ${label}`,
+      passwordHash: await hashPassword(PASSWORD, 4),
+      role: Role.SELLER,
+      shopId: shop.id,
+    },
+  });
+  return { shopId: shop.id, accountId: account.id, username };
+}
+
+async function login(page: Page, username: string) {
+  await page.goto("/dang-nhap");
+  await page.waitForLoadState("networkidle");
+  await page.getByLabel("Tên đăng nhập").fill(username);
+  await page.getByLabel("Mật khẩu").fill(PASSWORD);
+  await page.getByRole("button", { name: "Đăng nhập" }).click();
+  await expect(page).toHaveURL(/\/quan\/mon$/);
+}
+
+function card(page: Page, dishId: string): Locator {
+  return page.locator(`li[data-dish-id="${dishId}"]`);
+}
+
+async function expectNoHorizontalScroll(page: Page) {
+  const { sw, cw } = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    cw: document.documentElement.clientWidth,
+  }));
+  expect(sw).toBeLessThanOrEqual(cw);
+}
+
+test.describe("tab Món của quán (cần database)", () => {
+  test.describe.configure({ mode: "serial" });
+  test.skip(!hasDb, "DATABASE_URL chưa được đặt");
+
+  test.beforeAll(async () => {
+    if (!prisma) return;
+    sellerA = await createSeller("a");
+    sellerB = await createSeller("b");
+    dishB = (
+      await prisma.dish.create({
+        data: {
+          shopId: sellerB.shopId,
+          name: `Món riêng B ${tag}`,
+          priceVnd: 55000,
+          imageUrl: `/uploads/${"b".repeat(32)}.png`,
+        },
+      })
+    ).id;
+    orderedDishA = (
+      await prisma.dish.create({
+        data: { shopId: sellerA.shopId, name: `Món đã có đơn ${tag}`, priceVnd: 30000 },
+      })
+    ).id;
+
+    // Đơn cũ dựng sẵn như dữ liệu seed: phải giữ nguyên sau khi ẩn món.
+    deliveryPointId = (
+      await prisma.deliveryPoint.create({ data: { name: `Điểm e2e-qd ${tag}` } })
+    ).id;
+    const now = new Date();
+    shopMealId = (
+      await prisma.shopMeal.create({
+        data: {
+          shopId: sellerA.shopId,
+          serviceDate: new Date(Date.UTC(2026, 0, 1)),
+          mealType: MealType.LUNCH,
+          openAt: now,
+          closeAt: now,
+        },
+      })
+    ).id;
+    orderId = (
+      await prisma.order.create({
+        data: {
+          code: `E2EQD${tag}`,
+          shopId: sellerA.shopId,
+          shopMealId,
+          deliveryPointId,
+          phoneNormalized: "0912345678",
+          totalVnd: 60000,
+          items: {
+            create: {
+              dishId: orderedDishA,
+              ordererName: "Khách cũ",
+              itemName: `Món đã có đơn ${tag}`,
+              unitPriceVnd: 30000,
+              quantity: 2,
+            },
+          },
+        },
+      })
+    ).id;
+  });
+
+  test.afterAll(async () => {
+    if (!prisma) return;
+    if (sellerA) {
+      const dishesA = await prisma.dish.findMany({
+        where: { shopId: sellerA.shopId, imageUrl: { not: null } },
+        select: { imageUrl: true },
+      });
+      for (const d of dishesA) recordUploadedImage(d.imageUrl);
+    }
+    await prisma.order.deleteMany({ where: { id: orderId } });
+    await prisma.shopMeal.deleteMany({ where: { id: shopMealId } });
+    await prisma.deliveryPoint.deleteMany({ where: { id: deliveryPointId } });
+    for (const s of [sellerA, sellerB]) {
+      if (!s) continue;
+      await prisma.account.deleteMany({ where: { id: s.accountId } });
+      await prisma.shop.deleteMany({ where: { id: s.shopId } });
+      await prisma.loginAttempt.deleteMany({ where: { identifier: s.username } });
+    }
+    const uploadDir = getUploadDir();
+    for (const name of uploadedFiles) {
+      await rm(path.join(uploadDir, name), { force: true });
+    }
+    await prisma.$disconnect();
+  });
+
+  test("tạo món có ảnh, tên, chú thích, giá → card ở 360px, không kéo ngang, nút ≥44px", async ({
+    page,
+  }) => {
+    await login(page, sellerA.username);
+    await page.getByRole("link", { name: "Thêm món" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon\/them$/);
+    await expectNoHorizontalScroll(page);
+
+    const png = await sharp({
+      create: { width: 300, height: 200, channels: 3, background: { r: 220, g: 120, b: 40 } },
+    })
+      .png()
+      .toBuffer();
+    const name = `Cơm gà ${tag}`;
+    await page.getByLabel("Tên món").fill(name);
+    await page.getByLabel("Chú thích").fill("Kèm canh rau");
+    await page.getByLabel("Giá (đồng)").fill("35.000");
+    await page.getByLabel("Ảnh món").setInputFiles({
+      name: "com-ga.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    await page.getByRole("button", { name: "Thêm món" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+
+    const created = await prisma!.dish.findFirstOrThrow({
+      where: { shopId: sellerA.shopId, name },
+    });
+    expect(created.priceVnd).toBe(35000);
+    expect(created.description).toBe("Kèm canh rau");
+    expect(created.imageUrl).toMatch(/^\/uploads\/[a-f0-9]{32}\.png$/);
+    recordUploadedImage(created.imageUrl);
+
+    const c = card(page, created.id);
+    await expect(c.getByRole("heading", { name })).toBeVisible();
+    await expect(c.getByText("Kèm canh rau")).toBeVisible();
+    await expect(c.getByText(/35\.000\s*đ/)).toBeVisible();
+    const img = c.getByRole("img", { name });
+    await expect(img).toHaveAttribute("src", created.imageUrl!);
+    await expect
+      .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBeGreaterThan(0);
+
+    expect(page.viewportSize()?.width).toBe(360);
+    await expectNoHorizontalScroll(page);
+    for (const el of [
+      c.getByRole("button", { name: "Báo hết" }),
+      c.getByRole("link", { name: "Sửa" }),
+      c.getByRole("button", { name: "Ẩn món" }),
+      page.getByRole("link", { name: "Thêm món" }),
+    ]) {
+      const box = await el.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+    }
+
+    // Sửa món: đổi giá, giữ ảnh cũ.
+    await c.getByRole("link", { name: "Sửa" }).click();
+    await expect(page).toHaveURL(new RegExp(`/quan/mon/${created.id}/sua$`));
+    await page.getByLabel("Giá (đồng)").fill("40000");
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    await expect(card(page, created.id).getByText(/40\.000\s*đ/)).toBeVisible();
+    const edited = await prisma!.dish.findUniqueOrThrow({ where: { id: created.id } });
+    expect(edited.imageUrl).toBe(created.imageUrl);
+  });
+
+  test("Báo hết / Làm đầy đổi ngay không tải lại trang, tải lại vẫn giữ", async ({ page }) => {
+    const dish = await prisma!.dish.create({
+      data: { shopId: sellerA.shopId, name: `Bún chả ${tag}`, priceVnd: 45000 },
+    });
+    await login(page, sellerA.username);
+    const c = card(page, dish.id);
+    await page.evaluate(() => {
+      (window as unknown as { __noReload: boolean }).__noReload = true;
+    });
+
+    await c.getByRole("button", { name: "Báo hết" }).click();
+    await expect(c.getByRole("button", { name: "Làm đầy" })).toBeVisible();
+    await expect(c.getByText("Hết món")).toBeVisible();
+    await expect
+      .poll(async () => (await prisma!.dish.findUniqueOrThrow({ where: { id: dish.id } })).isAvailable)
+      .toBe(false);
+    expect(await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload)).toBe(
+      true,
+    );
+
+    await page.reload();
+    await expect(card(page, dish.id).getByRole("button", { name: "Làm đầy" })).toBeVisible();
+
+    await card(page, dish.id).getByRole("button", { name: "Làm đầy" }).click();
+    await expect(card(page, dish.id).getByRole("button", { name: "Báo hết" })).toBeVisible();
+    await expect
+      .poll(async () => (await prisma!.dish.findUniqueOrThrow({ where: { id: dish.id } })).isAvailable)
+      .toBe(true);
+    await page.reload();
+    await expect(card(page, dish.id).getByRole("button", { name: "Báo hết" })).toBeVisible();
+  });
+
+  test("ẩn món thì mất khỏi grid, đơn cũ không đổi", async ({ page }) => {
+    const orderBefore = await prisma!.order.findUniqueOrThrow({
+      where: { id: orderId },
+      include: { items: true },
+    });
+    await login(page, sellerA.username);
+    const c = card(page, orderedDishA);
+    await expect(c).toBeVisible();
+    await c.getByRole("button", { name: "Ẩn món" }).click();
+    await expect(card(page, orderedDishA)).toHaveCount(0);
+
+    const hidden = await prisma!.dish.findUniqueOrThrow({ where: { id: orderedDishA } });
+    expect(hidden.isHidden).toBe(true);
+    const orderAfter = await prisma!.order.findUniqueOrThrow({
+      where: { id: orderId },
+      include: { items: true },
+    });
+    expect(orderAfter).toEqual(orderBefore);
+
+    await page.reload();
+    await expect(card(page, orderedDishA)).toHaveCount(0);
+    await page.goto(`/quan/mon/${orderedDishA}/sua`);
+    await expect(page.getByRole("heading", { name: "Không tìm thấy món" })).toBeVisible();
+  });
+
+  test("quán A không xem/sửa/ẩn/đổi trạng thái món của quán B, kể cả gọi thẳng server action", async ({
+    page,
+  }) => {
+    const before = await prisma!.dish.findUniqueOrThrow({ where: { id: dishB } });
+    const own = await prisma!.dish.create({
+      data: { shopId: sellerA.shopId, name: `Món mồi ${tag}`, priceVnd: 10000 },
+    });
+    await login(page, sellerA.username);
+
+    // Không thấy trong grid, trang sửa trả 404.
+    await expect(card(page, dishB)).toHaveCount(0);
+    await expect(page.getByText(before.name)).toHaveCount(0);
+    await page.goto(`/quan/mon/${dishB}/sua`);
+    await expect(page.getByRole("heading", { name: "Không tìm thấy món" })).toBeVisible();
+    await expect(page.locator(`img[src="${before.imageUrl}"]`)).toHaveCount(0);
+
+    // Gọi thẳng server action: đổi id món của A thành id món của B trong request.
+    await page.goto("/quan/mon");
+    await page.route("**/quan/mon", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+      const body = req.postDataBuffer()?.toString("utf8") ?? "";
+      expect(body).toContain(own.id);
+      return route.continue({ postData: body.split(own.id).join(dishB) });
+    });
+
+    const c = card(page, own.id);
+    await c.getByRole("button", { name: "Báo hết" }).click();
+    await expect(c.getByRole("alert")).toHaveText("Không tìm thấy món.");
+    await expect(c.getByRole("button", { name: "Báo hết" })).toBeVisible();
+
+    await c.getByRole("button", { name: "Ẩn món" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon\?loi=khong-tim-thay$/);
+    await expect(page.getByRole("alert").filter({ hasText: "Không tìm thấy món." })).toBeVisible();
+    await page.unroute("**/quan/mon");
+
+    const after = await prisma!.dish.findUniqueOrThrow({ where: { id: dishB } });
+    expect(after).toEqual(before);
+    const ownAfter = await prisma!.dish.findUniqueOrThrow({ where: { id: own.id } });
+    expect(ownAfter.isAvailable).toBe(true);
+    expect(ownAfter.isHidden).toBe(false);
+  });
+
+  test("tham số loi=__proto__ hoặc toString trả 200 và không hiện khung lỗi", async ({ page }) => {
+    await login(page, sellerA.username);
+    const mainAlert = page.getByRole("main").getByRole("alert");
+    for (const bad of ["__proto__", "toString"]) {
+      const res = await page.goto(`/quan/mon?loi=${bad}`);
+      expect(res?.status(), bad).toBe(200);
+      await expect(page.getByRole("heading", { name: /^Món \(/ })).toBeVisible();
+      await expect(mainAlert, bad).toHaveCount(0);
+    }
+    const okRes = await page.goto("/quan/mon?loi=khong-tim-thay");
+    expect(okRes?.status()).toBe(200);
+    await expect(mainAlert).toHaveText("Không tìm thấy món.");
+  });
+});

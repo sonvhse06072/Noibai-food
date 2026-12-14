@@ -98,6 +98,12 @@ describe("Prisma schema & generated client", () => {
     expect(accountShopId.isRequired).toBe(false);
 
     expect(getField("DeliveryPoint", "isHidden").type).toBe("Boolean");
+    for (const model of ["Dish", "SetMeal"] as const) {
+      const hidden = getField(model, "isHidden");
+      expect(hidden.type).toBe("Boolean");
+      expect(hidden.isRequired).toBe(true);
+      expect(hidden.default).toBe(false);
+    }
     expect(getField("DeliveryPoint", "sortOrder").type).toBe("Int");
 
     const mealWindowType = getField("MealWindow", "mealType");
@@ -146,6 +152,18 @@ describe("Initial Prisma migration", () => {
     const sqlPath = path.join(MIGRATIONS_DIR, initDirs[0], "migration.sql");
     expect(fs.existsSync(sqlPath)).toBe(true);
     expect(fs.statSync(sqlPath).size).toBeGreaterThan(0);
+  });
+});
+
+describe("Hide-flags migration", () => {
+  it("adds isHidden to Dish and SetMeal in its own migration", () => {
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((entry) => /^\d{14}_hide_flags$/.test(entry));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toMatch(/ALTER TABLE "Dish" ADD COLUMN\s+"isHidden" BOOLEAN NOT NULL DEFAULT false/);
+    expect(sql).toMatch(/ALTER TABLE "SetMeal" ADD COLUMN\s+"isHidden" BOOLEAN NOT NULL DEFAULT false/);
   });
 });
 

@@ -297,8 +297,7 @@ test.describe("khách đặt đơn (cần database)", () => {
     const builder = page.getByTestId("custom-set");
     await builder.getByLabel(`Cơm trắng ${tag}`).check();
     await builder.getByLabel(`Canh rau ${tag}`).check();
-    await builder.getByRole("button", { name: "Thêm một suất" }).click();
-    await builder.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await builder.getByRole("button", { name: "Thêm suất vào giỏ" }).click();
     const expected = 2 * 30000 + 20000 + (10000 + 7000);
     await expect(page.getByTestId("cart-total")).toHaveText(priceText(expected));
 

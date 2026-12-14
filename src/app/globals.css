@@ -6,4 +6,6 @@ html,
 body {
   max-width: 100%;
   overflow-x: hidden;
+  /* clip không tạo vùng cuộn mới nên position: sticky (thanh tự chọn suất) vẫn chạy. */
+  overflow-x: clip;
 }

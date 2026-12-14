@@ -78,11 +78,14 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await prisma.$disconnect();
   });
 
-  test("tự chọn 3 món: giá suất bằng tổng 3 món, thêm vào giỏ", async ({ page }) => {
+  test("tự chọn 3 món (quán chưa có mức giá): giá suất bằng tổng 3 món, thêm vào giỏ", async ({ page }) => {
     await page.goto(`/quan/${ids.shopA}`);
     const b = builder(page);
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(0));
-    await expect(b.getByRole("button", { name: "Thêm vào giỏ" })).toBeDisabled();
+    const add = b.getByRole("button", { name: "Thêm suất vào giỏ" });
+    await expect(b.getByTestId("custom-set-count")).toHaveText("Đã chọn 0 món");
+    await expect(add).toBeDisabled();
+    // Quán chưa có mức giá: không có nút mức giá.
+    await expect(b.getByRole("group", { name: "Mức giá suất" })).toHaveCount(0);
     // Món hết không có trong danh sách tự chọn.
     await expect(b.getByText(`Gà hết ${tag}`)).toHaveCount(0);
 
@@ -91,10 +94,9 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await b.getByLabel(`Trứng rán ${tag}`).check();
     await b.getByLabel(`Canh rau ${tag}`).check();
     await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(10000 + 15000 + 7000));
-    await expect(b.getByText("Giá suất (3 món)")).toBeVisible();
+    await expect(b.getByTestId("custom-set-count")).toHaveText("Đã chọn 3 món");
 
-    await b.getByRole("button", { name: "Thêm một suất" }).click();
-    await b.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await add.click();
     await expect(b.getByText("Đã thêm 1 suất vào giỏ.")).toBeVisible();
 
     const key = `custom:${[ids.rice, ids.egg, ids.soup].sort().join(",")}`;
@@ -102,7 +104,8 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(cartLine(page, key)).toContainText("Suất tự chọn:");
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(32000));
     // Sau khi thêm, bỏ tick để chọn suất mới.
-    await expect(b.getByTestId("custom-set-price")).toHaveText(priceText(0));
+    await expect(b.getByTestId("custom-set-count")).toHaveText("Đã chọn 0 món");
+    await expect(b.getByTestId("custom-set-price")).toHaveCount(0);
     await expectNoHorizontalScroll(page);
   });
 
@@ -134,8 +137,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await cardA2.getByRole("button", { name: "Thêm vào giỏ" }).click();
     const b = builder(page);
     await b.getByLabel(`Trứng rán ${tag}`).check();
-    await b.getByRole("button", { name: "Thêm một suất" }).click();
-    await b.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await b.getByRole("button", { name: "Thêm suất vào giỏ" }).click();
 
     await expect(cart(page).locator("li[data-cart-line]")).toHaveCount(3);
     await expect(cartLine(page, `set:${ids.setA2}`)).toHaveAttribute("data-quantity", "2");

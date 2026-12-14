@@ -57,7 +57,10 @@ async function reload(result: AmendResult, phone: string): Promise<ChangeOrderRe
 
 /**
  * Khách sửa đơn hôm nay. Xác thực bằng số điện thoại phải khớp đơn; dùng chung
- * giới hạn theo IP với tra cứu. Mọi trường trong `input` đều được kiểm lại ở server.
+ * giới hạn theo IP với tra cứu. Mọi trường trong `input` đều được kiểm lại ở server:
+ * ghi chú từng suất (≤200 ký tự) và mức giá của suất tự chọn (`priceTierId` phải
+ * thuộc quán, chưa bị xóa). Giá do client gửi lên không được dùng; suất không đổi
+ * mức giá giữ giá đã chụp lúc đặt.
  */
 export async function amendOrderAction(input: AmendOrderInput): Promise<AmendResult> {
   return amendOrder(input, { ip: clientIp(await headers()) });

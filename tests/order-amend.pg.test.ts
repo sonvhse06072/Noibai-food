@@ -28,6 +28,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     dp2: `a-dp2-${tag}`,
     rice: `a-rice-${tag}`,
     set: `a-set-${tag}`,
+    shop2: `a-shop2-${tag}`,
   };
   const phones: string[] = [];
   let now: Date;
@@ -104,7 +105,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     await prisma.shopMeal.deleteMany({ where: { shopId: ids.shop } });
     await prisma.setMeal.deleteMany({ where: { shopId: ids.shop } });
     await prisma.dish.deleteMany({ where: { shopId: ids.shop } });
-    await prisma.shop.deleteMany({ where: { id: ids.shop } });
+    await prisma.shop.deleteMany({ where: { id: { in: [ids.shop, ids.shop2] } } });
     await prisma.deliveryPoint.deleteMany({ where: { id: { in: [ids.dp1, ids.dp2] } } });
     await prisma.$disconnect();
   });
@@ -283,6 +284,156 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
       } finally {
         await c.off();
       }
+    }
+  });
+
+  it("mức giá và ghi chú: đổi mức giá tính lại giá suất; mức giá quán khác/đã xóa bị từ chối; đơn cũ giữ giá đã chụp", async () => {
+    const t30 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 30000 },
+    });
+    const t45 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 45000, sortOrder: 1 },
+    });
+    const removed = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 25000, deletedAt: new Date() },
+    });
+    await prisma.shop.create({ data: { id: ids.shop2, slug: ids.shop2, name: `Quán 2 ${tag}` } });
+    const foreign = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop2, priceVnd: 20000 },
+    });
+    try {
+      // Đơn tạo trước khi có mức giá: suất tự chọn chụp giá món (12.000 đ).
+      const phone = newPhone();
+      const sm = await prisma.shopMeal.findFirstOrThrow({ where: { shopId: ids.shop } });
+      const order = await prisma.order.create({
+        data: {
+          code: `L${tag.toUpperCase()}`,
+          shopId: ids.shop,
+          shopMealId: sm.id,
+          deliveryPointId: ids.dp1,
+          phoneNormalized: phone,
+          totalVnd: 2 * 12000 + 30000,
+          items: {
+            create: [
+              { dishId: ids.rice, ordererName: "An", itemName: "Cơm", unitPriceVnd: 12000, quantity: 2 },
+              { setMealId: ids.set, ordererName: "An", itemName: "Suất cơm", unitPriceVnd: 30000, quantity: 1 },
+            ],
+          },
+        },
+        include: { items: { orderBy: { unitPriceVnd: "asc" } } },
+      });
+      const [custom, set] = order.items;
+
+      // Sửa số lượng + ghi chú: giá đã chụp giữ nguyên dù quán đã có mức giá.
+      const kept = await amendOrder(
+        {
+          code: order.code,
+          phone,
+          items: [
+            { itemId: custom.id, quantity: 1, note: " ít cơm " },
+            { itemId: set.id, quantity: 2 },
+          ],
+        },
+        deps,
+      );
+      expect(kept).toMatchObject({ ok: true, totalVnd: 12000 + 2 * 30000 });
+      let rows = await prisma.orderItem.findMany({
+        where: { orderId: order.id },
+        orderBy: { id: "asc" },
+      });
+      expect(rows.find((r) => r.id === custom.id)).toMatchObject({
+        unitPriceVnd: 12000,
+        quantity: 1,
+        note: "ít cơm",
+      });
+      expect(rows.find((r) => r.id === set.id)).toMatchObject({ unitPriceVnd: 30000, quantity: 2 });
+
+      for (const tierId of [foreign.id, removed.id, "khong-co"]) {
+        const bad = await amendOrder(
+          { code: order.code, phone, items: [{ itemId: custom.id, quantity: 1, priceTierId: tierId }] },
+          deps,
+        );
+        expect(bad).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+      }
+      const onSet = await amendOrder(
+        { code: order.code, phone, items: [{ itemId: set.id, quantity: 2, priceTierId: t30.id }] },
+        deps,
+      );
+      expect(onSet).toMatchObject({ ok: false, code: "NOT_CUSTOM_ITEM" });
+
+      const moved = await amendOrder(
+        { code: order.code, phone, items: [{ itemId: custom.id, quantity: 1, priceTierId: t45.id, note: null }] },
+        deps,
+      );
+      expect(moved).toMatchObject({ ok: true, totalVnd: 45000 + 2 * 30000 });
+      rows = await prisma.orderItem.findMany({ where: { orderId: order.id } });
+      expect(rows.find((r) => r.id === custom.id)).toMatchObject({ unitPriceVnd: 45000, note: null });
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+      expect(row.totalVnd).toBe(105000);
+      expect(row.totalVnd).toBe(rows.reduce((sum, i) => sum + i.unitPriceVnd * i.quantity, 0));
+    } finally {
+      await prisma.shopPriceTier.deleteMany({
+        where: { id: { in: [t30.id, t45.id, removed.id, foreign.id] } },
+      });
+    }
+  });
+
+  it("mức giá đã xóa: tăng suất tự chọn bị từ chối, giảm vẫn được; tăng kèm mức giá mới thì được", async () => {
+    const t35 = await prisma.shopPriceTier.create({ data: { shopId: ids.shop, priceVnd: 35000 } });
+    const t40 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 40000, sortOrder: 1 },
+    });
+    try {
+      const phone = newPhone();
+      const placed = await placeOrder(
+        {
+          shopId: ids.shop,
+          customerName: "An",
+          phone,
+          deliveryPointId: ids.dp1,
+          lines: [{ dishIds: [ids.rice], priceTierId: t35.id, quantity: 3 }],
+        },
+        { now: () => now },
+      );
+      if (!placed.ok) throw new Error(placed.code);
+      const [line] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+      expect(line).toMatchObject({ unitPriceVnd: 35000, quantity: 3 });
+
+      await prisma.shopPriceTier.update({ where: { id: t35.id }, data: { deletedAt: new Date() } });
+
+      const up = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 5 }] },
+        deps,
+      );
+      expect(up).toEqual({
+        ok: false,
+        code: "PRICE_TIER_NOT_FOUND",
+        message: "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.",
+      });
+      expect(await prisma.orderItem.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+        quantity: 3,
+        unitPriceVnd: 35000,
+      });
+
+      const down = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 2 }] },
+        deps,
+      );
+      expect(down).toMatchObject({ ok: true, totalVnd: 70000 });
+
+      const repriced = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 4, priceTierId: t40.id }] },
+        deps,
+      );
+      expect(repriced).toMatchObject({ ok: true, totalVnd: 160000 });
+      expect(await prisma.orderItem.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+        quantity: 4,
+        unitPriceVnd: 40000,
+      });
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } });
+      expect(row.totalVnd).toBe(160000);
+    } finally {
+      await prisma.shopPriceTier.deleteMany({ where: { id: { in: [t35.id, t40.id] } } });
     }
   });
 

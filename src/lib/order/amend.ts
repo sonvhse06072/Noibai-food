@@ -8,9 +8,11 @@ import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { publishShopEvent } from "./events";
 import {
   checkLinesAvailability,
+  cleanNote,
   CUSTOMER_NAME_MAX,
   MERGEABLE_STATUSES,
   ORDER_MAX_PORTIONS,
+  ORDER_NOTE_MAX,
   type AvailabilityLine,
   type AvailabilityTx,
 } from "./place";
@@ -25,7 +27,11 @@ import {
  *   với `status IN (NEW, COOKING)`): nếu quán vừa bấm "Làm xong" thì count = 0,
  *   transaction rollback và khách nhận thông báo tiếng Việt. Ngược lại, lần bấm
  *   của quán chạy sau và thấy đơn đã hủy (STATUS_MISMATCH).
- * - Giá từng suất giữ nguyên (`unitPriceVnd`); tổng tiền tính lại từ các suất còn lại.
+ * - Giá từng suất giữ nguyên (`unitPriceVnd` đã chụp lúc đặt, kể cả đơn đặt trước
+ *   khi có mức giá); tổng tiền tính lại từ các suất còn lại. Ngoại lệ duy nhất:
+ *   khách đổi mức giá của suất tự chọn (`priceTierId`) thì giá suất = giá mức đó,
+ *   cùng quy tắc với `placeOrder` (mức giá phải thuộc quán và chưa bị xóa).
+ * - Khách sửa được ghi chú từng suất (≤ ORDER_NOTE_MAX ký tự, làm sạch như `placeOrder`).
  * - Bỏ hết suất thì đơn thành CANCELLED. Thêm suất mới không xử lý ở đây:
  *   khách đặt mới qua `placeOrder` (sẽ được gộp vào đơn).
  * - Sự kiện SSE cho quán chỉ phát sau khi transaction đã commit.
@@ -46,6 +52,9 @@ export type AmendErrorCode =
   | "INVALID_PHONE"
   | "INVALID_NAME"
   | "INVALID_QUANTITY"
+  | "INVALID_NOTE"
+  | "PRICE_TIER_NOT_FOUND"
+  | "NOT_CUSTOM_ITEM"
   | "ORDER_NOT_FOUND"
   | "ITEM_NOT_FOUND"
   | "DELIVERY_POINT_NOT_FOUND"
@@ -79,6 +88,12 @@ export function amendErrorMessage(
       return `Vui lòng nhập tên người đặt (tối đa ${CUSTOMER_NAME_MAX} ký tự).`;
     case "INVALID_QUANTITY":
       return `Số lượng mỗi suất từ 0 đến ${ORDER_MAX_PORTIONS}.`;
+    case "INVALID_NOTE":
+      return `Ghi chú mỗi suất tối đa ${ORDER_NOTE_MAX} ký tự.`;
+    case "PRICE_TIER_NOT_FOUND":
+      return "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.";
+    case "NOT_CUSTOM_ITEM":
+      return "Chỉ suất tự chọn mới đổi được mức giá.";
     case "ORDER_NOT_FOUND":
       return "Không tìm thấy đơn hôm nay của số điện thoại này.";
     case "ITEM_NOT_FOUND":
@@ -136,6 +151,12 @@ export interface AmendItemChange {
   quantity: number;
   /** Tên người đặt mới cho suất này (bỏ trống thì giữ nguyên). */
   ordererName?: string;
+  /** Ghi chú mới của suất; `null`/chuỗi rỗng là xóa ghi chú, bỏ trống thì giữ nguyên. */
+  note?: string | null;
+  /**
+   * Mức giá mới (chỉ suất tự chọn). Bỏ trống thì giữ giá đã chụp lúc đặt.
+   */
+  priceTierId?: string;
 }
 
 export interface AmendOrderInput {
@@ -156,6 +177,7 @@ export interface AmendTx extends AvailabilityTx {
   $executeRaw: PrismaClient["$executeRaw"];
   order: Pick<PrismaClient["order"], "findUnique" | "updateMany">;
   orderItem: Pick<PrismaClient["orderItem"], "findMany" | "update" | "delete">;
+  shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
   deliveryPoint: Pick<PrismaClient["deliveryPoint"], "findUnique">;
   notification: Pick<PrismaClient["notification"], "create">;
 }
@@ -231,6 +253,9 @@ interface ValidChange {
   itemId: string;
   quantity: number;
   ordererName: string | null;
+  /** undefined = giữ nguyên; null = xóa ghi chú. */
+  note: string | null | undefined;
+  priceTierId: string | null;
 }
 
 type Validated<T> = { ok: true; data: T } | AmendFailure;
@@ -289,7 +314,18 @@ function validateAmend(
           return fail("INVALID_NAME", "amend");
         }
       }
-      changes.push({ itemId, quantity, ordererName });
+      let note: string | null | undefined;
+      if (item.note !== undefined) {
+        const cleaned = cleanNote(item.note);
+        if (!cleaned.ok) return fail("INVALID_NOTE", "amend");
+        note = cleaned.note;
+      }
+      let priceTierId: string | null = null;
+      if (item.priceTierId !== undefined && item.priceTierId !== null) {
+        priceTierId = cleanId(item.priceTierId);
+        if (!priceTierId) return fail("INVALID_INPUT", "amend");
+      }
+      changes.push({ itemId, quantity, ordererName, note, priceTierId });
     }
   }
 
@@ -423,6 +459,18 @@ async function cancelInTx(
 }
 
 /**
+ * Thay đổi làm quán phải nấu thêm/khác đi (tăng suất, đổi mức giá) chỉ nhận khi
+ * quán không bị khóa và bữa còn mở nhận đơn.
+ */
+function assertOpenForMore(order: LockedOrder, current: Date): void {
+  if (order.shop.isLocked) throw new AmendAbort(fail("SHOP_LOCKED", "amend"));
+  const { isOpen, openAt, closeAt } = order.shopMeal;
+  const open =
+    isOpen && current.getTime() >= openAt.getTime() && current.getTime() < closeAt.getTime();
+  if (!open) throw new AmendAbort(fail("NOT_OPEN_FOR_MORE", "amend"));
+}
+
+/**
  * Tăng số lượng một dòng giống như đặt thêm: bữa còn mở, quán không bị khóa,
  * tổng suất của đơn sau khi sửa không quá ORDER_MAX_PORTIONS, và món/suất của
  * các dòng tăng còn bán (cùng quy tắc với `placeOrder`). Giảm/bỏ/đổi tên/đổi
@@ -431,18 +479,36 @@ async function cancelInTx(
 async function assertCanAddMore(
   tx: AmendTx,
   order: LockedOrder,
-  increased: { setMealId: string | null; dishId: string | null; itemName: string }[],
+  increased: {
+    setMealId: string | null;
+    dishId: string | null;
+    itemName: string;
+    unitPriceVnd: number;
+  }[],
   remaining: { quantity: number }[],
   current: Date,
 ): Promise<void> {
-  if (order.shop.isLocked) throw new AmendAbort(fail("SHOP_LOCKED", "amend"));
-  const { isOpen, openAt, closeAt } = order.shopMeal;
-  const open =
-    isOpen && current.getTime() >= openAt.getTime() && current.getTime() < closeAt.getTime();
-  if (!open) throw new AmendAbort(fail("NOT_OPEN_FOR_MORE", "amend"));
+  assertOpenForMore(order, current);
 
   const portions = remaining.reduce((sum, i) => sum + i.quantity, 0);
   if (portions > ORDER_MAX_PORTIONS) throw new AmendAbort(fail("TOO_MANY_PORTIONS", "amend"));
+
+  // Quán có mức giá: không bán thêm suất tự chọn theo giá không còn là mức giá
+  // đang áp dụng (mức đã xóa, hoặc giá cộng món kiểu cũ). Khách gửi kèm
+  // priceTierId để đổi mức giá và tăng trong cùng một lần sửa.
+  const customIncreased = increased.filter(isCustomItem);
+  if (customIncreased.length > 0) {
+    const active = await tx.shopPriceTier.findMany({
+      where: { shopId: order.shopId, deletedAt: null },
+      select: { id: true, priceVnd: true },
+    });
+    if (active.length > 0) {
+      const prices = new Set(active.map((t) => t.priceVnd));
+      if (customIncreased.some((i) => !prices.has(i.unitPriceVnd))) {
+        throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
+      }
+    }
+  }
 
   const unavailable: string[] = [];
   const mark = (name: string) => {
@@ -474,6 +540,38 @@ async function assertCanAddMore(
   }
 }
 
+/** Dòng tự chọn: không phải suất mẫu (một món lẻ, hoặc nhiều món ghép). */
+function isCustomItem(item: { setMealId: string | null; dishId: string | null; itemName: string }) {
+  return item.setMealId === null && (item.dishId !== null || item.itemName.startsWith(CUSTOM_PREFIX));
+}
+const CUSTOM_PREFIX = "Suất tự chọn: ";
+
+/**
+ * Giá các mức giá được chọn: phải thuộc quán và chưa bị xóa mềm (cùng quy tắc
+ * với `placeOrder`), nếu không thì PRICE_TIER_NOT_FOUND.
+ */
+async function loadTierPrices(
+  tx: AmendTx,
+  shopId: string,
+  ids: string[],
+): Promise<Map<string, number>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Map();
+  const tiers = await tx.shopPriceTier.findMany({
+    where: { id: { in: unique }, shopId, deletedAt: null },
+    select: { id: true, priceVnd: true },
+  });
+  const prices = new Map(tiers.map((t) => [t.id, t.priceVnd]));
+  if (unique.some((id) => !prices.has(id))) {
+    throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
+  }
+  return prices;
+}
+
+function quoteNote(note: string | null): string {
+  return note ? `"${note}"` : "(trống)";
+}
+
 async function amendInTx(
   tx: AmendTx,
   input: { code: string; phone: string; changes: ValidChange[]; deliveryPointId: string | null },
@@ -492,39 +590,68 @@ async function amendInTx(
       ordererName: true,
       unitPriceVnd: true,
       quantity: true,
+      note: true,
     },
   });
   const byId = new Map(items.map((i) => [i.id, i]));
   if (input.changes.some((c) => !byId.has(c.itemId))) {
     throw new AmendAbort(fail("ITEM_NOT_FOUND", "amend"));
   }
+  const tierChanges = input.changes.filter((c) => c.priceTierId !== null && c.quantity > 0);
+  if (tierChanges.some((c) => !isCustomItem(byId.get(c.itemId)!))) {
+    throw new AmendAbort(fail("NOT_CUSTOM_ITEM", "amend"));
+  }
+  const tierPrice = await loadTierPrices(
+    tx,
+    order.shopId,
+    tierChanges.map((c) => c.priceTierId!),
+  );
 
   const parts: string[] = [];
-  const writes: { id: string; quantity: number; ordererName: string }[] = [];
+  const writes: {
+    id: string;
+    quantity: number;
+    ordererName: string;
+    note: string | null;
+    unitPriceVnd: number;
+  }[] = [];
   const increased: typeof items = [];
+  let repriced = false;
   for (const item of items) {
     const change = input.changes.find((c) => c.itemId === item.id);
     if (!change) continue;
     const label = `${item.itemName} (${item.ordererName})`;
     const name = change.ordererName ?? item.ordererName;
+    const note = change.note === undefined ? item.note : change.note;
     if (change.quantity === 0) {
       parts.push(`Bỏ ${item.quantity} ${label}`);
-      writes.push({ id: item.id, quantity: 0, ordererName: name });
+      writes.push({ ...item, quantity: 0 });
       continue;
     }
+    // Không đổi mức giá thì giữ giá đã chụp lúc đặt (kể cả đơn đặt trước khi có mức giá).
+    const unitPriceVnd =
+      change.priceTierId !== null ? tierPrice.get(change.priceTierId)! : item.unitPriceVnd;
     const qtyChanged = change.quantity !== item.quantity;
     const nameChanged = name !== item.ordererName;
-    if (!qtyChanged && !nameChanged) continue;
-    if (change.quantity > item.quantity) increased.push(item);
+    const noteChanged = note !== item.note;
+    const priceChanged = unitPriceVnd !== item.unitPriceVnd;
+    if (!qtyChanged && !nameChanged && !noteChanged && !priceChanged) continue;
+    // Giá sau khi sửa (đã áp mức giá mới nếu có) để kiểm khi tăng suất.
+    if (change.quantity > item.quantity) increased.push({ ...item, unitPriceVnd });
+    if (priceChanged) repriced = true;
     if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
+    if (priceChanged) {
+      parts.push(`Đổi mức giá ${label}: ${vnd(item.unitPriceVnd)} → ${vnd(unitPriceVnd)}`);
+    }
     if (nameChanged) parts.push(`Đổi tên ${item.itemName}: ${item.ordererName} → ${name}`);
-    writes.push({ id: item.id, quantity: change.quantity, ordererName: name });
+    if (noteChanged) parts.push(`Ghi chú ${label}: ${quoteNote(item.note)} → ${quoteNote(note)}`);
+    writes.push({ id: item.id, quantity: change.quantity, ordererName: name, note, unitPriceVnd });
   }
 
   const remaining = items
     .map((item) => {
       const w = writes.find((x) => x.id === item.id);
-      return w ? { ...item, quantity: w.quantity } : item;
+      return w ? { ...item, quantity: w.quantity, unitPriceVnd: w.unitPriceVnd } : item;
     })
     .filter((item) => item.quantity > 0);
 
@@ -533,6 +660,7 @@ async function amendInTx(
     return cancelInTx(tx, order, current, clip(`Khách bỏ hết suất, đơn bị hủy. ${parts.join("; ")}`));
   }
 
+  if (repriced) assertOpenForMore(order, current);
   if (increased.length > 0) await assertCanAddMore(tx, order, increased, remaining, current);
 
   let moved: { id: string; name: string } | null = null;
@@ -574,7 +702,12 @@ async function amendInTx(
     } else {
       await tx.orderItem.update({
         where: { id: w.id },
-        data: { quantity: w.quantity, ordererName: w.ordererName },
+        data: {
+          quantity: w.quantity,
+          ordererName: w.ordererName,
+          note: w.note,
+          unitPriceVnd: w.unitPriceVnd,
+        },
       });
     }
   }

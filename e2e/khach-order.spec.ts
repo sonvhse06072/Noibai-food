@@ -125,6 +125,21 @@ async function fillAndConfirm(page: Page, phone: string, name: string, pointId: 
   await expect(page.getByTestId("order-confirm")).toBeVisible();
 }
 
+function parsePlaceOrderBody(postData: string | null): unknown[] | null {
+  if (!postData) return null;
+  try {
+    const parsed: unknown = JSON.parse(postData);
+    if (!Array.isArray(parsed) || parsed.length !== 1) return null;
+    const payload = parsed[0];
+    if (payload && typeof payload === "object" && "shopId" in payload && "lines" in payload) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lấy request gọi `placeOrderAction` thật (bấm Đặt đơn rồi chặn request lại,
  * không tạo đơn), để test có thể gọi thẳng server action với dữ liệu tùy ý.
@@ -140,9 +155,12 @@ async function captureActionRequest(page: Page) {
     const req = route.request();
     const headers = req.headers();
     if (req.method() === "POST" && headers["next-action"]) {
-      captured = { url: req.url(), headers, body: JSON.parse(req.postData() ?? "null") };
-      await route.abort();
-      return;
+      const body = parsePlaceOrderBody(req.postData());
+      if (body) {
+        captured = { url: req.url(), headers, body };
+        await route.abort();
+        return;
+      }
     }
     await route.continue();
   });
@@ -372,14 +390,87 @@ test.describe("khách đặt đơn (cần database)", () => {
     await page.getByRole("button", { name: "Đặt đơn" }).click();
     await expect(page.getByTestId("order-done")).toBeVisible();
 
-    // Lần đặt sau: gợi ý điền điểm mới (B).
+    // Lần đặt sau: gợi ý điền điểm mới (B); gõ đủ 10 chữ số vẫn hiện gợi ý để bấm điền điểm giao.
     await seedCart(page, ids.shopOpen, cartLines);
     await page.goto(`/quan/${ids.shopOpen}/dat-don`);
     await phoneInput(page).fill(phone.slice(0, 7));
     const again = suggestions(page).getByRole("button", { name: new RegExp(phone) });
     await expect(again).toContainText(`Giao lần trước: ${names.pointB}`);
-    await again.click();
+    await phoneInput(page).fill("");
+    await expect(suggestions(page)).toHaveCount(0);
+    await phoneInput(page).fill(phone);
+    const exact = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    await expect(exact).toBeVisible();
+    await expect(exact).toContainText(`Giao lần trước: ${names.pointB}`);
+    await exact.click();
     await expect(pointSelect(page)).toHaveValue(ids.pointB);
+  });
+
+  test("bấm đúp Đặt đơn chỉ gửi một lần, không nhân đôi suất trong đơn", async ({ page }) => {
+    const phone = newPhone();
+    const lines: SeedLine[] = [
+      { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 2 },
+      {
+        kind: "custom",
+        dishIds: [ids.egg],
+        dishNames: [names.egg],
+        unitPriceVnd: 15000,
+        quantity: 1,
+      },
+    ];
+    const expectedTotal = 2 * 30000 + 15000;
+    await seedCart(page, ids.shopOpen, lines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await fillAndConfirm(page, phone, "Khách bấm đúp", ids.pointA);
+
+    let placeOrderCalls = 0;
+    let releaseRequest!: () => void;
+    const requestHeld = new Promise<void>((resolve) => {
+      releaseRequest = resolve;
+    });
+    let markRequestSeen!: () => void;
+    const firstRequestArrived = new Promise<void>((resolve) => {
+      markRequestSeen = resolve;
+    });
+    await page.route(`**/quan/${ids.shopOpen}/dat-don`, async (route) => {
+      const req = route.request();
+      if (
+        req.method() === "POST" &&
+        req.headers()["next-action"] &&
+        parsePlaceOrderBody(req.postData()) !== null
+      ) {
+        placeOrderCalls++;
+        markRequestSeen();
+        await requestHeld;
+      }
+      await route.continue();
+    });
+
+    try {
+      await page.getByRole("button", { name: "Đặt đơn" }).dblclick();
+      await firstRequestArrived;
+      await expect(page.getByRole("button", { name: "Đang gửi đơn…" })).toBeDisabled();
+      releaseRequest();
+      await expect(page.getByTestId("order-done")).toBeVisible();
+    } finally {
+      releaseRequest();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+
+    expect(placeOrderCalls).toBe(1);
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(expectedTotal));
+
+    const orders = await prisma!.order.findMany({
+      where: { phoneNormalized: phone },
+      include: { items: true },
+    });
+    expect(orders).toHaveLength(1);
+    expect(orders[0].totalVnd).toBe(expectedTotal);
+    expect(orders[0].items).toHaveLength(2);
+    const setItem = orders[0].items.find((i) => i.setMealId === ids.setA);
+    const customItem = orders[0].items.find((i) => i.setMealId === null && i.dishId === ids.egg);
+    expect(setItem?.quantity).toBe(2);
+    expect(customItem?.quantity).toBe(1);
   });
 
   test("số điện thoại sai bị từ chối bằng tiếng Việt (form và server action)", async ({

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   cartPortions,
   cartTotalVnd,
@@ -65,13 +65,17 @@ export function OrderForm({
   const [suggestNote, setSuggestNote] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [done, setDone] = useState<Done | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeq = useRef(0);
 
   useEffect(
     () => () => {
-      if (timer.current) clearTimeout(timer.current);
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
     },
     [],
   );
@@ -83,7 +87,10 @@ export function OrderForm({
   function onPhoneChange(value: string) {
     setPhone(value);
     setErrors((e) => ({ ...e, phone: undefined }));
-    if (timer.current) clearTimeout(timer.current);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
     const seq = ++requestSeq.current;
     const normalized = normalizePhone(value);
     if (!/^\d+$/.test(normalized) || normalized.length < SUGGEST_MIN_DIGITS) {
@@ -92,13 +99,12 @@ export function OrderForm({
       return;
     }
     timer.current = setTimeout(() => {
+      timer.current = null;
       suggestPhonesAction(normalized)
         .then((res) => {
           if (seq !== requestSeq.current) return;
           if (res.ok) {
-            // Số đã gõ đủ và trùng gợi ý duy nhất thì không cần hiện nữa.
-            const list = res.suggestions.filter((s) => s.phone !== normalized);
-            setSuggestions(list);
+            setSuggestions(res.suggestions);
             setSuggestNote(null);
           } else {
             setSuggestions([]);
@@ -112,7 +118,10 @@ export function OrderForm({
   }
 
   function pickSuggestion(s: PhoneSuggestion) {
-    if (timer.current) clearTimeout(timer.current);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
     requestSeq.current++;
     setPhone(s.phone);
     setSuggestions([]);
@@ -136,36 +145,45 @@ export function OrderForm({
     if (!point) next.point = "Vui lòng chọn điểm giao.";
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    requestSeq.current++;
     if (p.ok) setPhone(p.phone);
     setName(cleanName);
     setSuggestions([]);
+    setSuggestNote(null);
     setFailure(null);
     setStep("confirm");
   }
 
-  function submit() {
-    if (pending) return;
+  async function submit() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSubmitting(true);
     setFailure(null);
-    startTransition(async () => {
-      try {
-        const result = await placeOrderAction({
-          shopId,
-          customerName: name,
-          phone,
-          deliveryPointId: pointId,
-          lines: cartToOrderLines(cart),
-        });
-        if (result.ok) {
-          // Chỉ xóa giỏ khi server đã nhận đơn.
-          update(() => emptyCart());
-          setDone(result);
-        } else {
-          setFailure({ message: result.message, itemNames: result.itemNames });
-        }
-      } catch {
-        setFailure({ message: PLACE_ORDER_GENERIC_ERROR, itemNames: [] });
+    try {
+      const result = await placeOrderAction({
+        shopId,
+        customerName: name,
+        phone,
+        deliveryPointId: pointId,
+        lines: cartToOrderLines(cart),
+      });
+      if (result.ok) {
+        // Chỉ xóa giỏ khi server đã nhận đơn.
+        update(() => emptyCart());
+        setDone(result);
+      } else {
+        setFailure({ message: result.message, itemNames: result.itemNames });
       }
-    });
+    } catch {
+      setFailure({ message: PLACE_ORDER_GENERIC_ERROR, itemNames: [] });
+    } finally {
+      inFlight.current = false;
+      setSubmitting(false);
+    }
   }
 
   if (done) {
@@ -303,14 +321,14 @@ export function OrderForm({
             ) : null}
           </div>
         ) : null}
-        <button type="button" className={primaryBtn} onClick={submit} disabled={pending}>
-          {pending ? "Đang gửi đơn…" : "Đặt đơn"}
+        <button type="button" className={primaryBtn} onClick={submit} disabled={submitting}>
+          {submitting ? "Đang gửi đơn…" : "Đặt đơn"}
         </button>
         <button
           type="button"
           className={secondaryBtn}
           onClick={() => setStep("form")}
-          disabled={pending}
+          disabled={submitting}
         >
           Sửa thông tin
         </button>

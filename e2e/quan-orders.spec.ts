@@ -1,8 +1,10 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { MealType, OrderStatus, PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { getMealWindows } from "../src/lib/admin/meal-windows";
 import { hashPassword } from "../src/lib/auth/password";
-import { getVnDate } from "../src/lib/time";
+import { placeOrder } from "../src/lib/order/place";
+import { getVnDate, parseTimeToMinutes } from "../src/lib/time";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -30,6 +32,8 @@ let sellerA: Seller;
 let sellerB: Seller;
 let pointId = "";
 let movedPointId = "";
+let mergePhone = "";
+let mergeOrderId = "";
 const ids = { newA: "", cookingA: "", shippedA: "", cancelledA: "", orderB: "" };
 const codes = { newA: "", cookingA: "", shippedA: "", cancelledA: "", orderB: "" };
 
@@ -56,14 +60,14 @@ async function createSeller(label: string): Promise<Seller> {
       shopId: shop.id,
     },
   });
-  const now = Date.now();
+  const today = getVnDate();
   const shopMeal = await db.shopMeal.create({
     data: {
       shopId: shop.id,
-      serviceDate: new Date(`${getVnDate()}T00:00:00.000Z`),
+      serviceDate: new Date(`${today}T00:00:00.000Z`),
       mealType: MealType.LUNCH,
-      openAt: new Date(now - 60_000),
-      closeAt: new Date(now + 3_600_000),
+      openAt: new Date(`${today}T00:00:00+07:00`),
+      closeAt: new Date(`${today}T23:59:59+07:00`),
     },
   });
   return { shopId: shop.id, accountId: account.id, username, shopMealId: shopMeal.id };
@@ -187,11 +191,15 @@ test.describe("tab Đơn của quán (cần database)", () => {
     const usernames = [sellerA?.username, sellerB?.username].filter(Boolean) as string[];
     await prisma.notification.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.order.deleteMany({ where: { shopId: { in: shopIds } } });
+    await prisma.dish.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.account.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
     await prisma.deliveryPoint.deleteMany({ where: { id: { in: [pointId, movedPointId] } } });
     await prisma.loginAttempt.deleteMany({ where: { identifier: { in: usernames } } });
+    if (mergePhone) {
+      await prisma.knownPhone.deleteMany({ where: { phoneNormalized: mergePhone } });
+    }
     await prisma.$disconnect();
   });
 
@@ -337,5 +345,118 @@ test.describe("tab Đơn của quán (cần database)", () => {
     await expect(c.getByRole("alert")).toContainText("Đơn đã được đổi trạng thái ở nơi khác");
     await expect(c.getByTestId("order-status")).toHaveText("Ship");
     await expect(c.getByTestId("order-advance")).toHaveCount(0);
+  });
+
+  test("mở đơn đã xem rồi khách đặt gộp cùng số: sau refresh hiện lại nhãn Mới và số đếm tab tăng", async ({
+    page,
+  }) => {
+    mergePhone = phone();
+    const dish = await prisma!.dish.create({
+      data: { shopId: sellerA.shopId, name: `Bún chả gộp ${tag}`, priceVnd: 40000 },
+    });
+    mergeOrderId = await createOrder(sellerA, {
+      code: code("M"),
+      status: OrderStatus.NEW,
+      minutesAgo: 4,
+      itemName: `Cơm sườn đầu ${tag}`,
+      ordererName: "Tùng",
+      unseen: true,
+      phone: mergePhone,
+    });
+    const refreshTriggerId = await createOrder(sellerA, {
+      code: code("R"),
+      status: OrderStatus.NEW,
+      minutesAgo: 2,
+      itemName: `Món làm mới ${tag}`,
+      ordererName: "Hải",
+      unseen: false,
+    });
+
+    await login(page, sellerA.username);
+    await openOrders(page);
+
+    const mergeCard = card(page, mergeOrderId);
+    const count = page.getByTestId("unseen-orders-count");
+    await expect(count).toHaveAttribute("data-count", "1");
+    await expect(mergeCard.getByTestId("order-new-badge")).toBeVisible();
+
+    // Quán mở đơn -> đánh dấu đã xem.
+    await mergeCard.locator("summary").click();
+    await expect(mergeCard.locator("details")).toHaveAttribute("open", "");
+    await expect(mergeCard.getByTestId("order-new-badge")).toHaveCount(0);
+    await expect(count).toHaveCount(0);
+
+    // Khách đặt thêm cùng số điện thoại -> gộp vào đơn cũ và tạo thông báo mới chưa xem.
+    const windows = await getMealWindows({ db: prisma! });
+    const midMin = Math.floor(
+      (parseTimeToMinutes(windows.lunch.start) + parseTimeToMinutes(windows.lunch.end)) / 2,
+    );
+    const hh = String(Math.floor(midMin / 60)).padStart(2, "0");
+    const mm = String(midMin % 60).padStart(2, "0");
+    const lunchNow = new Date(`${getVnDate()}T${hh}:${mm}:00+07:00`);
+
+    const placed = await placeOrder(
+      {
+        shopId: sellerA.shopId,
+        customerName: "Minh đặt thêm",
+        phone: mergePhone,
+        deliveryPointId: pointId,
+        lines: [{ dishIds: [dish.id], quantity: 1 }],
+      },
+      { db: prisma!, now: () => lunchNow },
+    );
+    expect(placed.ok).toBe(true);
+    if (placed.ok) {
+      expect(placed.merged).toBe(true);
+      expect(placed.orderId).toBe(mergeOrderId);
+    }
+
+    // Kích hoạt router.refresh() không tải lại trang (thẻ mergeCard vẫn giữ nguyên state mount).
+    await card(page, refreshTriggerId).getByTestId("order-advance").click();
+    await expect(card(page, refreshTriggerId).getByTestId("order-status")).toHaveText("Đang làm");
+
+    await expect(mergeCard.locator("details")).toHaveAttribute("open", "");
+    await expect(mergeCard.getByTestId("order-new-badge")).toBeVisible();
+    await expect(mergeCard.getByTestId("order-items")).toContainText(`Bún chả gộp ${tag}`);
+    await expect(count).toHaveAttribute("data-count", "1");
+  });
+
+  test("lỗi mạng khi mở đơn hoặc bấm nút lớn: hiện cảnh báo tiếng Việt và hoàn lại nhãn Mới", async ({
+    page,
+  }) => {
+    await login(page, sellerA.username);
+    await openOrders(page);
+
+    const mergeCard = card(page, mergeOrderId);
+    await expect(mergeCard.getByTestId("order-new-badge")).toBeVisible();
+
+    let aborted = 0;
+    await page.route("**/quan/don**", async (route) => {
+      if (route.request().method() === "POST" && route.request().headers()["next-action"]) {
+        aborted++;
+        await route.abort("failed");
+        return;
+      }
+      await route.continue();
+    });
+
+    try {
+      await mergeCard.locator("summary").click();
+      await expect.poll(() => aborted).toBe(1);
+      await expect(mergeCard.getByRole("alert")).toHaveText(
+        "Chưa đổi được trạng thái. Vui lòng thử lại.",
+      );
+      await expect(mergeCard.getByTestId("order-new-badge")).toBeVisible();
+
+      await mergeCard.getByTestId("order-advance").click();
+      await expect.poll(() => aborted).toBe(2);
+      await expect(mergeCard.getByRole("alert")).toHaveText(
+        "Chưa đổi được trạng thái. Vui lòng thử lại.",
+      );
+      await expect(mergeCard.getByTestId("order-new-badge")).toBeVisible();
+      await expect(mergeCard.getByTestId("order-status")).toHaveText("Đơn mới");
+    } finally {
+      await page.unroute("**/quan/don**");
+    }
   });
 });

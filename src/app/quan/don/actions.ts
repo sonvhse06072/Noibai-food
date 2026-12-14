@@ -13,14 +13,18 @@ export async function advanceOrderStatusAction(
   seenStatus: string,
 ): Promise<AdvanceStatusResult> {
   const result = await runAdvanceOrderStatusAction({ orderId, seenStatus });
-  await runMarkOrderSeenAction(orderId);
-  revalidatePath("/quan", "layout");
+  if (result.ok || result.code === "STATUS_MISMATCH") {
+    await runMarkOrderSeenAction(orderId);
+    revalidatePath("/quan", "layout");
+  }
   return result;
 }
 
 /** Quán mở đơn: đánh dấu thông báo của đơn đó là đã xem. */
 export async function markOrderSeenAction(orderId: string): Promise<{ ok: boolean }> {
   const result = await runMarkOrderSeenAction(orderId);
-  revalidatePath("/quan", "layout");
+  if (result.ok) {
+    revalidatePath("/quan", "layout");
+  }
   return result;
 }

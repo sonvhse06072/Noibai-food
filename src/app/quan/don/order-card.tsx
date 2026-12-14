@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { advanceOrderStatusAction, markOrderSeenAction } from "./actions";
@@ -16,6 +16,7 @@ export interface OrderCardData {
   deliveryPointName: string;
   deliveryChanged: boolean;
   unseen: boolean;
+  updatedAt: string;
   portions: number;
   totalVnd: number;
   items: { id: string; ordererName: string; itemName: string; quantity: number; note: string | null }[];
@@ -29,29 +30,72 @@ const STATUS_STYLES: Record<string, string> = {
   CANCELLED: "bg-red-100 text-red-800",
 };
 
+const ACTION_ERROR_MESSAGE = "Chưa đổi được trạng thái. Vui lòng thử lại.";
+
+export function orderSeenVersion(order: Pick<OrderCardData, "unseen" | "updatedAt">): string {
+  return `${order.unseen ? "1" : "0"}:${order.updatedAt}`;
+}
+
+export function isOrderUnseen(
+  order: Pick<OrderCardData, "unseen" | "updatedAt">,
+  optimisticSeenFor: string | null,
+): boolean {
+  return order.unseen && optimisticSeenFor !== orderSeenVersion(order);
+}
+
 export function OrderCard({ order }: { order: OrderCardData }) {
   const router = useRouter();
-  const [seen, setSeen] = useState(!order.unseen);
+  const seenVersion = orderSeenVersion(order);
+  const [optimisticSeenFor, setOptimisticSeenFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const done = order.status === "SHIPPED" || order.status === "CANCELLED";
 
+  useEffect(() => {
+    setOptimisticSeenFor(null);
+  }, [seenVersion]);
+
+  const unseen = isOrderUnseen(order, optimisticSeenFor);
+
   function markSeen() {
-    if (seen) return;
-    setSeen(true);
+    if (!unseen) return;
+    setError(null);
+    setOptimisticSeenFor(seenVersion);
     startTransition(async () => {
-      await markOrderSeenAction(order.id);
-      router.refresh();
+      try {
+        const result = await markOrderSeenAction(order.id);
+        if (!result.ok) {
+          setOptimisticSeenFor(null);
+          setError(ACTION_ERROR_MESSAGE);
+          return;
+        }
+        router.refresh();
+      } catch {
+        setOptimisticSeenFor(null);
+        setError(ACTION_ERROR_MESSAGE);
+      }
     });
   }
 
   function advance() {
     setError(null);
-    setSeen(true);
+    setOptimisticSeenFor(seenVersion);
     startTransition(async () => {
-      const result = await advanceOrderStatusAction(order.id, order.status);
-      if (!result.ok) setError(result.message);
-      router.refresh();
+      try {
+        const result = await advanceOrderStatusAction(order.id, order.status);
+        if (!result.ok) {
+          if (result.code !== "STATUS_MISMATCH") {
+            setOptimisticSeenFor(null);
+          }
+          setError(result.message);
+        }
+        if (result.ok || result.code === "STATUS_MISMATCH") {
+          router.refresh();
+        }
+      } catch {
+        setOptimisticSeenFor(null);
+        setError(ACTION_ERROR_MESSAGE);
+      }
     });
   }
 
@@ -78,7 +122,7 @@ export function OrderCard({ order }: { order: OrderCardData }) {
             >
               {order.statusLabel}
             </span>
-            {!seen ? (
+            {unseen ? (
               <span
                 data-testid="order-new-badge"
                 className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white"

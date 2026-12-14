@@ -49,6 +49,7 @@ export interface SellerOrder {
   deliveryChanged: boolean;
   totalVnd: number;
   createdAt: Date;
+  updatedAt: Date;
   /** Có thông báo chưa xem cho đơn này. */
   unseen: boolean;
   portions: number;
@@ -134,6 +135,7 @@ export async function listSellerOrders(
       deliveryChanged: true,
       totalVnd: true,
       createdAt: true,
+      updatedAt: true,
       deliveryPoint: { select: { name: true } },
       items: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -157,6 +159,7 @@ export async function listSellerOrders(
       deliveryChanged: r.deliveryChanged,
       totalVnd: r.totalVnd,
       createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
       unseen: r.notifications.length > 0,
       portions: r.items.reduce((sum, i) => sum + i.quantity, 0),
       items: r.items.map((i) => ({

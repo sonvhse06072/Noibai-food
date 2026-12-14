@@ -1,0 +1,84 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
+vi.mock("@/app/quan/don/actions", () => ({
+  advanceOrderStatusAction: vi.fn(),
+  markOrderSeenAction: vi.fn(),
+}));
+
+const { isOrderUnseen, OrderCard, orderSeenVersion } = await import(
+  "@/app/quan/don/order-card"
+);
+
+function sampleCard(overrides: Partial<Parameters<typeof OrderCard>[0]["order"]> = {}) {
+  return {
+    id: "ord-1",
+    code: "AB12CD34",
+    status: "NEW",
+    statusLabel: "Đơn mới",
+    buttonLabel: "Nhận làm",
+    phone: "0912345678",
+    deliveryPointName: "Cổng A",
+    deliveryChanged: false,
+    unseen: true,
+    updatedAt: "2026-12-14T03:00:00.000Z",
+    portions: 1,
+    totalVnd: 45000,
+    items: [
+      { id: "it-1", ordererName: "Lan", itemName: "Cơm gà", quantity: 1, note: null },
+    ],
+    ...overrides,
+  };
+}
+
+describe("OrderCard unseen derivation", () => {
+  let prevReact: typeof React | undefined;
+  beforeAll(() => {
+    prevReact = (globalThis as { React?: typeof React }).React;
+    (globalThis as { React?: typeof React }).React = React;
+  });
+  afterAll(() => {
+    if (prevReact === undefined) delete (globalThis as { React?: typeof React }).React;
+    else (globalThis as { React?: typeof React }).React = prevReact;
+  });
+
+  it("mở đơn -> đã xem -> khách đặt gộp (updatedAt mới, unseen=true) -> hiện lại Mới", () => {
+    const t1 = "2026-12-14T03:00:00.000Z";
+    const t2 = "2026-12-14T03:05:00.000Z";
+
+    // Ban đầu chưa xem.
+    const initial = { unseen: true, updatedAt: t1 };
+    expect(isOrderUnseen(initial, null)).toBe(true);
+
+    // Mở đơn: lạc quan đánh dấu đã xem cho phiên bản hiện tại.
+    const optimistic = orderSeenVersion(initial);
+    expect(isOrderUnseen(initial, optimistic)).toBe(false);
+
+    // Server refresh trả unseen=false (useEffect xóa optimistic -> null).
+    const afterSeen = { unseen: false, updatedAt: t1 };
+    expect(isOrderUnseen(afterSeen, null)).toBe(false);
+
+    // Khách đặt gộp cùng số -> server trả unseen=true và updatedAt mới (t2).
+    const afterMerge = { unseen: true, updatedAt: t2 };
+    expect(isOrderUnseen(afterMerge, null)).toBe(true);
+    // Kể cả khi race condition trước lúc useEffect kịp reset optimistic cũ (t1),
+    // phiên bản t2 vẫn lập tức hiện Mới.
+    expect(isOrderUnseen(afterMerge, optimistic)).toBe(true);
+
+    // Khi lỗi mạng/server: hoàn lại optimistic về null -> hiện lại Mới.
+    expect(isOrderUnseen(initial, null)).toBe(true);
+  });
+
+  it("render nhãn Mới theo prop order.unseen", () => {
+    const htmlUnseen = renderToStaticMarkup(<OrderCard order={sampleCard({ unseen: true })} />);
+    expect(htmlUnseen).toContain('data-testid="order-new-badge"');
+    expect(htmlUnseen).toContain("Mới");
+
+    const htmlSeen = renderToStaticMarkup(<OrderCard order={sampleCard({ unseen: false })} />);
+    expect(htmlSeen).not.toContain('data-testid="order-new-badge"');
+  });
+});

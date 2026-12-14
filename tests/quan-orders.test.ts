@@ -21,6 +21,7 @@ function row(id: string, status: string, minute: number, unseen = false) {
     deliveryChanged: false,
     totalVnd: 40000,
     createdAt: new Date(NOW.getTime() + minute * 60_000),
+    updatedAt: new Date(NOW.getTime() + minute * 60_000),
     deliveryPoint: { name: "Cổng A" },
     items: [
       { id: `${id}-1`, ordererName: "Lan", itemName: "Cơm gà", quantity: 2, note: null },

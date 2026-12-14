@@ -5,6 +5,7 @@ import { advanceButtonLabel, STATUS_LABELS } from "@/lib/order/status";
 import { listSellerOrders, resolveSellerMeal } from "@/lib/quan/orders";
 import type { MealType } from "@/lib/time";
 import { OrderCard, type OrderCardData } from "./order-card";
+import { OrderLive } from "./order-live";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,7 @@ export default async function SellerOrdersPage({
           })}
         </nav>
       </div>
+      <OrderLive />
       {cards.length === 0 ? (
         <p
           data-testid="orders-empty"

@@ -87,22 +87,30 @@ export interface ShopEventStreamOptions {
   /** Hủy khi client ngắt kết nối. */
   signal?: AbortSignal;
   heartbeatMs?: number;
+  /**
+   * Kiểm tra phiên còn hợp lệ hay không ở mỗi nhịp heartbeat. Trả `false`
+   * hoặc ném lỗi thì đóng luồng ngay và hủy đăng ký nghe sự kiện.
+   */
+  checkSession?: () => Promise<boolean> | boolean;
 }
 
 /**
  * Luồng SSE cho một quán: gửi `ready` khi mở, `order` cho mỗi sự kiện, và
  * `ping` định kỳ để giữ kết nối qua proxy (client dùng nó để phát hiện mất kết nối).
+ * Nếu có `checkSession`, mỗi nhịp sẽ kiểm tra lại phiên và đóng luồng khi hết hiệu lực.
  */
 export function createShopEventStream({
   shopId,
   signal,
   heartbeatMs = SSE_HEARTBEAT_MS,
+  checkSession,
 }: ShopEventStreamOptions): ReadableStream<Uint8Array> {
   let cleanup: (() => void) | null = null;
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
+      let checking = false;
       const send = (chunk: string) => {
         if (closed) return;
         try {
@@ -112,8 +120,7 @@ export function createShopEventStream({
         }
       };
       const unsubscribe = subscribeShopEvents(shopId, (event) => send(sseMessage("order", event)));
-      const timer = setInterval(() => send(sseMessage("ping", {})), heartbeatMs);
-      const onAbort = () => {
+      const closeStream = () => {
         stop();
         try {
           controller.close();
@@ -121,20 +128,47 @@ export function createShopEventStream({
           // đã đóng
         }
       };
+      const onHeartbeat = () => {
+        if (closed) return;
+        if (!checkSession) {
+          send(sseMessage("ping", {}));
+          return;
+        }
+        if (checking) return;
+        checking = true;
+        void Promise.resolve()
+          .then(() => checkSession())
+          .then(
+            (valid) => {
+              checking = false;
+              if (closed) return;
+              if (!valid) {
+                closeStream();
+                return;
+              }
+              send(sseMessage("ping", {}));
+            },
+            () => {
+              checking = false;
+              if (!closed) closeStream();
+            },
+          );
+      };
+      const timer = setInterval(onHeartbeat, heartbeatMs);
       function stop() {
         if (closed) return;
         closed = true;
         clearInterval(timer);
         unsubscribe();
-        signal?.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", closeStream);
       }
       cleanup = stop;
 
       if (signal?.aborted) {
-        onAbort();
+        closeStream();
         return;
       }
-      signal?.addEventListener("abort", onAbort);
+      signal?.addEventListener("abort", closeStream);
       send(`retry: ${SSE_RETRY_MS}\n\n`);
       send(sseMessage("ready", { at: new Date().toISOString() }));
     },

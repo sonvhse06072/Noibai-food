@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { normalizePhone } from "@/lib/phone";
 
 export const MIN_SUGGEST_DIGITS = 7;
@@ -14,7 +15,6 @@ export interface PhoneSuggestion {
   phone: string;
   lastDeliveryPointId: string | null;
   lastDeliveryPointName: string | null;
-  lastCustomerName: string | null;
 }
 
 export type SuggestResult =
@@ -36,14 +36,14 @@ export async function suggestPhones(
   prefix: string,
   deps: SuggestDeps = {},
 ): Promise<SuggestResult> {
+  const limiter = deps.limiter ?? defaultLimiter;
+  if (!limiter.take(deps.ip ?? DIRECT_CLIENT_KEY, deps.now?.())) {
+    return { ok: false, code: "RATE_LIMITED", message: RATE_LIMITED_MESSAGE };
+  }
+
   const normalized = normalizePhone(prefix);
   if (!/^\d+$/.test(normalized) || normalized.length < MIN_SUGGEST_DIGITS) {
     return { ok: true, suggestions: [] };
-  }
-
-  const limiter = deps.limiter ?? defaultLimiter;
-  if (!limiter.take(deps.ip ?? "unknown", deps.now?.())) {
-    return { ok: false, code: "RATE_LIMITED", message: RATE_LIMITED_MESSAGE };
   }
 
   const db = deps.db ?? defaultDb;
@@ -54,7 +54,6 @@ export async function suggestPhones(
     select: {
       phoneNormalized: true,
       lastDeliveryPointId: true,
-      lastCustomerName: true,
     },
   });
 
@@ -70,7 +69,6 @@ export async function suggestPhones(
       phone: r.phoneNormalized,
       lastDeliveryPointId: r.lastDeliveryPointId,
       lastDeliveryPointName: r.lastDeliveryPointId ? (names.get(r.lastDeliveryPointId) ?? null) : null,
-      lastCustomerName: r.lastCustomerName,
     })),
   };
 }

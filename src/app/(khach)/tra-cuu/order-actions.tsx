@@ -1,0 +1,359 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import type { LookupOrder, LookupResult } from "@/lib/khach/lookup";
+import type { AmendItemChange } from "@/lib/order/amend";
+import {
+  amendFromLookupAction,
+  cancelFromLookupAction,
+  type ChangeOrderResponse,
+  type LookupDeliveryPoint,
+} from "./actions";
+
+const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
+
+export const CHANGE_ERROR_MESSAGE = "Chưa lưu được thay đổi. Vui lòng thử lại.";
+
+interface Line {
+  id: string;
+  name: string;
+  unitPriceVnd: number;
+  originalQuantity: number;
+  originalName: string;
+  quantity: number;
+  ordererName: string;
+}
+
+function initialLines(order: LookupOrder): Line[] {
+  return order.items.map((i) => ({
+    id: i.id,
+    name: i.name,
+    unitPriceVnd: i.unitPriceVnd,
+    originalQuantity: i.quantity,
+    originalName: i.ordererName,
+    quantity: i.quantity,
+    ordererName: i.ordererName,
+  }));
+}
+
+/** Chỉ gửi các suất có thay đổi (số lượng hoặc tên). */
+export function changedItems(lines: Line[]): AmendItemChange[] {
+  const out: AmendItemChange[] = [];
+  for (const l of lines) {
+    const name = l.ordererName.trim().replace(/\s+/g, " ");
+    const nameChanged = l.quantity > 0 && name !== l.originalName;
+    if (l.quantity === l.originalQuantity && !nameChanged) continue;
+    out.push({
+      itemId: l.id,
+      quantity: l.quantity,
+      ...(nameChanged ? { ordererName: name } : {}),
+    });
+  }
+  return out;
+}
+
+const BTN =
+  "min-h-[44px] rounded-xl px-4 text-base font-semibold disabled:opacity-60";
+
+export function OrderActions({
+  order,
+  phone,
+  deliveryPoints,
+  maxPortions,
+  nameMax,
+  onChanged,
+}: {
+  order: LookupOrder;
+  phone: string;
+  deliveryPoints: LookupDeliveryPoint[];
+  maxPortions: number;
+  nameMax: number;
+  onChanged: (lookup: LookupResult, notice: string) => void;
+}) {
+  const [mode, setMode] = useState<"idle" | "edit" | "cancel">("idle");
+  const [lines, setLines] = useState<Line[]>(() => initialLines(order));
+  const [pointId, setPointId] = useState(order.deliveryPointId);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  if (!order.editable) return null;
+
+  const points = deliveryPoints.some((p) => p.id === order.deliveryPointId)
+    ? deliveryPoints
+    : [{ id: order.deliveryPointId, name: order.deliveryPointName }, ...deliveryPoints];
+  const newTotal = lines.reduce((sum, l) => sum + l.unitPriceVnd * l.quantity, 0);
+  const allRemoved = lines.every((l) => l.quantity === 0);
+
+  function open(next: "edit" | "cancel") {
+    setError(null);
+    setLines(initialLines(order));
+    setPointId(order.deliveryPointId);
+    setMode(next);
+  }
+
+  function setLine(id: string, patch: Partial<Line>) {
+    setLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  }
+
+  function finish(res: ChangeOrderResponse, notice: string) {
+    if (!res.result.ok) {
+      setError(res.result.message);
+      return;
+    }
+    setMode("idle");
+    if (res.lookup) onChanged(res.lookup, notice);
+  }
+
+  function save() {
+    setError(null);
+    const items = changedItems(lines);
+    if (items.some((i) => i.ordererName !== undefined && (!i.ordererName || i.ordererName.length > nameMax))) {
+      setError(`Vui lòng nhập tên người đặt (tối đa ${nameMax} ký tự).`);
+      return;
+    }
+    const pointChanged = pointId !== order.deliveryPointId;
+    if (items.length === 0 && !pointChanged) {
+      setError("Bạn chưa thay đổi gì trong đơn.");
+      return;
+    }
+    startTransition(async () => {
+      try {
+        const res = await amendFromLookupAction({
+          code: order.code,
+          phone,
+          items,
+          ...(pointChanged ? { deliveryPointId: pointId } : {}),
+        });
+        finish(
+          res,
+          res.result.ok && res.result.cancelled
+            ? `Đã hủy đơn ${order.code}.`
+            : `Đã lưu thay đổi đơn ${order.code}.`,
+        );
+      } catch {
+        setError(CHANGE_ERROR_MESSAGE);
+      }
+    });
+  }
+
+  function confirmCancel() {
+    setError(null);
+    startTransition(async () => {
+      try {
+        const res = await cancelFromLookupAction({ code: order.code, phone });
+        finish(res, `Đã hủy đơn ${order.code}.`);
+      } catch {
+        setError(CHANGE_ERROR_MESSAGE);
+      }
+    });
+  }
+
+  return (
+    <div className="space-y-2 pt-1" data-testid="order-actions">
+      {mode === "idle" ? (
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            data-testid="order-edit"
+            onClick={() => open("edit")}
+            className={`${BTN} border border-stone-300 bg-white text-stone-900`}
+          >
+            Sửa đơn
+          </button>
+          <button
+            type="button"
+            data-testid="order-cancel"
+            onClick={() => open("cancel")}
+            className={`${BTN} border border-red-300 bg-white text-red-700`}
+          >
+            Hủy đơn
+          </button>
+        </div>
+      ) : null}
+
+      {mode === "edit" ? (
+        <form
+          data-testid="order-edit-form"
+          aria-label={`Sửa đơn ${order.code}`}
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+          className="space-y-3 rounded-xl border border-stone-200 bg-stone-50 p-2"
+        >
+          <ul className="space-y-3">
+            {lines.map((l, idx) => {
+              const removed = l.quantity === 0;
+              const qtyId = `qty-${order.code}-${idx}`;
+              const nameId = `name-${order.code}-${idx}`;
+              return (
+                <li
+                  key={l.id}
+                  data-testid="edit-line"
+                  data-removed={removed ? "true" : "false"}
+                  className="min-w-0 space-y-2 rounded-lg border border-stone-200 bg-white p-2"
+                >
+                  <p className={`break-words text-base font-semibold ${removed ? "text-stone-400 line-through" : "text-stone-900"}`}>
+                    {l.name} · {vnd(l.unitPriceVnd)}
+                  </p>
+                  {removed ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm text-stone-600">Đã bỏ suất này.</span>
+                      <button
+                        type="button"
+                        onClick={() => setLine(l.id, { quantity: l.originalQuantity })}
+                        className={`${BTN} border border-stone-300 bg-white text-stone-900`}
+                      >
+                        Giữ lại
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor={qtyId} className="text-sm text-stone-700">
+                          Số lượng
+                        </label>
+                        <button
+                          type="button"
+                          aria-label={`Giảm ${l.name}`}
+                          onClick={() => setLine(l.id, { quantity: Math.max(0, l.quantity - 1) })}
+                          className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold"
+                        >
+                          −
+                        </button>
+                        <input
+                          id={qtyId}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={maxPortions}
+                          value={l.quantity}
+                          onChange={(e) => {
+                            const n = Number.parseInt(e.target.value, 10);
+                            setLine(l.id, {
+                              quantity: Number.isFinite(n) ? Math.min(maxPortions, Math.max(0, n)) : 0,
+                            });
+                          }}
+                          className="min-h-[44px] w-16 rounded-lg border border-stone-300 bg-white px-2 text-center text-base"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Tăng ${l.name}`}
+                          onClick={() => setLine(l.id, { quantity: Math.min(maxPortions, l.quantity + 1) })}
+                          className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLine(l.id, { quantity: 0 })}
+                          className={`${BTN} border border-red-300 bg-white text-red-700`}
+                        >
+                          Bỏ suất
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor={nameId} className="block text-sm text-stone-700">
+                          Tên người đặt
+                        </label>
+                        <input
+                          id={nameId}
+                          type="text"
+                          maxLength={nameMax}
+                          value={l.ordererName}
+                          onChange={(e) => setLine(l.id, { ordererName: e.target.value })}
+                          className="min-h-[44px] w-full rounded-lg border border-stone-300 bg-white px-3 text-base"
+                        />
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="space-y-1">
+            <label htmlFor={`point-${order.code}`} className="block text-sm font-medium text-stone-800">
+              Điểm giao
+            </label>
+            <select
+              id={`point-${order.code}`}
+              value={pointId}
+              onChange={(e) => setPointId(e.target.value)}
+              className="min-h-[44px] w-full rounded-lg border border-stone-300 bg-white px-3 text-base"
+            >
+              {points.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <p data-testid="edit-total" className="text-base font-semibold text-stone-900">
+            Tổng mới: {vnd(newTotal)}
+          </p>
+          {allRemoved ? (
+            <p className="text-sm text-red-700">Bỏ hết suất thì đơn sẽ bị hủy.</p>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-2">
+            <button type="submit" disabled={pending} className={`${BTN} bg-stone-900 text-white`}>
+              {pending ? "Đang lưu..." : "Lưu thay đổi"}
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setError(null);
+                setMode("idle");
+              }}
+              className={`${BTN} border border-stone-300 bg-white text-stone-900`}
+            >
+              Thôi
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {mode === "cancel" ? (
+        <div
+          role="group"
+          aria-label={`Xác nhận hủy đơn ${order.code}`}
+          data-testid="order-cancel-confirm"
+          className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-2"
+        >
+          <p className="text-base text-stone-900">Hủy đơn {order.code}? Quán sẽ được báo ngay.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={pending}
+              onClick={confirmCancel}
+              className={`${BTN} bg-red-700 text-white`}
+            >
+              {pending ? "Đang hủy..." : "Xác nhận hủy"}
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setError(null);
+                setMode("idle");
+              }}
+              className={`${BTN} border border-stone-300 bg-white text-stone-900`}
+            >
+              Không hủy
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p role="alert" data-testid="order-change-error" className="break-words text-sm text-red-700">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}

@@ -104,6 +104,8 @@ describe("lookupOrdersByPhone", () => {
       "Đã hủy",
     ]);
     expect(r.orders.map((o) => o.statusLabel)).toEqual(statuses.map((s) => STATUS_LABELS[s]));
+    // Chỉ Đơn mới và Đang làm còn sửa/hủy được.
+    expect(r.orders.map((o) => o.editable)).toEqual([true, true, false, false, false]);
   });
 
   it("filters by VN today and excludes yesterday's order for the same phone", async () => {

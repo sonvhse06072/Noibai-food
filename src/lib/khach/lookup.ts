@@ -2,6 +2,7 @@ import type { OrderStatus, PrismaClient } from "@prisma/client";
 import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
+import { MERGEABLE_STATUSES } from "@/lib/order/place";
 import { STATUS_LABELS } from "@/lib/order/status";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
@@ -13,14 +14,27 @@ export const LOOKUP_RATE_LIMITED_MESSAGE =
 
 export const LOOKUP_MEAL_LABELS = { LUNCH: "Bữa trưa", DINNER: "Bữa tối" } as const;
 
+export interface LookupOrderItem {
+  /** id của OrderItem, dùng khi sửa đơn. */
+  id: string;
+  name: string;
+  ordererName: string;
+  unitPriceVnd: number;
+  quantity: number;
+}
+
 export interface LookupOrder {
   code: string;
   shopName: string;
   mealLabel: string;
   status: OrderStatus;
   statusLabel: string;
+  /** Khách còn sửa/hủy được (Đơn mới hoặc Đang làm). */
+  editable: boolean;
   totalVnd: number;
-  items: { name: string; quantity: number }[];
+  deliveryPointId: string;
+  deliveryPointName: string;
+  items: LookupOrderItem[];
 }
 
 export type LookupResult =
@@ -65,11 +79,13 @@ export async function lookupOrdersByPhone(
       code: true,
       status: true,
       totalVnd: true,
+      deliveryPointId: true,
+      deliveryPoint: { select: { name: true } },
       shop: { select: { name: true } },
       shopMeal: { select: { mealType: true } },
       items: {
-        orderBy: { id: "asc" },
-        select: { itemName: true, quantity: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, itemName: true, ordererName: true, unitPriceVnd: true, quantity: true },
       },
     },
   });
@@ -83,8 +99,17 @@ export async function lookupOrdersByPhone(
       mealLabel: LOOKUP_MEAL_LABELS[r.shopMeal.mealType],
       status: r.status,
       statusLabel: STATUS_LABELS[r.status],
+      editable: MERGEABLE_STATUSES.includes(r.status),
       totalVnd: r.totalVnd,
-      items: r.items.map((i) => ({ name: i.itemName, quantity: i.quantity })),
+      deliveryPointId: r.deliveryPointId,
+      deliveryPointName: r.deliveryPoint?.name ?? "",
+      items: r.items.map((i) => ({
+        id: i.id,
+        name: i.itemName,
+        ordererName: i.ordererName,
+        unitPriceVnd: i.unitPriceVnd,
+        quantity: i.quantity,
+      })),
     })),
   };
 }

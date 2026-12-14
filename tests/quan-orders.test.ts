@@ -109,6 +109,16 @@ describe("sortSellerOrders", () => {
     ]);
     expect(sorted.map((o) => o.id)).toEqual(["z", "y", "x"]);
   });
+
+  it("đơn Đã hủy nằm sau cả đơn Ship", () => {
+    const t = (m: number) => new Date(NOW.getTime() + m * 60_000);
+    const sorted = sortSellerOrders([
+      { id: "c", status: "CANCELLED" as never, createdAt: t(0) },
+      { id: "s", status: "SHIPPED" as never, createdAt: t(5) },
+      { id: "n", status: "NEW" as never, createdAt: t(9) },
+    ]);
+    expect(sorted.map((o) => o.id)).toEqual(["n", "s", "c"]);
+  });
 });
 
 describe("countUnseenOrders / markOrderSeen", () => {

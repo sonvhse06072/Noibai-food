@@ -1,15 +1,24 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
+import type { LookupResult } from "@/lib/khach/lookup";
 import { lookupOrdersAction, type LookupFormState } from "./actions";
+import { OrderActions } from "./order-actions";
 
-const initialState: LookupFormState = { phone: "", result: null };
+const initialState: LookupFormState = { phone: "", result: null, deliveryPoints: [] };
 
 const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
 
-export function LookupForm() {
+export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; nameMax: number }) {
   const [state, formAction, pending] = useActionState(lookupOrdersAction, initialState);
-  const { result } = state;
+  // Sau khi sửa/hủy: kết quả đọc lại từ server, chỉ dùng cho lần tra cứu hiện tại.
+  const [reloaded, setReloaded] = useState<{
+    from: LookupFormState;
+    result: LookupResult;
+    notice: string;
+  } | null>(null);
+  const current = reloaded?.from === state ? reloaded : null;
+  const result = current?.result ?? state.result;
 
   return (
     <div className="space-y-4">
@@ -41,6 +50,12 @@ export function LookupForm() {
         </p>
       )}
 
+      {current?.notice ? (
+        <p role="status" data-testid="order-change-notice" className="break-words text-base text-emerald-800">
+          {current.notice}
+        </p>
+      ) : null}
+
       {result?.ok &&
         (result.orders.length === 0 ? (
           <p data-testid="lookup-empty" className="text-base text-stone-700">
@@ -52,6 +67,7 @@ export function LookupForm() {
               <li
                 key={o.code}
                 data-testid="lookup-order"
+                data-code={o.code}
                 className="min-w-0 space-y-1 rounded-2xl border border-stone-200 bg-white p-3"
               >
                 <p className="break-words text-base font-bold text-stone-900">{o.shopName}</p>
@@ -65,10 +81,25 @@ export function LookupForm() {
                   {o.items.map((i, idx) => (
                     <li key={idx} className="break-words">
                       {i.quantity} × {i.name}
+                      {i.ordererName ? <span className="text-stone-600"> — {i.ordererName}</span> : null}
                     </li>
                   ))}
                 </ul>
-                <p className="text-base text-stone-900">Tổng: {vnd(o.totalVnd)}</p>
+                <p className="text-sm text-stone-700">Giao: {o.deliveryPointName}</p>
+                <p data-testid="lookup-total" className="text-base text-stone-900">
+                  Tổng: {vnd(o.totalVnd)}
+                </p>
+                <OrderActions
+                  key={`${o.code}:${o.status}:${o.totalVnd}:${o.deliveryPointId}:${o.items
+                    .map((i) => `${i.id}=${i.quantity}/${i.ordererName}`)
+                    .join(",")}`}
+                  order={o}
+                  phone={result.phone}
+                  deliveryPoints={state.deliveryPoints}
+                  maxPortions={maxPortions}
+                  nameMax={nameMax}
+                  onChanged={(lookup, notice) => setReloaded({ from: state, result: lookup, notice })}
+                />
               </li>
             ))}
           </ul>

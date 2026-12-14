@@ -15,6 +15,10 @@ export interface OrderCardData {
   phone: string;
   deliveryPointName: string;
   deliveryChanged: boolean;
+  /** Khách đã sửa hoặc hủy đơn. */
+  edited?: boolean;
+  /** Tóm tắt tiếng Việt lần sửa/hủy cuối của khách. */
+  changeSummary?: string | null;
   unseen: boolean;
   updatedAt: string;
   portions: number;
@@ -49,7 +53,9 @@ export function OrderCard({ order }: { order: OrderCardData }) {
   const [optimisticSeenFor, setOptimisticSeenFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const done = order.status === "SHIPPED" || order.status === "CANCELLED";
+  const cancelled = order.status === "CANCELLED";
+  const done = order.status === "SHIPPED" || cancelled;
+  const amended = Boolean(order.edited) && !cancelled;
 
   useEffect(() => {
     setOptimisticSeenFor(null);
@@ -104,8 +110,13 @@ export function OrderCard({ order }: { order: OrderCardData }) {
       data-testid="order-card"
       data-order-id={order.id}
       data-status={order.status}
+      data-edited={amended ? "true" : "false"}
       className={`min-w-0 rounded-2xl border bg-white p-3 ${
-        done ? "border-stone-200 opacity-80" : "border-stone-300"
+        cancelled
+          ? "border-red-200 bg-red-50/40 opacity-80"
+          : done
+            ? "border-stone-200 opacity-80"
+            : "border-stone-300"
       }`}
     >
       <details
@@ -130,6 +141,14 @@ export function OrderCard({ order }: { order: OrderCardData }) {
                 Mới
               </span>
             ) : null}
+            {amended ? (
+              <span
+                data-testid="order-amended"
+                className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-bold text-orange-900"
+              >
+                Đã sửa
+              </span>
+            ) : null}
             {order.deliveryChanged ? (
               <span
                 data-testid="order-delivery-changed"
@@ -139,6 +158,15 @@ export function OrderCard({ order }: { order: OrderCardData }) {
               </span>
             ) : null}
           </span>
+          {(amended || cancelled) && order.changeSummary ? (
+            <span
+              data-testid="order-change-summary"
+              className={`break-words text-sm font-medium ${cancelled ? "text-red-800" : "text-orange-900"}`}
+            >
+              {cancelled ? null : "Khách sửa: "}
+              {order.changeSummary}
+            </span>
+          ) : null}
           <span className="break-words text-sm text-stone-700">
             {order.portions} suất · Giao: <strong>{order.deliveryPointName}</strong>
           </span>

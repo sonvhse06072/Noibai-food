@@ -81,4 +81,39 @@ describe("OrderCard unseen derivation", () => {
     const htmlSeen = renderToStaticMarkup(<OrderCard order={sampleCard({ unseen: false })} />);
     expect(htmlSeen).not.toContain('data-testid="order-new-badge"');
   });
+
+  it("đơn khách đã sửa: nhãn Đã sửa kèm phần thay đổi", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({ edited: true, changeSummary: "Cơm gà (Lan): 2 → 1 suất" })}
+      />,
+    );
+    expect(html).toContain('data-testid="order-amended"');
+    expect(html).toContain("Đã sửa");
+    expect(html).toContain("Khách sửa: Cơm gà (Lan): 2 → 1 suất");
+  });
+
+  it("đơn khách đã hủy: nhãn Đã hủy, không có Đã sửa và không có nút đổi trạng thái", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          status: "CANCELLED",
+          statusLabel: "Đã hủy",
+          buttonLabel: null,
+          edited: true,
+          changeSummary: "Khách hủy đơn.",
+        })}
+      />,
+    );
+    expect(html).toContain("Đã hủy");
+    expect(html).toContain("Khách hủy đơn.");
+    expect(html).not.toContain('data-testid="order-amended"');
+    expect(html).not.toContain('data-testid="order-advance"');
+  });
+
+  it("đơn chưa sửa không có nhãn Đã sửa", () => {
+    const html = renderToStaticMarkup(<OrderCard order={sampleCard()} />);
+    expect(html).not.toContain('data-testid="order-amended"');
+    expect(html).not.toContain('data-testid="order-change-summary"');
+  });
 });

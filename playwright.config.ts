@@ -6,6 +6,9 @@ const MEAL_WINDOW_SPECS = /quan-meal-toggle\.spec\.ts$/;
 const ORDER_SPECS = /khach-order\.spec\.ts$/;
 // Live orders (SSE) also set the meal windows around "now"; run after the ordering spec.
 const LIVE_SPECS = /quan-live\.spec\.ts$/;
+// Customer amend/cancel shares the per-IP lookup limit (one key for all e2e requests);
+// run it last so it never races e2e/khach-lookup.spec.ts for that budget.
+const AMEND_SPECS = /khach-amend\.spec\.ts$/;
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
 
@@ -24,7 +27,7 @@ export default defineConfig({
   projects: [
     {
       name: "mobile-chromium",
-      testIgnore: [MEAL_WINDOW_SPECS, ORDER_SPECS, LIVE_SPECS],
+      testIgnore: [MEAL_WINDOW_SPECS, ORDER_SPECS, LIVE_SPECS, AMEND_SPECS],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },
@@ -55,6 +58,15 @@ export default defineConfig({
       name: "mobile-chromium-live",
       testMatch: LIVE_SPECS,
       dependencies: ["mobile-chromium-order"],
+      use: {
+        ...devices["Pixel 5"],
+        viewport: { width: 360, height: 740 },
+      },
+    },
+    {
+      name: "mobile-chromium-amend",
+      testMatch: AMEND_SPECS,
+      dependencies: ["mobile-chromium-live"],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },

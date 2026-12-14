@@ -30,6 +30,8 @@ export default async function SellerOrdersPage({
     phone: o.phone,
     deliveryPointName: o.deliveryPointName,
     deliveryChanged: o.deliveryChanged,
+    edited: o.editedAt !== null,
+    changeSummary: o.changeSummary,
     unseen: o.unseen,
     updatedAt: o.updatedAt.toISOString(),
     portions: o.portions,

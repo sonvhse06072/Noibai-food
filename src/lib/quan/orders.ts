@@ -48,6 +48,10 @@ export interface SellerOrder {
   deliveryPointName: string;
   deliveryChanged: boolean;
   totalVnd: number;
+  /** Lần cuối khách sửa/hủy (null nếu chưa). */
+  editedAt: Date | null;
+  /** Tóm tắt tiếng Việt lần sửa/hủy cuối. */
+  changeSummary: string | null;
   createdAt: Date;
   updatedAt: Date;
   /** Có thông báo chưa xem cho đơn này. */
@@ -97,11 +101,12 @@ export async function resolveSellerMeal(
   return defaultMeal(now, windows);
 }
 
-/** Đơn đang xử lý trước (cũ nhất lên đầu), Ship và Đã hủy xuống cuối. */
+/** Đơn đang xử lý trước (cũ nhất lên đầu), rồi Ship, Đã hủy nằm cuối cùng. */
 export function sortSellerOrders<T extends { status: OrderStatus; createdAt: Date; id: string }>(
   orders: readonly T[],
 ): T[] {
-  const rank = (s: OrderStatus) => (DONE_STATUSES.includes(s) ? 1 : 0);
+  const rank = (s: OrderStatus) =>
+    s === OrderStatus.CANCELLED ? 2 : DONE_STATUSES.includes(s) ? 1 : 0;
   return [...orders].sort(
     (a, b) =>
       rank(a.status) - rank(b.status) ||
@@ -134,6 +139,8 @@ export async function listSellerOrders(
       phoneNormalized: true,
       deliveryChanged: true,
       totalVnd: true,
+      editedAt: true,
+      lastChangeSummary: true,
       createdAt: true,
       updatedAt: true,
       deliveryPoint: { select: { name: true } },
@@ -158,6 +165,8 @@ export async function listSellerOrders(
       deliveryPointName: r.deliveryPoint.name,
       deliveryChanged: r.deliveryChanged,
       totalVnd: r.totalVnd,
+      editedAt: r.editedAt ?? null,
+      changeSummary: r.lastChangeSummary ?? null,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
       unseen: r.notifications.length > 0,

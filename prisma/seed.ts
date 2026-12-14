@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MealType, PrismaClient, Role } from "@prisma/client";
+import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { normalizeUsername } from "../src/lib/auth/username";
-import { DEFAULT_MEAL_WINDOWS } from "../src/lib/time";
+import { getCurrentMeal, getVnDate, type MealWindows } from "../src/lib/time";
 
 export type SeedEnv = Record<string, string | undefined>;
 
@@ -25,10 +28,45 @@ export interface SeedDb {
   mealWindow: Pick<PrismaClient["mealWindow"], "upsert">;
 }
 
+/** Extra tables the demo seed writes (dishes, set meals, today's meal). */
+export interface DemoSeedDb extends SeedDb {
+  dish: Pick<PrismaClient["dish"], "findFirst" | "create" | "update">;
+  setMeal: Pick<PrismaClient["setMeal"], "findFirst" | "create" | "update">;
+  setMealItem: Pick<PrismaClient["setMealItem"], "deleteMany" | "createMany">;
+  shopMeal: Pick<PrismaClient["shopMeal"], "upsert">;
+}
+
+/** Tables wiped by `--demo --reset`, in an order that respects foreign keys. */
+export const RESET_TABLES = [
+  "notification",
+  "order",
+  "shopMeal",
+  "setMeal",
+  "dish",
+  "session",
+  "account",
+  "shop",
+  "deliveryPoint",
+  "mealWindow",
+  "knownPhone",
+  "loginAttempt",
+] as const;
+
+export type ResetTable = (typeof RESET_TABLES)[number];
+
+export type ResetDb = {
+  [K in ResetTable]: Pick<PrismaClient[K], "deleteMany">;
+};
+
 export interface SeedOptions {
   env?: SeedEnv;
   demo?: boolean;
-  db: SeedDb;
+  /** With `demo`: wipe every table first, then seed again. */
+  reset?: boolean;
+  db: SeedDb | (DemoSeedDb & ResetDb);
+  /** Where demo images are written; defaults to `UPLOAD_DIR` or `./uploads`. */
+  uploadDir?: string;
+  now?: () => Date;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }
@@ -38,18 +76,75 @@ export interface SeedResult {
   adminAction: "created" | "reset";
   otherAdmins: string[];
   demoSeeded: boolean;
+  reset: boolean;
   shopsCount: number;
+  sellerUsernames: string[];
+  dishesCount: number;
+  setMealsCount: number;
   deliveryPointsCount: number;
   mealWindowsCount: number;
+  imagesCount: number;
+  /** Meal opened for today in every demo shop, or null outside every window. */
+  openedMeal: "lunch" | "dinner" | null;
 }
 
-export const DEMO_SHOPS = [
+export interface DemoDish {
+  name: string;
+  description: string;
+  priceVnd: number;
+  /** Background colour of the generated sample image. */
+  color: string;
+}
+
+export interface DemoSetMeal {
+  name: string;
+  description: string;
+  priceVnd: number;
+  dishNames: readonly string[];
+}
+
+export interface DemoShop {
+  slug: string;
+  name: string;
+  description: string;
+  address: string;
+  phone: null;
+  color: string;
+  seller: { username: string; displayName: string };
+  dishes: readonly DemoDish[];
+  setMeals: readonly DemoSetMeal[];
+}
+
+export const DEMO_SHOPS: readonly DemoShop[] = [
   {
     slug: "com-nha-noi-bai",
     name: "Cơm Nhà Nội Bài",
     description: "Cơm văn phòng, món mặn truyền thống giao nhanh khu vực sân bay.",
     address: "Khu dịch vụ Nội Bài, Sóc Sơn, Hà Nội",
     phone: null,
+    color: "#c2410c",
+    seller: { username: "comnha", displayName: "Chủ quán Cơm Nhà" },
+    dishes: [
+      { name: "Cơm trắng", description: "Một bát cơm trắng.", priceVnd: 5_000, color: "#f5f5f4" },
+      { name: "Thịt kho trứng", description: "Thịt ba chỉ kho trứng vịt.", priceVnd: 30_000, color: "#92400e" },
+      { name: "Cá rô phi sốt cà chua", description: "Cá rô phi chiên sốt cà chua.", priceVnd: 35_000, color: "#dc2626" },
+      { name: "Rau muống xào tỏi", description: "Rau muống xào tỏi giòn.", priceVnd: 15_000, color: "#16a34a" },
+      { name: "Canh bí nấu tôm", description: "Canh bí xanh nấu tôm khô.", priceVnd: 10_000, color: "#65a30d" },
+    ],
+    setMeals: [
+      {
+        name: "Suất thịt kho",
+        description: "Cơm, thịt kho trứng, rau muống, canh bí.",
+        priceVnd: 45_000,
+        dishNames: ["Cơm trắng", "Thịt kho trứng", "Rau muống xào tỏi", "Canh bí nấu tôm"],
+      },
+      {
+        name: "Suất cá sốt",
+        description: "Cơm, cá rô phi sốt cà chua, rau muống.",
+        priceVnd: 50_000,
+        dishNames: ["Cơm trắng", "Cá rô phi sốt cà chua", "Rau muống xào tỏi"],
+      },
+    ],
   },
   {
     slug: "bun-pho-san-bay",
@@ -57,6 +152,29 @@ export const DEMO_SHOPS = [
     description: "Bún bò, phở bò, bún chả nóng hổi phục vụ trưa và tối.",
     address: "Đường Võ Văn Kiệt, Nội Bài, Sóc Sơn, Hà Nội",
     phone: null,
+    color: "#b45309",
+    seller: { username: "bunpho", displayName: "Chủ quán Bún Phở" },
+    dishes: [
+      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", priceVnd: 45_000, color: "#ca8a04" },
+      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", priceVnd: 45_000, color: "#a16207" },
+      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", priceVnd: 50_000, color: "#b91c1c" },
+      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", priceVnd: 5_000, color: "#eab308" },
+      { name: "Trà đá", description: "Một cốc trà đá.", priceVnd: 3_000, color: "#78716c" },
+    ],
+    setMeals: [
+      {
+        name: "Suất phở đầy đủ",
+        description: "Phở bò tái, quẩy, trà đá.",
+        priceVnd: 50_000,
+        dishNames: ["Phở bò tái", "Quẩy", "Trà đá"],
+      },
+      {
+        name: "Suất bún chả",
+        description: "Bún chả Hà Nội kèm trà đá.",
+        priceVnd: 45_000,
+        dishNames: ["Bún chả Hà Nội", "Trà đá"],
+      },
+    ],
   },
   {
     slug: "bep-xanh-healthy",
@@ -64,8 +182,31 @@ export const DEMO_SHOPS = [
     description: "Cơm gạo lứt, salad, ức gà cho nhân viên hàng không.",
     address: "Cổng A Nhà ga T1, Nội Bài, Sóc Sơn, Hà Nội",
     phone: null,
+    color: "#15803d",
+    seller: { username: "bepxanh", displayName: "Chủ quán Bếp Xanh" },
+    dishes: [
+      { name: "Cơm gạo lứt", description: "Một hộp cơm gạo lứt.", priceVnd: 10_000, color: "#78350f" },
+      { name: "Ức gà áp chảo", description: "Ức gà áp chảo sốt tiêu đen.", priceVnd: 40_000, color: "#d97706" },
+      { name: "Cá hồi nướng", description: "Cá hồi nướng chanh dây.", priceVnd: 70_000, color: "#f97316" },
+      { name: "Salad rau củ", description: "Salad xà lách, cà chua, dưa chuột.", priceVnd: 25_000, color: "#22c55e" },
+      { name: "Nước ép cam", description: "Nước ép cam nguyên chất.", priceVnd: 20_000, color: "#fb923c" },
+    ],
+    setMeals: [
+      {
+        name: "Suất ức gà",
+        description: "Cơm gạo lứt, ức gà áp chảo, salad rau củ.",
+        priceVnd: 65_000,
+        dishNames: ["Cơm gạo lứt", "Ức gà áp chảo", "Salad rau củ"],
+      },
+      {
+        name: "Suất cá hồi",
+        description: "Cơm gạo lứt, cá hồi nướng, nước ép cam.",
+        priceVnd: 90_000,
+        dishNames: ["Cơm gạo lứt", "Cá hồi nướng", "Nước ép cam"],
+      },
+    ],
   },
-] as const;
+];
 
 export const DEMO_DELIVERY_POINTS = [
   {
@@ -88,24 +229,30 @@ export const DEMO_DELIVERY_POINTS = [
     description: "Sảnh lễ tân tòa nhà kỹ thuật",
     sortOrder: 4,
   },
+  {
+    name: "Cảng vụ hàng không miền Bắc",
+    description: "Sảnh tầng 1 tòa nhà Cảng vụ",
+    sortOrder: 5,
+  },
 ] as const;
 
+/**
+ * Demo windows cover the whole day so a shop can open a meal at any time:
+ * lunch [00:00, 12:00), dinner [12:00, 23:59). Both are valid same-day
+ * windows for the admin form; only the last minute of the day is uncovered.
+ */
 export const DEMO_MEAL_WINDOWS = [
-  {
-    mealType: MealType.LUNCH,
-    startTime: DEFAULT_MEAL_WINDOWS.lunch.start,
-    endTime: DEFAULT_MEAL_WINDOWS.lunch.end,
-  },
-  {
-    mealType: MealType.DINNER,
-    startTime: DEFAULT_MEAL_WINDOWS.dinner.start,
-    endTime: DEFAULT_MEAL_WINDOWS.dinner.end,
-  },
+  { mealType: MealType.LUNCH, startTime: "00:00", endTime: "12:00" },
+  { mealType: MealType.DINNER, startTime: "12:00", endTime: "23:59" },
 ] as const;
 
-export function parseSeedArgs(argv: string[]): { demo: boolean } {
+/** Same minimum as admin-created seller accounts. */
+export const DEMO_PASSWORD_MIN_LENGTH = 8;
+
+export function parseSeedArgs(argv: string[]): { demo: boolean; reset: boolean } {
   return {
     demo: argv.includes("--demo"),
+    reset: argv.includes("--reset"),
   };
 }
 
@@ -129,14 +276,201 @@ export function readAdminCredentials(env: SeedEnv): {
   return { username, password };
 }
 
+/** Password of every demo seller account, from `DEMO_SELLER_PASSWORD`. */
+export function readDemoSellerPassword(env: SeedEnv): string {
+  const password = env.DEMO_SELLER_PASSWORD ?? "";
+  if (!password) {
+    throw new SeedConfigError(
+      "Thiếu biến môi trường bắt buộc cho --demo: DEMO_SELLER_PASSWORD.",
+    );
+  }
+  if (password.length < DEMO_PASSWORD_MIN_LENGTH) {
+    throw new SeedConfigError(
+      `DEMO_SELLER_PASSWORD phải có ít nhất ${DEMO_PASSWORD_MIN_LENGTH} ký tự.`,
+    );
+  }
+  return password;
+}
+
+/** Small solid-colour PNG used as a sample dish image. */
+export async function renderDemoImage(color: string): Promise<Buffer> {
+  return sharp({
+    create: { width: 320, height: 240, channels: 3, background: color },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+}
+
+/**
+ * Stored name for a demo image: the upload naming rule (32 hex characters and
+ * a known extension) derived from the content, so a re-run reuses the file.
+ */
+export function demoImageName(data: Buffer): string {
+  return `${createHash("sha256").update(data).digest("hex").slice(0, 32)}.png`;
+}
+
+async function writeDemoImage(dir: string, color: string): Promise<string> {
+  const data = await renderDemoImage(color);
+  const name = demoImageName(data);
+  try {
+    await writeFile(path.join(dir, name), data, { flag: "wx" });
+  } catch (error) {
+    // Same name means same bytes: the file from a previous run is kept.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return name;
+}
+
+function isDemoDb(db: SeedOptions["db"]): db is DemoSeedDb & ResetDb {
+  return "dish" in db && "setMeal" in db && "shopMeal" in db;
+}
+
+async function resetAll(db: ResetDb): Promise<void> {
+  for (const table of RESET_TABLES) {
+    // Each delegate's deleteMany has its own args type; `{}` matches all rows.
+    await (db[table].deleteMany as (args: object) => Promise<unknown>)({});
+  }
+}
+
+async function upsertSeller(
+  db: SeedDb,
+  shopId: string,
+  seller: DemoShop["seller"],
+  password: string,
+): Promise<void> {
+  const username = normalizeUsername(seller.username);
+  const existing = await db.account.findUnique({ where: { username } });
+  if (existing && existing.role !== Role.SELLER) {
+    throw new SeedConfigError(
+      `Tài khoản "${username}" đã tồn tại với vai trò ${existing.role}, không dùng làm tài khoản quán mẫu được.`,
+    );
+  }
+  const passwordHash = await hashPassword(password);
+  if (existing) {
+    await db.account.update({
+      where: { id: existing.id },
+      data: {
+        displayName: seller.displayName,
+        passwordHash,
+        shopId,
+        isLocked: false,
+      },
+    });
+    await db.session.deleteMany({ where: { accountId: existing.id } });
+  } else {
+    await db.account.create({
+      data: {
+        username,
+        displayName: seller.displayName,
+        passwordHash,
+        role: Role.SELLER,
+        shopId,
+        isLocked: false,
+      },
+    });
+  }
+}
+
+async function upsertDish(
+  db: DemoSeedDb,
+  shopId: string,
+  dish: DemoDish,
+  sortOrder: number,
+  imageUrl: string,
+): Promise<string> {
+  const data = {
+    description: dish.description,
+    priceVnd: dish.priceVnd,
+    imageUrl,
+    isAvailable: true,
+    isHidden: false,
+    sortOrder,
+  };
+  const existing = await db.dish.findFirst({
+    where: { shopId, name: dish.name },
+    select: { id: true },
+  });
+  if (existing) {
+    await db.dish.update({ where: { id: existing.id }, data });
+    return existing.id;
+  }
+  const created = await db.dish.create({
+    data: { ...data, shopId, name: dish.name },
+  });
+  return created.id;
+}
+
+async function upsertSetMeal(
+  db: DemoSeedDb,
+  shopId: string,
+  setMeal: DemoSetMeal,
+  sortOrder: number,
+  dishIds: Map<string, string>,
+): Promise<void> {
+  const data = {
+    description: setMeal.description,
+    priceVnd: setMeal.priceVnd,
+    isAvailable: true,
+    isHidden: false,
+    sortOrder,
+  };
+  const existing = await db.setMeal.findFirst({
+    where: { shopId, name: setMeal.name },
+    select: { id: true },
+  });
+  let setMealId: string;
+  if (existing) {
+    await db.setMeal.update({ where: { id: existing.id }, data });
+    setMealId = existing.id;
+  } else {
+    const created = await db.setMeal.create({
+      data: { ...data, shopId, name: setMeal.name },
+    });
+    setMealId = created.id;
+  }
+  await db.setMealItem.deleteMany({ where: { setMealId } });
+  await db.setMealItem.createMany({
+    data: setMeal.dishNames.map((name) => {
+      const dishId = dishIds.get(name);
+      if (!dishId) {
+        throw new Error(`Suất mẫu "${setMeal.name}" dùng món không có: ${name}`);
+      }
+      return { setMealId, dishId, quantity: 1 };
+    }),
+  });
+}
+
+function demoWindows(): MealWindows {
+  const [lunch, dinner] = DEMO_MEAL_WINDOWS;
+  return {
+    lunch: { start: lunch.startTime, end: lunch.endTime },
+    dinner: { start: dinner.startTime, end: dinner.endTime },
+  };
+}
+
 export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
   const env = options.env ?? process.env;
   const demo = options.demo ?? false;
+  const reset = options.reset ?? false;
   const log = options.log ?? ((msg: string) => console.log(msg));
   const warn = options.warn ?? ((msg: string) => console.warn(msg));
+  const now = options.now ?? (() => new Date());
   const { db } = options;
 
+  if (reset && !demo) {
+    throw new SeedConfigError("--reset chỉ dùng cùng --demo.");
+  }
+
   const { username, password } = readAdminCredentials(env);
+  const sellerPassword = demo ? readDemoSellerPassword(env) : "";
+  if (demo && !isDemoDb(db)) {
+    throw new Error("seedDatabase: --demo cần client có đủ bảng món, suất và bữa.");
+  }
+
+  if (reset && isDemoDb(db)) {
+    await resetAll(db);
+    warn("Đã xóa toàn bộ dữ liệu (--reset) trước khi seed lại.");
+  }
 
   const existing = await db.account.findUnique({ where: { username } });
   if (existing && existing.role !== Role.ADMIN) {
@@ -190,36 +524,28 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     log(`Đã tạo tài khoản ADMIN mới: ${username}.`);
   }
 
-  if (!demo) {
+  if (!demo || !isDemoDb(db)) {
     return {
       adminUsername: username,
       adminAction,
       otherAdmins,
       demoSeeded: false,
+      reset: false,
       shopsCount: 0,
+      sellerUsernames: [],
+      dishesCount: 0,
+      setMealsCount: 0,
       deliveryPointsCount: 0,
       mealWindowsCount: 0,
+      imagesCount: 0,
+      openedMeal: null,
     };
   }
 
-  for (const shop of DEMO_SHOPS) {
-    await db.shop.upsert({
-      where: { slug: shop.slug },
-      update: {
-        name: shop.name,
-        description: shop.description,
-        address: shop.address,
-        phone: shop.phone,
-      },
-      create: {
-        slug: shop.slug,
-        name: shop.name,
-        description: shop.description,
-        address: shop.address,
-        phone: shop.phone,
-      },
-    });
-  }
+  const uploadDir = path.resolve(
+    options.uploadDir ?? (env.UPLOAD_DIR?.trim() || "./uploads"),
+  );
+  await mkdir(uploadDir, { recursive: true });
 
   for (const point of DEMO_DELIVERY_POINTS) {
     await db.deliveryPoint.upsert({
@@ -253,8 +579,79 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     });
   }
 
+  const current = now();
+  const windows = demoWindows();
+  const openedMeal = getCurrentMeal(current, windows);
+  const vnDate = getVnDate(current);
+  const images = new Set<string>();
+  const sellerUsernames: string[] = [];
+  let dishesCount = 0;
+  let setMealsCount = 0;
+
+  for (const shop of DEMO_SHOPS) {
+    const shopImage = await writeDemoImage(uploadDir, shop.color);
+    images.add(shopImage);
+    const fields = {
+      name: shop.name,
+      description: shop.description,
+      address: shop.address,
+      phone: shop.phone,
+      imageUrl: `/uploads/${shopImage}`,
+      isLocked: false,
+    };
+    const row = await db.shop.upsert({
+      where: { slug: shop.slug },
+      update: fields,
+      create: { ...fields, slug: shop.slug },
+    });
+
+    await upsertSeller(db, row.id, shop.seller, sellerPassword);
+    sellerUsernames.push(normalizeUsername(shop.seller.username));
+
+    const dishIds = new Map<string, string>();
+    for (const [index, dish] of shop.dishes.entries()) {
+      const image = await writeDemoImage(uploadDir, dish.color);
+      images.add(image);
+      dishIds.set(
+        dish.name,
+        await upsertDish(db, row.id, dish, index + 1, `/uploads/${image}`),
+      );
+      dishesCount += 1;
+    }
+
+    for (const [index, setMeal] of shop.setMeals.entries()) {
+      await upsertSetMeal(db, row.id, setMeal, index + 1, dishIds);
+      setMealsCount += 1;
+    }
+
+    if (openedMeal) {
+      const mealType = openedMeal === "lunch" ? MealType.LUNCH : MealType.DINNER;
+      const serviceDate = new Date(`${vnDate}T00:00:00.000Z`);
+      const closeAt = new Date(`${vnDate}T${windows[openedMeal].end}:00+07:00`);
+      await db.shopMeal.upsert({
+        where: {
+          shopId_serviceDate_mealType: { shopId: row.id, serviceDate, mealType },
+        },
+        create: {
+          shopId: row.id,
+          serviceDate,
+          mealType,
+          openAt: current,
+          closeAt,
+          isOpen: true,
+        },
+        update: { isOpen: true, openAt: current, closeAt },
+      });
+    }
+  }
+
   log(
-    `Đã khởi tạo dữ liệu mẫu: ${DEMO_SHOPS.length} quán, ${DEMO_DELIVERY_POINTS.length} điểm giao, ${DEMO_MEAL_WINDOWS.length} khung giờ.`,
+    `Đã khởi tạo dữ liệu mẫu: ${DEMO_SHOPS.length} quán (tài khoản: ${sellerUsernames.join(", ")}), ${dishesCount} món, ${setMealsCount} suất, ${DEMO_DELIVERY_POINTS.length} điểm giao, ${DEMO_MEAL_WINDOWS.length} khung giờ, ${images.size} ảnh mẫu.`,
+  );
+  log(
+    openedMeal
+      ? `Đã mở bữa ${openedMeal === "lunch" ? "trưa" : "tối"} hôm nay cho cả ${DEMO_SHOPS.length} quán.`
+      : "Hiện ngoài mọi khung giờ, chưa mở bữa nào.",
   );
 
   return {
@@ -262,17 +659,23 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     adminAction,
     otherAdmins,
     demoSeeded: true,
+    reset,
     shopsCount: DEMO_SHOPS.length,
+    sellerUsernames,
+    dishesCount,
+    setMealsCount,
     deliveryPointsCount: DEMO_DELIVERY_POINTS.length,
     mealWindowsCount: DEMO_MEAL_WINDOWS.length,
+    imagesCount: images.size,
+    openedMeal,
   };
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
-  const { demo } = parseSeedArgs(argv);
+  const { demo, reset } = parseSeedArgs(argv);
   const prisma = new PrismaClient();
   try {
-    await seedDatabase({ env: process.env, demo, db: prisma });
+    await seedDatabase({ env: process.env, demo, reset, db: prisma });
   } finally {
     await prisma.$disconnect();
   }

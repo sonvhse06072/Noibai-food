@@ -48,6 +48,29 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Demo data, run once on demand: docker compose --profile seed run --rm seed
+  # Wipe and re-seed:               docker compose --profile seed run --rm seed --demo --reset
+  # The profile keeps it out of a plain `docker compose up`.
+  seed:
+    profiles: ["seed"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: seed
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:-change-me-local-dev-only}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
 volumes:
   postgres_data:
   uploads:

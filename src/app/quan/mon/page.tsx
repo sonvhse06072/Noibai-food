@@ -72,7 +72,7 @@ export default async function SellerMenuPage({
                 name: dish.name,
                 description: dish.description,
                 imageUrl: dish.imageUrl,
-                priceVnd: dish.priceVnd,
+                priceVnd: dish.priceVnd ?? 0,
                 isAvailable: dish.isAvailable,
               }}
             />

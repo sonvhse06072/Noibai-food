@@ -65,10 +65,12 @@ describe("Prisma schema & generated client", () => {
     for (const model of Prisma.dmmf.datamodel.models) {
       for (const field of model.fields) {
         expect(["Float", "Decimal"]).not.toContain(field.type);
-        if (/(price|total|amount|fee|vnd)/i.test(field.name)) {
+        if (field.kind === "scalar" && /(price|total|amount|fee|vnd)/i.test(field.name)) {
           moneyFieldsFound.push(`${model.name}.${field.name}`);
           expect(field.type).toBe("Int");
-          expect(field.isRequired).toBe(true);
+          if (`${model.name}.${field.name}` !== "Dish.priceVnd") {
+            expect(field.isRequired).toBe(true);
+          }
         }
       }
     }
@@ -164,6 +166,42 @@ describe("Hide-flags migration", () => {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
     expect(sql).toMatch(/ALTER TABLE "Dish" ADD COLUMN\s+"isHidden" BOOLEAN NOT NULL DEFAULT false/);
     expect(sql).toMatch(/ALTER TABLE "SetMeal" ADD COLUMN\s+"isHidden" BOOLEAN NOT NULL DEFAULT false/);
+  });
+});
+
+describe("Price tiers & dish categories", () => {
+  it("makes Dish.priceVnd nullable and keeps Shop.theme", () => {
+    expect(getField("Dish", "priceVnd").isRequired).toBe(false);
+    expect(getField("Shop", "theme").type).toBe("String");
+  });
+
+  it("defines ShopPriceTier with soft delete", () => {
+    expect(getField("ShopPriceTier", "shopId").isRequired).toBe(true);
+    expect(getField("ShopPriceTier", "priceVnd").type).toBe("Int");
+    expect(getField("ShopPriceTier", "sortOrder").type).toBe("Int");
+    expect(getField("ShopPriceTier", "deletedAt").isRequired).toBe(false);
+  });
+
+  it("defines DishCategory with unique nameKey and ShopDishCategory join", () => {
+    expect(getField("DishCategory", "name").type).toBe("String");
+    expect(getField("DishCategory", "nameKey").isUnique).toBe(true);
+    const join = dmmfModels.get("ShopDishCategory");
+    expect(join?.primaryKey?.fields).toEqual(["shopId", "categoryId"]);
+  });
+
+  it("migration adds tables and partial unique index for active tiers", () => {
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((entry) => /^\d{14}_price_tiers_categories$/.test(entry));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toContain('CREATE TABLE "ShopPriceTier"');
+    expect(sql).toContain('CREATE TABLE "DishCategory"');
+    expect(sql).toContain('CREATE TABLE "ShopDishCategory"');
+    expect(sql).toContain('ALTER TABLE "Dish" ALTER COLUMN "priceVnd" DROP NOT NULL');
+    expect(sql).toMatch(/UNIQUE INDEX "[^"]+" ON "ShopPriceTier"\("shopId", "priceVnd"\) WHERE "deletedAt" IS NULL/);
+    expect(sql).toMatch(/UNIQUE INDEX "DishCategory_nameKey_key"/);
+    expect(sql).not.toMatch(/DROP COLUMN|DROP TABLE/);
   });
 });
 

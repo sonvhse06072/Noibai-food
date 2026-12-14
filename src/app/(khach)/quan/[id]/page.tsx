@@ -130,7 +130,7 @@ export default async function KhachShopPage({ params }: Params) {
           shopId={shop.id}
           dishes={dishes
             .filter((d) => d.isOrderable)
-            .map((d) => ({ id: d.id, name: d.name, priceVnd: d.priceVnd }))}
+            .map((d) => ({ id: d.id, name: d.name, priceVnd: d.priceVnd ?? 0 }))}
         />
       </section>
 
@@ -163,7 +163,7 @@ export default async function KhachShopPage({ params }: Params) {
                       {dish.name}
                     </h3>
                     <p className="shrink-0 text-base font-semibold text-amber-800">
-                      {formatPriceVnd(dish.priceVnd)}
+                      {formatPriceVnd(dish.priceVnd ?? 0)}
                     </p>
                   </div>
                   {dish.description ? (

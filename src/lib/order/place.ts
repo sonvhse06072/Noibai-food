@@ -358,7 +358,7 @@ async function priceLines(
           picked.length === 1
             ? picked[0].name
             : `Suất tự chọn: ${picked.map((d) => d.name).join(" + ")}`,
-        unitPriceVnd: assertVnd(picked.reduce((sum, d) => sum + d.priceVnd, 0)),
+        unitPriceVnd: assertVnd(picked.reduce((sum, d) => sum + (d.priceVnd ?? 0), 0)),
         quantity: line.quantity,
       });
     }

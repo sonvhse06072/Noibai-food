@@ -109,8 +109,14 @@ test.describe("khách tra cứu đơn (cần database)", () => {
         deliveryPointId: pointId,
         phoneNormalized: phoneA,
         status: "COOKING",
-        totalVnd: 45000,
-        items: { create: [{ ordererName: "Khách", itemName: `Suất lookup ${tag}`, unitPriceVnd: 45000, quantity: 1 }] },
+        // Đơn kiểu cũ (trước khi có mức giá): giá suất đã chụp 32.500 đ, không thuộc mức giá nào.
+        totalVnd: 2 * 32500 + 45000,
+        items: {
+          create: [
+            { ordererName: "Khách", itemName: `Suất lookup ${tag}`, unitPriceVnd: 45000, quantity: 1, note: `Không hành ${tag}`, createdAt: new Date(now - 2000) },
+            { ordererName: "Bạn", itemName: `Suất cũ ${tag}`, unitPriceVnd: 32500, quantity: 2, createdAt: new Date(now - 1000) },
+          ],
+        },
       },
     });
     await db.order.create({
@@ -156,7 +162,15 @@ test.describe("khách tra cứu đơn (cần database)", () => {
     await expect(order).toContainText("Bữa trưa");
     await expect(order).toContainText(`Suất lookup ${tag}`);
     await expect(page.getByTestId("lookup-status")).toHaveText("Đang làm");
-    await expect(order).toContainText("45.000");
+    await expect(page.getByTestId("lookup-total")).toHaveText(/^Tổng: 110\.000\s*đ$/);
+    // Ghi chú hiện dưới đúng suất; suất không ghi chú thì không có dòng ghi chú.
+    const items = order.getByTestId("lookup-item");
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0).getByTestId("lookup-item-note")).toHaveText(`Ghi chú: Không hành ${tag}`);
+    await expect(items.nth(1).getByTestId("lookup-item-note")).toHaveCount(0);
+    // Không hiện giá món lẻ / giá từng suất: chỉ có tổng đơn.
+    await expect(order).not.toContainText("45.000");
+    await expect(order).not.toContainText("32.500");
     await expect(page.locator("body")).not.toContainText(`Suất hôm qua ${tag}`);
     assertNoPhoneInUrl(page.url(), phoneA);
 

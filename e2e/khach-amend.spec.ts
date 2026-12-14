@@ -24,6 +24,8 @@ let username = "";
 let pointA = "";
 let pointB = "";
 const pointBName = `Điểm B sửa ${tag}`;
+const noteBefore = `Ít cơm ${tag}`;
+const noteAfter = `Thêm ớt ${tag}`;
 /** Đơn NEW, COOKING, READY của cùng một số, tạo theo thứ tự này. */
 const orders: Record<"fresh" | "cooking" | "ready", { id: string; code: string }> = {
   fresh: { id: "", code: "" },
@@ -48,7 +50,14 @@ async function createOrder(code: string, status: OrderStatus, shopMealId: string
       createdAt,
       items: {
         create: [
-          { ordererName: "Lan", itemName: `Cơm gà ${tag}`, unitPriceVnd: 35000, quantity: 2, createdAt },
+          {
+            ordererName: "Lan",
+            itemName: `Cơm gà ${tag}`,
+            unitPriceVnd: 35000,
+            quantity: 2,
+            note: noteBefore,
+            createdAt,
+          },
           {
             ordererName: "Minh",
             itemName: `Bún chả ${tag}`,
@@ -205,6 +214,14 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
       }
       await expect(ready.getByRole("button", { name: "Sửa đơn" })).toHaveCount(0);
       await expect(ready.getByRole("button", { name: "Hủy đơn" })).toHaveCount(0);
+      // Ghi chú từng suất hiện ở tra cứu; không hiện giá món lẻ / giá suất (chỉ tổng).
+      await expect(fresh.getByTestId("lookup-item-note")).toHaveText(`Ghi chú: ${noteBefore}`);
+      await expect(fresh).not.toContainText("35.000");
+      await expect(fresh).not.toContainText("40.000");
+      // Quán cũng thấy ghi chú trong tab Đơn.
+      await expect(sellerCard(sp, orders.fresh.id).getByTestId("order-item-note")).toHaveText(
+        `Ghi chú: ${noteBefore}`,
+      );
 
       /* --- Đơn mới: giảm Cơm gà 2 → 1 và đổi điểm giao. --- */
       await fresh.getByRole("button", { name: "Sửa đơn" }).click();
@@ -214,6 +231,9 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
       await expectTapTarget(minus);
       await expectTapTarget(form1.getByRole("button", { name: `Tăng Cơm gà ${tag}` }));
       await minus.click();
+      // Ô ghi chú điền sẵn ghi chú cũ; giá trong form là giá suất đã chụp lúc đặt.
+      await expect(form1.getByLabel("Ghi chú").first()).toHaveValue(noteBefore);
+      await expect(form1.getByTestId("edit-line").first()).toContainText("35.000 đ/suất");
       await form1.getByLabel("Điểm giao").selectOption(pointB);
       await expect(form1.getByTestId("edit-total")).toContainText("75.000");
       for (const el of [
@@ -222,6 +242,7 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
         form1.getByRole("button", { name: "Thôi" }),
         form1.getByRole("button", { name: "Bỏ suất" }).first(),
         form1.getByLabel("Tên người đặt").first(),
+        form1.getByLabel("Ghi chú").first(),
       ]) {
         await expectTapTarget(el);
       }
@@ -254,21 +275,30 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
       await lines.nth(1).getByRole("button", { name: "Bỏ suất" }).click();
       await expect(lines.nth(1)).toHaveAttribute("data-removed", "true");
       await lines.nth(0).getByLabel("Tên người đặt").fill("Lan Anh");
+      await lines.nth(0).getByLabel("Ghi chú").fill(noteAfter);
       await form2.getByLabel("Điểm giao").selectOption(pointB);
       await expect(form2.getByTestId("edit-total")).toContainText("70.000");
       await form2.getByRole("button", { name: "Lưu thay đổi" }).click();
       await expect(cooking.getByTestId("lookup-total")).toContainText("70.000");
       await expect(cooking).toContainText("Lan Anh");
       await expect(cooking).not.toContainText(`Bún chả ${tag}`);
+      await expect(cooking.getByTestId("lookup-item-note")).toHaveText(`Ghi chú: ${noteAfter}`);
       await expect(cooking.getByTestId("lookup-status")).toHaveText("Đang làm");
 
       const card2 = sellerCard(sp, orders.cooking.id);
       await expect(card2.getByTestId("order-amended")).toHaveText("Đã sửa", { timeout: 5_000 });
       await expect(card2.getByTestId("order-change-summary")).toContainText(`Bỏ 1 Bún chả ${tag} (Minh)`);
       await expect(card2.getByTestId("order-change-summary")).toContainText("Lan → Lan Anh");
+      await expect(card2.getByTestId("order-change-summary")).toContainText(`"${noteBefore}" → "${noteAfter}"`);
+      await expect(card2.getByTestId("order-item-note")).toHaveText(`Ghi chú: ${noteAfter}`);
       await expect.poll(() => unseenCount(sp), { timeout: 5_000 }).toBe(countBefore + 2);
       await expectNotReloaded(sp);
-      expect((await prisma!.order.findUnique({ where: { id: orders.cooking.id } }))?.totalVnd).toBe(70000);
+      const saved2 = await prisma!.order.findUnique({
+        where: { id: orders.cooking.id },
+        include: { items: true },
+      });
+      expect(saved2?.totalVnd).toBe(70000);
+      expect(saved2?.items.find((i) => i.itemName === `Cơm gà ${tag}`)?.note).toBe(noteAfter);
 
       /* --- Khách hủy đơn mới: quán thấy Đã hủy ≤5 giây và đơn xuống cuối. --- */
       await expect(sp.getByTestId("order-card").first()).toHaveAttribute("data-order-id", orders.fresh.id);

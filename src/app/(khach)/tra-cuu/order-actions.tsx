@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { NOTE_MAX, normalizeNote } from "@/lib/khach/cart";
 import type { LookupOrder, LookupResult } from "@/lib/khach/lookup";
 import type { AmendItemChange } from "@/lib/order/amend";
 import {
@@ -22,6 +23,8 @@ interface Line {
   originalName: string;
   quantity: number;
   ordererName: string;
+  originalNote: string;
+  note: string;
 }
 
 function initialLines(order: LookupOrder): Line[] {
@@ -33,20 +36,36 @@ function initialLines(order: LookupOrder): Line[] {
     originalName: i.ordererName,
     quantity: i.quantity,
     ordererName: i.ordererName,
+    originalNote: i.note ?? "",
+    note: i.note ?? "",
   }));
 }
 
-/** Chỉ gửi các suất có thay đổi (số lượng hoặc tên). */
+/** Ghi chú đã làm sạch như server; `undefined` nếu quá dài. */
+function cleanedNote(value: string): string | undefined {
+  const r = normalizeNote(value);
+  return r ? (r.note ?? "") : undefined;
+}
+
+/** Ghi chú của suất quá dài (sau khi làm sạch). */
+export function noteTooLong(line: Pick<Line, "quantity" | "note">): boolean {
+  return line.quantity > 0 && cleanedNote(line.note) === undefined;
+}
+
+/** Chỉ gửi các suất có thay đổi (số lượng, tên hoặc ghi chú). */
 export function changedItems(lines: Line[]): AmendItemChange[] {
   const out: AmendItemChange[] = [];
   for (const l of lines) {
     const name = l.ordererName.trim().replace(/\s+/g, " ");
     const nameChanged = l.quantity > 0 && name !== l.originalName;
-    if (l.quantity === l.originalQuantity && !nameChanged) continue;
+    const note = cleanedNote(l.note);
+    const noteChanged = l.quantity > 0 && note !== undefined && note !== l.originalNote;
+    if (l.quantity === l.originalQuantity && !nameChanged && !noteChanged) continue;
     out.push({
       itemId: l.id,
       quantity: l.quantity,
       ...(nameChanged ? { ordererName: name } : {}),
+      ...(noteChanged ? { note: note ? note : null } : {}),
     });
   }
   return out;
@@ -106,6 +125,10 @@ export function OrderActions({
 
   function save() {
     setError(null);
+    if (lines.some(noteTooLong)) {
+      setError(`Ghi chú mỗi suất tối đa ${NOTE_MAX} ký tự.`);
+      return;
+    }
     const items = changedItems(lines);
     if (items.some((i) => i.ordererName !== undefined && (!i.ordererName || i.ordererName.length > nameMax))) {
       setError(`Vui lòng nhập tên người đặt (tối đa ${nameMax} ký tự).`);
@@ -187,6 +210,7 @@ export function OrderActions({
               const removed = l.quantity === 0;
               const qtyId = `qty-${order.code}-${idx}`;
               const nameId = `name-${order.code}-${idx}`;
+              const noteId = `note-${order.code}-${idx}`;
               return (
                 <li
                   key={l.id}
@@ -195,7 +219,7 @@ export function OrderActions({
                   className="min-w-0 space-y-2 rounded-lg border border-stone-200 bg-white p-2"
                 >
                   <p className={`break-words text-base font-semibold ${removed ? "text-stone-400 line-through" : "text-stone-900"}`}>
-                    {l.name} · {vnd(l.unitPriceVnd)}
+                    {l.name} · {vnd(l.unitPriceVnd)}/suất
                   </p>
                   {removed ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -264,6 +288,21 @@ export function OrderActions({
                           value={l.ordererName}
                           onChange={(e) => setLine(l.id, { ordererName: e.target.value })}
                           className="min-h-[44px] w-full rounded-lg border border-stone-300 bg-white px-3 text-base"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor={noteId} className="block text-sm text-stone-700">
+                          Ghi chú
+                        </label>
+                        <textarea
+                          id={noteId}
+                          data-testid="edit-note"
+                          rows={2}
+                          maxLength={NOTE_MAX}
+                          value={l.note}
+                          placeholder="Ví dụ: ít cơm, không hành"
+                          onChange={(e) => setLine(l.id, { note: e.target.value })}
+                          className="min-h-[44px] w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-base"
                         />
                       </div>
                     </>

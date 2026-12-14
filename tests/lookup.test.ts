@@ -13,7 +13,14 @@ interface FakeOrderRow {
   serviceDate: Date;
   shop: { name: string };
   shopMeal: { mealType: "LUNCH" | "DINNER" };
-  items: { itemName: string; quantity: number }[];
+  items: {
+    itemName: string;
+    quantity: number;
+    id?: string;
+    ordererName?: string;
+    unitPriceVnd?: number;
+    note?: string | null;
+  }[];
 }
 
 function fakeDb(rows?: FakeOrderRow[]) {
@@ -71,6 +78,39 @@ describe("lookupOrdersByPhone", () => {
       totalVnd: 50000,
       items: [{ name: "Suất trứng", quantity: 2 }],
     });
+  });
+
+  it("returns each item's note and the unit price captured at order time", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
+    const { db, findMany } = fakeDb([
+      {
+        code: "OLDP2345",
+        status: "NEW",
+        totalVnd: 95000,
+        phoneNormalized: "0901234567",
+        serviceDate: vnServiceDate(now),
+        shop: { name: "Quán A" },
+        shopMeal: { mealType: "LUNCH" },
+        items: [
+          // Đơn đặt trước khi có mức giá: giá đã chụp không phải mức giá hiện tại.
+          { id: "i1", itemName: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm" },
+          { id: "i2", itemName: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null },
+        ],
+      },
+    ]);
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      select: { items: { select: { note: true, unitPriceVnd: true } } },
+    });
+    expect(r.ok && r.orders[0].totalVnd).toBe(95000);
+    expect(r.ok && r.orders[0].items).toEqual([
+      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm" },
+      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null },
+    ]);
   });
 
   it("maps every order status using plan #56 STATUS_LABELS", async () => {

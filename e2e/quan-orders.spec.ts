@@ -84,6 +84,7 @@ async function createOrder(
     unseen?: boolean;
     deliveryChanged?: boolean;
     phone?: string;
+    note?: string;
   },
 ): Promise<string> {
   const db = prisma!;
@@ -100,7 +101,13 @@ async function createOrder(
       createdAt: new Date(Date.now() - opts.minutesAgo * 60_000),
       items: {
         create: [
-          { ordererName: opts.ordererName, itemName: opts.itemName, unitPriceVnd: 45000, quantity: 1 },
+          {
+            ordererName: opts.ordererName,
+            itemName: opts.itemName,
+            unitPriceVnd: 45000,
+            quantity: 1,
+            note: opts.note ?? null,
+          },
         ],
       },
     },
@@ -178,6 +185,7 @@ test.describe("tab Đơn của quán (cần database)", () => {
     ids.newA = await createOrder(sellerA, {
       code: codes.newA, status: OrderStatus.NEW, minutesAgo: 10,
       itemName: `Cơm gà ${tag}`, ordererName: "Lan", unseen: true, phone: "0912345678",
+      note: `Không hành, thêm ớt ${tag}`,
     });
     ids.orderB = await createOrder(sellerB, {
       code: codes.orderB, status: OrderStatus.NEW, minutesAgo: 5,
@@ -234,6 +242,12 @@ test.describe("tab Đơn của quán (cần database)", () => {
     await newCard.locator("summary").click();
     await expect(newCard.getByTestId("order-items")).toContainText(`Cơm gà ${tag}`);
     await expect(newCard.getByTestId("order-items")).toContainText("Lan");
+    // Ghi chú của suất hiện ngay dưới suất; đơn không ghi chú thì không có dòng ghi chú.
+    await expect(newCard.getByTestId("order-item-note")).toBeVisible();
+    await expect(newCard.getByTestId("order-item-note")).toHaveText(`Ghi chú: Không hành, thêm ớt ${tag}`);
+    await expect(card(page, ids.cookingA).getByTestId("order-item-note")).toHaveCount(0);
+    // Không hiện giá món lẻ / giá từng suất: chỉ có tổng đơn.
+    await expect(newCard.getByTestId("order-items")).not.toContainText(/\d\s*đ/);
     const tel = newCard.getByTestId("order-phone");
     await expect(tel).toBeVisible();
     await expect(tel).toHaveAttribute("href", "tel:0912345678");

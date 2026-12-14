@@ -116,4 +116,24 @@ describe("OrderCard unseen derivation", () => {
     expect(html).not.toContain('data-testid="order-amended"');
     expect(html).not.toContain('data-testid="order-change-summary"');
   });
+
+  it("hiện ghi chú từng suất, không hiện giá suất/món lẻ, tổng là giá đã chụp", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          portions: 3,
+          totalVnd: 97500,
+          items: [
+            { id: "it-1", ordererName: "Lan", itemName: "Cơm gà", quantity: 2, note: "Ít cơm, nhiều rau" },
+            { id: "it-2", ordererName: "Minh", itemName: "Suất tự chọn: Trứng", quantity: 1, note: null },
+          ],
+        })}
+      />,
+    );
+    expect(html.match(/data-testid="order-item-note"/g)).toHaveLength(1);
+    expect(html).toContain("Ghi chú: Ít cơm, nhiều rau");
+    expect(html).toContain("Tổng: " + "97.500");
+    // Chỉ một con số tiền (tổng đơn), không có giá từng món/suất.
+    expect(html.match(/\d[\d.]*\s*(đ|₫)/g)).toHaveLength(1);
+  });
 });

@@ -19,8 +19,11 @@ export interface LookupOrderItem {
   id: string;
   name: string;
   ordererName: string;
+  /** Giá một suất đã chụp lúc đặt (đơn cũ giữ đúng giá cũ). */
   unitPriceVnd: number;
   quantity: number;
+  /** Ghi chú của suất; null nếu không có. */
+  note: string | null;
 }
 
 export interface LookupOrder {
@@ -85,7 +88,14 @@ export async function lookupOrdersByPhone(
       shopMeal: { select: { mealType: true } },
       items: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { id: true, itemName: true, ordererName: true, unitPriceVnd: true, quantity: true },
+        select: {
+          id: true,
+          itemName: true,
+          ordererName: true,
+          unitPriceVnd: true,
+          quantity: true,
+          note: true,
+        },
       },
     },
   });
@@ -109,6 +119,7 @@ export async function lookupOrdersByPhone(
         ordererName: i.ordererName,
         unitPriceVnd: i.unitPriceVnd,
         quantity: i.quantity,
+        note: i.note ?? null,
       })),
     })),
   };

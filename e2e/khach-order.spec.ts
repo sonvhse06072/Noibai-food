@@ -93,7 +93,7 @@ async function expectTouchHeight(el: Locator) {
 }
 
 type SeedLine =
-  | { kind: "set"; setMealId: string; name: string; unitPriceVnd: number; quantity: number }
+  | { kind: "set"; setMealId: string; name: string; unitPriceVnd: number; quantity: number; note?: string }
   | {
       kind: "custom";
       dishIds: string[];
@@ -347,6 +347,40 @@ test.describe("khách đặt đơn (cần database)", () => {
     expect(order?.phoneNormalized).toBe(phone);
     expect(order?.items).toHaveLength(3);
     expect(order?.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0)).toBe(expected);
+  });
+
+  test("màn xác nhận hiện ghi chú từng suất, không hiện giá món lẻ; ghi chú được lưu vào đơn", async ({
+    page,
+  }) => {
+    const phone = newPhone();
+    const note = `Ít cơm, nhiều rau ${tag}`;
+    await seedCart(page, ids.shopOpen, [
+      { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 2, note },
+      { kind: "set", setMealId: ids.setB, name: names.setB, unitPriceVnd: 20000, quantity: 1 },
+    ]);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await expect(page.getByTestId("order-line-note")).toHaveText(`Ghi chú: ${note}`);
+    await fillAndConfirm(page, phone, "Khách ghi chú", ids.pointA);
+    const summary = page.getByTestId("order-summary");
+    await expect(summary.getByTestId("order-line-note")).toHaveCount(1);
+    await expect(summary.locator(`li[data-order-line="set:${ids.setA}#${note}"]`)).toContainText(
+      `Ghi chú: ${note}`,
+    );
+    // Chỉ giá suất (thành tiền từng dòng) và tổng; không có giá món lẻ (10.000 / 15.000 / 7.000).
+    for (const dishPrice of ["10.000", "15.000", "7.000"]) {
+      await expect(page.getByTestId("order-confirm")).not.toContainText(dishPrice);
+    }
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(80000));
+    await expectNoHorizontalScroll(page);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+
+    const order = await prisma!.order.findFirst({
+      where: { phoneNormalized: phone },
+      include: { items: true },
+    });
+    expect(order?.items.find((i) => i.setMealId === ids.setA)?.note).toBe(note);
+    expect(order?.items.find((i) => i.setMealId === ids.setB)?.note ?? null).toBeNull();
   });
 
   test("gợi ý số: 6 chữ số chưa gợi ý, 7 chữ số thì có; chọn số điền điểm giao, sửa được; lần sau điền điểm mới", async ({

@@ -79,9 +79,14 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 </p>
                 <ul className="text-sm text-stone-800">
                   {o.items.map((i, idx) => (
-                    <li key={idx} className="break-words">
+                    <li key={idx} data-testid="lookup-item" className="break-words">
                       {i.quantity} × {i.name}
                       {i.ordererName ? <span className="text-stone-600"> — {i.ordererName}</span> : null}
+                      {i.note ? (
+                        <span data-testid="lookup-item-note" className="block text-xs text-stone-600">
+                          Ghi chú: {i.note}
+                        </span>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -91,7 +96,7 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 </p>
                 <OrderActions
                   key={`${o.code}:${o.status}:${o.totalVnd}:${o.deliveryPointId}:${o.items
-                    .map((i) => `${i.id}=${i.quantity}/${i.ordererName}`)
+                    .map((i) => `${i.id}=${i.quantity}/${i.ordererName}/${i.note ?? ""}`)
                     .join(",")}`}
                   order={o}
                   phone={result.phone}

@@ -182,10 +182,17 @@ export function OrderCard({ order }: { order: OrderCardData }) {
           </a>
           <ul className="space-y-1" data-testid="order-items">
             {order.items.map((item) => (
-              <li key={item.id} className="break-words text-sm text-stone-800">
+              <li key={item.id} data-testid="order-item" className="break-words text-sm text-stone-800">
                 <span className="font-semibold">{item.quantity} ×</span> {item.itemName}
                 <span className="text-stone-600"> — {item.ordererName}</span>
-                {item.note ? <span className="block text-xs text-stone-500">Ghi chú: {item.note}</span> : null}
+                {item.note ? (
+                  <span
+                    data-testid="order-item-note"
+                    className="mt-0.5 block rounded bg-amber-50 px-1 text-sm font-medium text-amber-900"
+                  >
+                    Ghi chú: {item.note}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

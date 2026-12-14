@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+import {
+  advanceButtonLabel,
+  advanceOrderStatus,
+  nextStatus,
+  STATUS_LABELS,
+  type AdvanceStatusDb,
+} from "@/lib/order/status";
+
+type Status = "NEW" | "COOKING" | "READY" | "SHIPPED" | "CANCELLED";
+interface Row {
+  id: string;
+  shopId: string;
+  status: Status;
+}
+
+function fakeDb(rows: Row[]): AdvanceStatusDb {
+  const tx = {
+    order: {
+      findFirst: async ({
+        where,
+      }: {
+        where: { id: string; shopId: string };
+      }) => {
+        const r = rows.find(
+          (x) => x.id === where.id && x.shopId === where.shopId,
+        );
+        return r ? { id: r.id, status: r.status } : null;
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; shopId: string; status: Status };
+        data: { status: Status };
+      }) => {
+        const hit = rows.filter(
+          (x) =>
+            x.id === where.id &&
+            x.shopId === where.shopId &&
+            x.status === where.status,
+        );
+        hit.forEach((x) => (x.status = data.status));
+        return { count: hit.length };
+      },
+    },
+  };
+  return { $transaction: async (fn) => fn(tx as never) };
+}
+
+const A = "shop-a";
+const B = "shop-b";
+
+describe("nextStatus / nhãn", () => {
+  it("chỉ tiến một bước, không lùi", () => {
+    expect(nextStatus("NEW" as never)).toBe("COOKING");
+    expect(nextStatus("COOKING" as never)).toBe("READY");
+    expect(nextStatus("READY" as never)).toBe("SHIPPED");
+    expect(nextStatus("SHIPPED" as never)).toBeNull();
+    expect(nextStatus("CANCELLED" as never)).toBeNull();
+  });
+  it("có nhãn tiếng Việt", () => {
+    expect(STATUS_LABELS.COOKING).toBe("Đang nấu");
+    expect(advanceButtonLabel("NEW" as never)).toBe("BẮT ĐẦU NẤU");
+    expect(advanceButtonLabel("SHIPPED" as never)).toBeNull();
+  });
+});
+
+describe("advanceOrderStatus", () => {
+  it("đi tuần tự từng bước, không nhảy", async () => {
+    const rows: Row[] = [{ id: "o1", shopId: A, status: "NEW" }];
+    const db = fakeDb(rows);
+    for (const [seen, to] of [
+      ["NEW", "COOKING"],
+      ["COOKING", "READY"],
+      ["READY", "SHIPPED"],
+    ] as const) {
+      const r = await advanceOrderStatus(db, {
+        shopId: A,
+        orderId: "o1",
+        seenStatus: seen as never,
+      });
+      expect(r).toMatchObject({ ok: true, status: to });
+      expect(rows[0].status).toBe(to);
+    }
+  });
+
+  it("không nhảy bước khi gửi trạng thái xa hơn", async () => {
+    const rows: Row[] = [{ id: "o1", shopId: A, status: "NEW" }];
+    const r = await advanceOrderStatus(fakeDb(rows), {
+      shopId: A,
+      orderId: "o1",
+      seenStatus: "READY" as never,
+    });
+    expect(r).toMatchObject({ ok: false, code: "STATUS_MISMATCH" });
+    expect(rows[0].status).toBe("NEW");
+  });
+
+  it("trạng thái cũ (bấm 2 lần) bị từ chối, đơn chỉ tiến 1 bước", async () => {
+    const rows: Row[] = [{ id: "o1", shopId: A, status: "NEW" }];
+    const db = fakeDb(rows);
+    const input = { shopId: A, orderId: "o1", seenStatus: "NEW" as never };
+    const [r1, r2] = await Promise.all([
+      advanceOrderStatus(db, input),
+      advanceOrderStatus(db, input),
+    ]);
+    expect([r1.ok, r2.ok].filter(Boolean)).toHaveLength(1);
+    const bad = [r1, r2].find((r) => !r.ok)!;
+    expect(bad).toMatchObject({ ok: false, code: "STATUS_MISMATCH" });
+    if (!bad.ok) expect(bad.message).toMatch(/trạng thái/);
+    expect(rows[0].status).toBe("COOKING");
+  });
+
+  it("từ chối đơn CANCELLED và SHIPPED", async () => {
+    const rows: Row[] = [
+      { id: "c", shopId: A, status: "CANCELLED" },
+      { id: "s", shopId: A, status: "SHIPPED" },
+    ];
+    const db = fakeDb(rows);
+    expect(
+      await advanceOrderStatus(db, {
+        shopId: A,
+        orderId: "c",
+        seenStatus: "CANCELLED" as never,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "ORDER_CANCELLED",
+    });
+    expect(
+      await advanceOrderStatus(db, {
+        shopId: A,
+        orderId: "s",
+        seenStatus: "SHIPPED" as never,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "ORDER_FINISHED",
+    });
+    expect(rows.map((r) => r.status)).toEqual(["CANCELLED", "SHIPPED"]);
+  });
+
+  it("quán A không đổi được đơn của quán B", async () => {
+    const rows: Row[] = [{ id: "o1", shopId: B, status: "NEW" }];
+    const r = await advanceOrderStatus(fakeDb(rows), {
+      shopId: A,
+      orderId: "o1",
+      seenStatus: "NEW" as never,
+    });
+    expect(r).toMatchObject({ ok: false, code: "ORDER_NOT_FOUND" });
+    expect(rows[0].status).toBe("NEW");
+  });
+
+  it("từ chối đầu vào sai", async () => {
+    const r = await advanceOrderStatus(fakeDb([]), {
+      shopId: A,
+      orderId: "o1",
+      seenStatus: "BOGUS" as never,
+    });
+    expect(r).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+  });
+});

@@ -1,6 +1,13 @@
 import { Prisma, type PrismaClient, type Shop } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { ensureCategories, type CategoryServiceDeps } from "./categories";
+import { parseCategoryNames } from "./category-match";
 
+/**
+ * Colour themes are no longer chosen in the admin form (plan #78 replaced them
+ * with dish categories). New shops keep the database default; customer pages
+ * still read the stored value through getShopTheme until W11 restyles them.
+ */
 export interface ShopThemeOption {
   id: string;
   label: string;
@@ -55,10 +62,6 @@ const THEME_MAP = new Map<string, ShopThemeOption>(
   SHOP_THEMES.map((theme) => [theme.id, theme]),
 );
 
-export function isValidShopTheme(value: string): value is ShopThemeId {
-  return THEME_MAP.has(value);
-}
-
 export function getShopTheme(value: string | null | undefined): ShopThemeOption {
   if (value && THEME_MAP.has(value)) {
     return THEME_MAP.get(value)!;
@@ -71,7 +74,8 @@ export interface ShopInput {
   slug?: string | null;
   description?: string | null;
   imageUrl?: string | null;
-  theme?: string | null;
+  /** Dish categories ("loại món") as typed; new names are saved automatically. */
+  categories?: readonly string[] | null;
   phone?: string | null;
   address?: string | null;
 }
@@ -81,7 +85,7 @@ export interface ValidatedShopInput {
   slug: string;
   description: string | null;
   imageUrl: string | null;
-  theme: ShopThemeId;
+  categories: string[];
   phone: string | null;
   address: string | null;
 }
@@ -91,7 +95,7 @@ export type ShopFieldName =
   | "slug"
   | "description"
   | "imageUrl"
-  | "theme"
+  | "categories"
   | "phone"
   | "address";
 
@@ -111,6 +115,7 @@ export interface ShopDb {
 
 export interface ShopServiceDeps {
   db?: ShopDb;
+  categories?: CategoryServiceDeps;
 }
 
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -193,9 +198,9 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
     }
   }
 
-  const rawTheme = (raw.theme ?? "").trim() || DEFAULT_SHOP_THEME;
-  if (!isValidShopTheme(rawTheme)) {
-    fieldErrors.theme = "Chủ đề quán không hợp lệ.";
+  const parsedCategories = parseCategoryNames(raw.categories ?? []);
+  if (!parsedCategories.ok) {
+    fieldErrors.categories = parsedCategories.message;
   }
 
   const phone = normalizeOptionalText(raw.phone);
@@ -223,7 +228,7 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
       slug,
       description,
       imageUrl,
-      theme: rawTheme as ShopThemeId,
+      categories: parsedCategories.ok ? parsedCategories.names : [],
       phone,
       address,
     },
@@ -231,9 +236,14 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
 }
 
 function isUniqueSlugError(err: unknown): boolean {
-  return (
-    err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
-  );
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") {
+    return false;
+  }
+  const target = err.meta?.target;
+  // Prisma reports the violated columns; anything other than slug is not a slug clash.
+  if (Array.isArray(target)) return target.includes("slug");
+  if (typeof target === "string") return target.includes("slug");
+  return true;
 }
 
 function isRecordNotFoundError(err: unknown): boolean {
@@ -278,9 +288,16 @@ export async function createShop(
     };
   }
 
+  const { categories, ...fields } = validated.data;
   try {
+    const categoryIds = await ensureCategories(categories, deps?.categories);
     const shop = await db.shop.create({
-      data: validated.data,
+      data: {
+        ...fields,
+        dishCategories: {
+          create: categoryIds.map((id) => ({ category: { connect: { id } } })),
+        },
+      },
     });
     return { ok: true, shop };
   } catch (err) {
@@ -326,10 +343,18 @@ export async function updateShop(
     }
   }
 
+  const { categories, ...fields } = validated.data;
   try {
+    const categoryIds = await ensureCategories(categories, deps?.categories);
     const shop = await db.shop.update({
       where: { id },
-      data: validated.data,
+      data: {
+        ...fields,
+        dishCategories: {
+          deleteMany: {},
+          create: categoryIds.map((id) => ({ category: { connect: { id } } })),
+        },
+      },
     });
     return { ok: true, shop };
   } catch (err) {

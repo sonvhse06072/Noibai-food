@@ -26,8 +26,18 @@ const createdUsernames: string[] = [];
 const createdShopIds: string[] = [];
 const createdShopSlugs: string[] = [];
 
+const createdCategoryNames: string[] = [];
+
 function unique(prefix: string): string {
   return `${prefix}-${randomBytes(4).toString("hex")}`;
+}
+
+/** A category name no other run uses: "Đặc sản" + 6 random letters. */
+function newCategoryName(): string {
+  const tag = Array.from(randomBytes(6), (b) => String.fromCharCode(97 + (b % 26))).join("");
+  const name = `Đặc sản ${tag}`;
+  createdCategoryNames.push(name);
+  return name;
 }
 
 async function createAccount(role: Role): Promise<{ id: string; username: string }> {
@@ -82,6 +92,9 @@ test.describe("admin quản lý quán (cần database)", () => {
     if (createdShopIds.length > 0) {
       await prisma.shop.deleteMany({ where: { id: { in: createdShopIds } } });
     }
+    if (createdCategoryNames.length > 0) {
+      await prisma.dishCategory.deleteMany({ where: { name: { in: createdCategoryNames } } });
+    }
     await prisma.loginAttempt.deleteMany({ where: { identifier: { in: createdUsernames } } });
     await prisma.$disconnect();
   });
@@ -98,7 +111,7 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
-  test("admin tạo quán (ảnh trống, chọn chủ đề), sửa, tạm khóa và mở khóa trên màn 360px", async ({
+  test("admin tạo quán (ảnh trống, gõ loại món mới), sửa, tạm khóa và mở khóa trên màn 360px", async ({
     page,
   }) => {
     const admin = await createAccount(Role.ADMIN);
@@ -120,37 +133,38 @@ test.describe("admin quản lý quán (cần database)", () => {
     expect((await addButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await assertNoHorizontalOverflow(page);
 
-    // 1. Tạo quán mới (để trống trường ảnh quán, chọn chủ đề Xanh lá).
+    // 1. Tạo quán mới: để trống ảnh, gõ một loại món mới.
     await addButton.click();
     await expect(page).toHaveURL(/\/admin\/quan\/them$/);
     await page.waitForLoadState("networkidle");
     await assertNoHorizontalOverflow(page);
 
-    // Kiểm tra mỗi chủ đề đều có màu swatch hiển thị (không bị trong suốt).
-    const themeIds = ["default", "emerald", "crimson", "ocean", "slate"];
-    await expect(page.locator("[data-theme-swatch]")).toHaveCount(themeIds.length);
-    for (const themeId of themeIds) {
-      const swatch = page.locator(`[data-theme-swatch="${themeId}"]`);
-      await expect(swatch).toBeVisible();
-      const bgColor = await swatch.evaluate(
-        (el) => window.getComputedStyle(el).backgroundColor,
-      );
-      expect(bgColor, `theme swatch ${themeId}`).not.toBe("rgba(0, 0, 0, 0)");
-      expect(bgColor, `theme swatch ${themeId}`).not.toBe("transparent");
-      expect(bgColor, `theme swatch ${themeId}`).toMatch(/^rgba?\(/);
-    }
+    // Không còn lựa chọn chủ đề màu.
+    await expect(page.locator("[data-theme-swatch]")).toHaveCount(0);
+    await expect(page.getByText("Chủ đề giao diện")).toHaveCount(0);
+    await expect(page.locator('input[name="theme"]')).toHaveCount(0);
 
     const slug = unique("e2e-quan-moi");
     createdShopSlugs.push(slug);
     const initialName = `Cơm Tấm ${slug}`;
+    const category = newCategoryName();
 
     await page.getByLabel(/Tên quán/).fill(initialName);
     await page.getByLabel(/Đường dẫn/).fill(slug);
     await page.getByLabel(/Mô tả ngắn/).fill("Cơm tấm sườn bì chả nóng hổi");
     await page.getByLabel(/Ảnh quán/).fill("");
-    await page.getByLabel(/Xanh lá/).check();
+    const categoryInput = page.getByRole("combobox", { name: "Loại món" });
+    expect((await categoryInput.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await categoryInput.fill(category);
+    await expect(
+      page.getByRole("option", { name: `Thêm loại mới “${category}”` }),
+    ).toBeVisible();
+    await categoryInput.press("Enter");
+    await expect(page.locator(`[data-category-chip="${category}"]`)).toBeVisible();
+    await expect(categoryInput).toHaveValue("");
     await page.getByLabel(/Số điện thoại/).fill("0912345678");
     await page.getByLabel(/Địa chỉ/).fill("Khu dịch vụ Nội Bài");
+    await assertNoHorizontalOverflow(page);
 
     const createSubmit = page.getByRole("button", { name: "Tạo quán" });
     expect((await createSubmit.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -161,15 +175,19 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(card).toBeVisible();
     await expect(card).toContainText(initialName);
     await expect(card).toContainText("Đang hoạt động");
-    await expect(card).toContainText("Chủ đề: Xanh lá");
+    await expect(card).toContainText(category);
+    await expect(card).not.toContainText("Chủ đề");
     await assertNoHorizontalOverflow(page);
 
-    const createdInDb = await prisma!.shop.findUnique({ where: { slug } });
+    const createdInDb = await prisma!.shop.findUnique({
+      where: { slug },
+      include: { dishCategories: { include: { category: true } } },
+    });
     expect(createdInDb).not.toBeNull();
     expect(createdInDb?.imageUrl).toBeNull();
-    expect(createdInDb?.theme).toBe("emerald");
+    expect(createdInDb?.dishCategories.map((link) => link.category.name)).toEqual([category]);
 
-    // 2. Sửa quán (đổi tên + chủ đề sang Đỏ ấm, vẫn để trống ảnh).
+    // 2. Sửa quán: đổi tên, loại món vẫn được chọn sẵn.
     const editLink = card.getByRole("link", { name: "Sửa" });
     expect((await editLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await editLink.click();
@@ -177,10 +195,11 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(page).toHaveURL(new RegExp(`/admin/quan/${createdInDb!.id}/sua$`));
     await page.waitForLoadState("networkidle");
     await assertNoHorizontalOverflow(page);
+    await expect(page.locator("[data-theme-swatch]")).toHaveCount(0);
+    await expect(page.locator(`[data-category-chip="${category}"]`)).toBeVisible();
 
     const updatedName = `Bún Phở ${slug}`;
     await page.getByLabel(/Tên quán/).fill(updatedName);
-    await page.getByLabel(/Đỏ ấm/).check();
 
     const saveButton = page.getByRole("button", { name: "Lưu thay đổi" });
     expect((await saveButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -188,7 +207,7 @@ test.describe("admin quản lý quán (cần database)", () => {
 
     await expect(page).toHaveURL(/\/admin\/quan$/);
     await expect(card).toContainText(updatedName);
-    await expect(card).toContainText("Chủ đề: Đỏ ấm");
+    await expect(card).toContainText(category);
 
     // 3. Tạm khóa và mở khóa quán.
     const lockButton = card.getByRole("button", { name: "Tạm khóa" });
@@ -214,5 +233,72 @@ test.describe("admin quản lý quán (cần database)", () => {
     const alert = page.getByRole("alert").filter({ hasText: "Không tìm thấy quán." });
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("Không tìm thấy quán.");
+  });
+
+  test("loại món mới được lưu, quán khác gõ vài chữ đầu (có/không dấu) thấy gợi ý, không tạo trùng", async ({
+    page,
+  }) => {
+    const admin = await createAccount(Role.ADMIN);
+    await login(page, admin.username);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    const category = newCategoryName(); // "Đặc sản <tag>"
+    const tag = category.split(" ").pop()!;
+
+    // Quán thứ nhất: gõ loại mới rồi bấm lưu ngay (chưa nhấn Enter) — vẫn được lưu.
+    const firstSlug = unique("e2e-loai-mot");
+    createdShopSlugs.push(firstSlug);
+    await page.goto("/admin/quan/them");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel(/Tên quán/).fill(`Quán ${firstSlug}`);
+    await page.getByLabel(/Đường dẫn/).fill(firstSlug);
+    await page.getByRole("combobox", { name: "Loại món" }).fill(category);
+    await page.getByRole("button", { name: "Tạo quán" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+    await expect(page.locator(`li[data-shop-slug="${firstSlug}"]`)).toContainText(category);
+    expect(await prisma!.dishCategory.count({ where: { name: category } })).toBe(1);
+
+    // Quán thứ hai: gõ vài chữ đầu không dấu, rồi có dấu, đều thấy gợi ý.
+    const secondSlug = unique("e2e-loai-hai");
+    createdShopSlugs.push(secondSlug);
+    await page.goto("/admin/quan/them");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel(/Tên quán/).fill(`Quán ${secondSlug}`);
+    await page.getByLabel(/Đường dẫn/).fill(secondSlug);
+    const input = page.getByRole("combobox", { name: "Loại món" });
+    const suggestion = page
+      .getByRole("listbox", { name: "Gợi ý loại món" })
+      .getByRole("option", { name: category, exact: true });
+
+    await input.fill(`dac san ${tag.slice(0, 3)}`);
+    await expect(suggestion).toBeVisible();
+    await input.fill(`ĐẶC SẢN ${tag.slice(0, 3).toUpperCase()}`);
+    await expect(suggestion).toBeVisible();
+    await input.fill(`Đặc sản ${tag.slice(0, 3)}`);
+    await expect(suggestion).toBeVisible();
+    expect((await suggestion.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await assertNoHorizontalOverflow(page);
+    await suggestion.click();
+    await expect(page.locator(`[data-category-chip="${category}"]`)).toBeVisible();
+
+    // Gõ lại cùng tên nhưng khác dấu/hoa thường: không thêm lần nữa, không có "Thêm loại mới".
+    await input.fill(`dac san ${tag.toUpperCase()}`);
+    await expect(page.getByRole("option", { name: /Thêm loại mới/ })).toHaveCount(0);
+    await input.press("Enter");
+    await expect(page.locator("[data-category-chip]")).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Tạo quán" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+    await expect(page.locator(`li[data-shop-slug="${secondSlug}"]`)).toContainText(category);
+
+    // Cả hai quán dùng chung một bản ghi loại món.
+    const rows = await prisma!.dishCategory.findMany({
+      where: { name: { contains: tag, mode: "insensitive" } },
+      include: { shops: { include: { shop: { select: { slug: true } } } } },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].shops.map((link) => link.shop.slug).sort()).toEqual(
+      [firstSlug, secondSlug].sort(),
+    );
   });
 });

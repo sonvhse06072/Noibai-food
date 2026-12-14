@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getShopTheme, listShops } from "@/lib/admin/shops";
+import { getShopCategoryNames } from "@/lib/admin/categories";
+import { listShops } from "@/lib/admin/shops";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { toggleShopLockAction } from "./actions";
@@ -23,6 +24,7 @@ export default async function AdminShopsPage({
     : resolvedParams.loi;
   const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
   const shops = await listShops();
+  const categoriesByShop = await getShopCategoryNames(shops.map((shop) => shop.id));
 
   return (
     <section className="space-y-4">
@@ -62,7 +64,7 @@ export default async function AdminShopsPage({
       ) : (
         <ul className="space-y-3">
           {shops.map((shop) => {
-            const theme = getShopTheme(shop.theme);
+            const categories = categoriesByShop.get(shop.id) ?? [];
             const initial = shop.name.trim().charAt(0).toUpperCase() || "Q";
 
             return (
@@ -82,7 +84,7 @@ export default async function AdminShopsPage({
                   ) : (
                     <div
                       aria-hidden="true"
-                      className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-lg font-bold text-white ${theme.swatchClass}`}
+                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-lg font-bold text-white"
                     >
                       {initial}
                     </div>
@@ -108,17 +110,23 @@ export default async function AdminShopsPage({
                       /{shop.slug}
                     </p>
 
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${theme.badgeClass}`}
+                    {categories.length > 0 ? (
+                      <ul
+                        aria-label="Loại món"
+                        className="mt-2 flex flex-wrap items-center gap-1.5"
                       >
-                        <span
-                          aria-hidden="true"
-                          className={`h-2.5 w-2.5 rounded-full ${theme.swatchClass}`}
-                        />
-                        Chủ đề: {theme.label}
-                      </span>
-                    </div>
+                        {categories.map((name) => (
+                          <li
+                            key={name}
+                            className="inline-flex max-w-full items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800"
+                          >
+                            <span className="break-all">{name}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-xs text-stone-500">Chưa chọn loại món.</p>
+                    )}
 
                     {shop.description ? (
                       <p className="mt-2 break-words text-sm text-stone-600">

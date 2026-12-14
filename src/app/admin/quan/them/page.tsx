@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { listCategoryNames } from "@/lib/admin/categories";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { ShopForm } from "../shop-form";
@@ -12,6 +13,7 @@ export const dynamic = "force-dynamic";
 
 export default async function CreateShopPage() {
   await requireRolePage("ADMIN");
+  const categoryOptions = await listCategoryNames();
 
   return (
     <section className="space-y-4">
@@ -26,7 +28,7 @@ export default async function CreateShopPage() {
       </div>
 
       <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-6">
-        <ShopForm mode="create" />
+        <ShopForm mode="create" categoryOptions={categoryOptions} />
       </div>
     </section>
   );

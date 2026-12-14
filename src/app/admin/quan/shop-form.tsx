@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { useActionState } from "react";
-import { DEFAULT_SHOP_THEME, SHOP_THEMES } from "@/lib/admin/shops";
 import {
   createShopAction,
   updateShopAction,
   type ShopFormState,
   type ShopFormValues,
 } from "./actions";
+import { CategoryPicker } from "./category-picker";
 
 const inputClass =
   "mt-1 block min-h-[44px] w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-200";
@@ -20,9 +20,11 @@ export interface ShopFormProps {
   mode: "create" | "edit";
   shopId?: string;
   initialValues?: Partial<ShopFormValues>;
+  /** Every saved dish category, used for suggestions. */
+  categoryOptions: string[];
 }
 
-export function ShopForm({ mode, shopId, initialValues }: ShopFormProps) {
+export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopFormProps) {
   const initialState: ShopFormState = {
     error: null,
     fieldErrors: {},
@@ -31,7 +33,7 @@ export function ShopForm({ mode, shopId, initialValues }: ShopFormProps) {
       slug: initialValues?.slug ?? "",
       description: initialValues?.description ?? "",
       imageUrl: initialValues?.imageUrl ?? "",
-      theme: initialValues?.theme ?? DEFAULT_SHOP_THEME,
+      categories: initialValues?.categories ?? [],
       phone: initialValues?.phone ?? "",
       address: initialValues?.address ?? "",
     },
@@ -147,43 +149,12 @@ export function ShopForm({ mode, shopId, initialValues }: ShopFormProps) {
         ) : null}
       </div>
 
-      <fieldset>
-        <legend className="text-sm font-medium text-stone-700">
-          Chủ đề giao diện
-        </legend>
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {SHOP_THEMES.map((theme) => (
-            <label
-              key={theme.id}
-              className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 hover:bg-stone-100 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50"
-            >
-              <input
-                type="radio"
-                name="theme"
-                value={theme.id}
-                defaultChecked={state.values.theme === theme.id}
-                className="h-4 w-4 shrink-0 accent-amber-600"
-              />
-              <span
-                aria-hidden="true"
-                data-theme-swatch={theme.id}
-                className={`h-4 w-4 shrink-0 rounded-full ${theme.swatchClass}`}
-              />
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-stone-900">
-                  {theme.label}
-                </span>
-                <span className="block text-xs text-stone-600">
-                  {theme.description}
-                </span>
-              </span>
-            </label>
-          ))}
-        </div>
-        {state.fieldErrors.theme ? (
-          <p className="mt-1 text-sm text-red-700">{state.fieldErrors.theme}</p>
-        ) : null}
-      </fieldset>
+      <CategoryPicker
+        key={state.values.categories.join("\u0000")}
+        options={categoryOptions}
+        initial={state.values.categories}
+        error={state.fieldErrors.categories}
+      />
 
       <div>
         <label htmlFor="shop-phone" className="text-sm font-medium text-stone-700">

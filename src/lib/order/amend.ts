@@ -479,7 +479,12 @@ function assertOpenForMore(order: LockedOrder, current: Date): void {
 async function assertCanAddMore(
   tx: AmendTx,
   order: LockedOrder,
-  increased: { setMealId: string | null; dishId: string | null; itemName: string }[],
+  increased: {
+    setMealId: string | null;
+    dishId: string | null;
+    itemName: string;
+    unitPriceVnd: number;
+  }[],
   remaining: { quantity: number }[],
   current: Date,
 ): Promise<void> {
@@ -487,6 +492,23 @@ async function assertCanAddMore(
 
   const portions = remaining.reduce((sum, i) => sum + i.quantity, 0);
   if (portions > ORDER_MAX_PORTIONS) throw new AmendAbort(fail("TOO_MANY_PORTIONS", "amend"));
+
+  // Quán có mức giá: không bán thêm suất tự chọn theo giá không còn là mức giá
+  // đang áp dụng (mức đã xóa, hoặc giá cộng món kiểu cũ). Khách gửi kèm
+  // priceTierId để đổi mức giá và tăng trong cùng một lần sửa.
+  const customIncreased = increased.filter(isCustomItem);
+  if (customIncreased.length > 0) {
+    const active = await tx.shopPriceTier.findMany({
+      where: { shopId: order.shopId, deletedAt: null },
+      select: { id: true, priceVnd: true },
+    });
+    if (active.length > 0) {
+      const prices = new Set(active.map((t) => t.priceVnd));
+      if (customIncreased.some((i) => !prices.has(i.unitPriceVnd))) {
+        throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
+      }
+    }
+  }
 
   const unavailable: string[] = [];
   const mark = (name: string) => {
@@ -614,7 +636,8 @@ async function amendInTx(
     const noteChanged = note !== item.note;
     const priceChanged = unitPriceVnd !== item.unitPriceVnd;
     if (!qtyChanged && !nameChanged && !noteChanged && !priceChanged) continue;
-    if (change.quantity > item.quantity) increased.push(item);
+    // Giá sau khi sửa (đã áp mức giá mới nếu có) để kiểm khi tăng suất.
+    if (change.quantity > item.quantity) increased.push({ ...item, unitPriceVnd });
     if (priceChanged) repriced = true;
     if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
     if (priceChanged) {

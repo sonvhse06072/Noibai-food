@@ -128,9 +128,8 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
       { id: "dp2", name: "Cổng B", isHidden: false },
       { id: "dpHidden", name: "Cổng cũ", isHidden: true },
     ],
+    // Mặc định quán chưa có mức giá còn hiệu lực (giữ hành vi cũ); seedCustom thêm t30/t45.
     priceTiers: [
-      { id: "t30", shopId: "shop1", priceVnd: 30000, deletedAt: null },
-      { id: "t45", shopId: "shop1", priceVnd: 45000, deletedAt: null },
       { id: "tOld", shopId: "shop1", priceVnd: 25000, deletedAt: new Date("2026-12-01") },
       { id: "tOther", shopId: "shop2", priceVnd: 20000, deletedAt: null },
     ],
@@ -237,11 +236,14 @@ function fakeDb(state: State, hooks: Hooks = {}): AmendDb {
         findMany: async ({
           where,
         }: {
-          where: { id: { in: string[] }; shopId: string; deletedAt: null };
+          where: { id?: { in: string[] }; shopId: string; deletedAt: null };
         }) =>
           s.priceTiers
             .filter(
-              (t) => where.id.in.includes(t.id) && t.shopId === where.shopId && t.deletedAt === null,
+              (t) =>
+                (where.id === undefined || where.id.in.includes(t.id)) &&
+                t.shopId === where.shopId &&
+                t.deletedAt === null,
             )
             .map((t) => ({ id: t.id, priceVnd: t.priceVnd })),
       },
@@ -664,11 +666,16 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
   const base = { code: "ABCD2345", phone: PHONE };
   // i1: suất mẫu 35.000 đ x2; i2: món lẻ (tự chọn) 40.000 đ x1; i3: tự chọn nhiều món 32.000 đ x1.
   function seedCustom() {
-    return seed({}, [
+    const state = seed({}, [
       { ordererName: "An", itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 2, setMealId: "set1" },
       { ordererName: "An", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 1, dishId: "ca" },
       { ordererName: "Bình", itemName: "Suất tự chọn: Cơm + Thịt kho", unitPriceVnd: 32000, quantity: 1 },
     ]);
+    state.priceTiers.push(
+      { id: "t30", shopId: "shop1", priceVnd: 30000, deletedAt: null },
+      { id: "t45", shopId: "shop1", priceVnd: 45000, deletedAt: null },
+    );
+    return state;
   }
 
   it("đổi mức giá suất tự chọn: giá suất = giá mức, tổng tính lại", async () => {
@@ -791,15 +798,58 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
     ).toMatchObject({ ok: false, code: "INVALID_INPUT" });
   });
 
-  it("đơn tạo trước khi có mức giá: sửa số lượng/tên giữ giá đã chụp dù quán đã có mức giá", async () => {
+  it("đơn tạo trước khi có mức giá: giảm/đổi tên giữ giá đã chụp dù quán đã có mức giá", async () => {
     const state = seedCustom();
+    state.items[1].quantity = 3;
+    state.orders[0].totalVnd = 70000 + 3 * 40000 + 32000;
     state.dishes.find((x) => x.id === "ca")!.priceVnd = 99000;
     const r = await amendOrder(
-      { ...base, items: [{ itemId: "i2", quantity: 3, ordererName: "Chi" }, { itemId: "i3", quantity: 0 }] },
+      { ...base, items: [{ itemId: "i2", quantity: 2, ordererName: "Chi" }, { itemId: "i3", quantity: 0 }] },
       deps(state),
     );
-    expect(r).toMatchObject({ ok: true, totalVnd: 70000 + 3 * 40000 });
+    expect(r).toMatchObject({ ok: true, totalVnd: 70000 + 2 * 40000 });
     expect(state.items.map((i) => i.unitPriceVnd)).toEqual([35000, 40000]);
+  });
+
+  it("quán có mức giá: tăng suất tự chọn với giá không còn là mức giá bị từ chối; gửi kèm mức giá thì được", async () => {
+    const state = seedCustom();
+    const d = deps(state);
+    const before = structuredClone(state);
+    // i2 giá 40.000 đ không phải mức giá đang áp dụng (30.000/45.000).
+    expect(await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, d)).toEqual({
+      ok: false,
+      code: "PRICE_TIER_NOT_FOUND",
+      message: "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.",
+    });
+    expect(state.items).toEqual(before.items);
+    // Suất mẫu không bị ảnh hưởng.
+    expect(await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d)).toMatchObject({
+      ok: true,
+    });
+    // Đổi mức giá và tăng trong cùng một lần sửa.
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2, priceTierId: "t45" }] }, d),
+    ).toMatchObject({ ok: true, totalVnd: 3 * 35000 + 2 * 45000 + 32000 });
+    // Giá đã là mức đang áp dụng: tăng tiếp được.
+    expect(await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 3 }] }, d)).toMatchObject({
+      ok: true,
+    });
+    // Mức 45.000 bị xóa: tăng bị từ chối, giảm vẫn được.
+    state.priceTiers.find((t) => t.id === "t45")!.deletedAt = NOW;
+    expect(await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 4 }] }, d)).toMatchObject({
+      code: "PRICE_TIER_NOT_FOUND",
+    });
+    expect(await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 1 }] }, d)).toMatchObject({
+      ok: true,
+    });
+    expect(state.items[1]).toMatchObject({ quantity: 1, unitPriceVnd: 45000 });
+  });
+
+  it("quán chưa có mức giá nào: tăng suất tự chọn giữ hành vi cũ", async () => {
+    const state = seed();
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, deps(state)),
+    ).toMatchObject({ ok: true, totalVnd: 70000 + 2 * 40000 });
   });
 });
 

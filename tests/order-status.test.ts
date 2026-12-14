@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ADVANCE_BUTTON_LABELS,
   advanceButtonLabel,
   advanceOrderStatus,
   nextStatus,
@@ -59,10 +60,24 @@ describe("nextStatus / nhãn", () => {
     expect(nextStatus("SHIPPED" as never)).toBeNull();
     expect(nextStatus("CANCELLED" as never)).toBeNull();
   });
-  it("có nhãn tiếng Việt", () => {
-    expect(STATUS_LABELS.COOKING).toBe("Đang nấu");
-    expect(advanceButtonLabel("NEW" as never)).toBe("BẮT ĐẦU NẤU");
+  it("có nhãn tiếng Việt đúng theo plan", () => {
+    expect(STATUS_LABELS).toEqual({
+      NEW: "Đơn mới",
+      COOKING: "Đang làm",
+      READY: "Chuẩn bị ship",
+      SHIPPED: "Ship",
+      CANCELLED: "Đã hủy",
+    });
+    expect(ADVANCE_BUTTON_LABELS).toEqual({
+      NEW: "Nhận làm",
+      COOKING: "Làm xong",
+      READY: "Giao ship",
+    });
+    expect(advanceButtonLabel("NEW" as never)).toBe("Nhận làm");
+    expect(advanceButtonLabel("COOKING" as never)).toBe("Làm xong");
+    expect(advanceButtonLabel("READY" as never)).toBe("Giao ship");
     expect(advanceButtonLabel("SHIPPED" as never)).toBeNull();
+    expect(advanceButtonLabel("CANCELLED" as never)).toBeNull();
   });
 });
 

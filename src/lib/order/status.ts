@@ -22,10 +22,10 @@ export function nextStatus(status: OrderStatus): OrderStatus | null {
 }
 
 export const STATUS_LABELS: Record<OrderStatus, string> = {
-  NEW: "Mới",
-  COOKING: "Đang nấu",
-  READY: "Nấu xong",
-  SHIPPED: "Đã giao",
+  NEW: "Đơn mới",
+  COOKING: "Đang làm",
+  READY: "Chuẩn bị ship",
+  SHIPPED: "Ship",
   CANCELLED: "Đã hủy",
 };
 
@@ -33,9 +33,9 @@ export const STATUS_LABELS: Record<OrderStatus, string> = {
 export const ADVANCE_BUTTON_LABELS: Readonly<
   Partial<Record<OrderStatus, string>>
 > = {
-  NEW: "BẮT ĐẦU NẤU",
-  COOKING: "NẤU XONG",
-  READY: "ĐÃ GIAO",
+  NEW: "Nhận làm",
+  COOKING: "Làm xong",
+  READY: "Giao ship",
 };
 
 export function advanceButtonLabel(status: OrderStatus): string | null {
@@ -60,7 +60,7 @@ export const ADVANCE_STATUS_ERROR_MESSAGES: Record<
   STATUS_MISMATCH:
     "Đơn đã được đổi trạng thái ở nơi khác. Vui lòng tải lại để xem trạng thái mới.",
   ORDER_CANCELLED: "Đơn đã bị hủy, không thể đổi trạng thái.",
-  ORDER_FINISHED: "Đơn đã giao xong, không thể đổi trạng thái.",
+  ORDER_FINISHED: "Đơn đã chuyển ship, không thể đổi trạng thái.",
 };
 
 export type AdvanceStatusResult =

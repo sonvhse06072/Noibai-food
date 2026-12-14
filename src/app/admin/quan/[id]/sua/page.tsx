@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { getShopCategoryNames, listCategoryNames } from "@/lib/admin/categories";
 import { getShopById } from "@/lib/admin/shops";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
@@ -25,6 +26,10 @@ export default async function EditShopPage({
   if (!shop) {
     notFound();
   }
+  const [categoryOptions, shopCategories] = await Promise.all([
+    listCategoryNames(),
+    getShopCategoryNames([shop.id]),
+  ]);
 
   return (
     <section className="space-y-4">
@@ -44,12 +49,13 @@ export default async function EditShopPage({
         <ShopForm
           mode="edit"
           shopId={shop.id}
+          categoryOptions={categoryOptions}
           initialValues={{
             name: shop.name,
             slug: shop.slug,
             description: shop.description ?? "",
             imageUrl: shop.imageUrl ?? "",
-            theme: shop.theme,
+            categories: shopCategories.get(shop.id) ?? [],
             phone: shop.phone ?? "",
             address: shop.address ?? "",
           }}

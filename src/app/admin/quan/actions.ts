@@ -4,7 +4,6 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
   createShop,
-  DEFAULT_SHOP_THEME,
   setShopLocked,
   updateShop,
   type ShopFieldErrors,
@@ -17,7 +16,7 @@ export interface ShopFormValues {
   slug: string;
   description: string;
   imageUrl: string;
-  theme: string;
+  categories: string[];
   phone: string;
   address: string;
 }
@@ -33,13 +32,25 @@ function readString(formData: FormData, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
+/**
+ * Chosen categories arrive as repeated "categories" fields; text still in the
+ * input box ("categoryDraft") when the admin presses save counts as one more.
+ */
+function readCategories(formData: FormData): string[] {
+  const chosen = formData
+    .getAll("categories")
+    .filter((value): value is string => typeof value === "string");
+  const draft = readString(formData, "categoryDraft");
+  return draft.trim() ? [...chosen, draft] : chosen;
+}
+
 function extractFormValues(formData: FormData): ShopFormValues {
   return {
     name: readString(formData, "name"),
     slug: readString(formData, "slug"),
     description: readString(formData, "description"),
     imageUrl: readString(formData, "imageUrl"),
-    theme: readString(formData, "theme") || DEFAULT_SHOP_THEME,
+    categories: readCategories(formData),
     phone: readString(formData, "phone"),
     address: readString(formData, "address"),
   };
@@ -51,7 +62,7 @@ function toShopInput(values: ShopFormValues): ShopInput {
     slug: values.slug,
     description: values.description,
     imageUrl: values.imageUrl,
-    theme: values.theme,
+    categories: values.categories,
     phone: values.phone,
     address: values.address,
   };

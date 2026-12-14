@@ -5,7 +5,6 @@ import {
   DEFAULT_SHOP_THEME,
   getShopById,
   getShopTheme,
-  isValidShopTheme,
   listShops,
   setShopLocked,
   SHOP_THEMES,
@@ -14,8 +13,83 @@ import {
   validateShopInput,
   type ShopDb,
 } from "@/lib/admin/shops";
+import {
+  getShopCategoryNames,
+  listCategoryNames,
+  type CategoryDb,
+} from "@/lib/admin/categories";
 
-function createFakeShopDb() {
+type NestedCategories = {
+  deleteMany?: Record<string, never>;
+  create?: { category: { connect: { id: string } } }[];
+};
+
+/** Fake DishCategory + ShopDishCategory tables (unique nameKey, composite key). */
+function createFakeCategoryDb() {
+  let seq = 0;
+  const categories: { id: string; name: string; nameKey: string }[] = [];
+  const links: { shopId: string; categoryId: string }[] = [];
+
+  const db: CategoryDb = {
+    dishCategory: {
+      async createMany({
+        data,
+        skipDuplicates,
+      }: {
+        data: { name: string; nameKey: string }[];
+        skipDuplicates?: boolean;
+      }) {
+        let count = 0;
+        for (const row of data) {
+          if (categories.some((c) => c.nameKey === row.nameKey)) {
+            if (skipDuplicates) continue;
+            throw new Error(`unique violation ${row.nameKey}`);
+          }
+          categories.push({ id: `cat_${++seq}`, ...row });
+          count++;
+        }
+        return { count };
+      },
+      async findMany({ where }: { where?: { nameKey?: { in: string[] } } } = {}) {
+        const keys = where?.nameKey?.in;
+        return categories
+          .filter((c) => !keys || keys.includes(c.nameKey))
+          .map((c) => ({ ...c }));
+      },
+    } as unknown as CategoryDb["dishCategory"],
+    shopDishCategory: {
+      async findMany({ where }: { where: { shopId: { in: string[] } } }) {
+        return links
+          .filter((l) => where.shopId.in.includes(l.shopId))
+          .map((l) => ({
+            shopId: l.shopId,
+            category: { name: categories.find((c) => c.id === l.categoryId)!.name },
+          }));
+      },
+    } as unknown as CategoryDb["shopDishCategory"],
+  };
+
+  function applyNested(shopId: string, nested: NestedCategories | undefined) {
+    if (!nested) return;
+    if (nested.deleteMany) {
+      for (let i = links.length - 1; i >= 0; i--) {
+        if (links[i].shopId === shopId) links.splice(i, 1);
+      }
+    }
+    for (const item of nested.create ?? []) {
+      const categoryId = item.category.connect.id;
+      if (!categories.some((c) => c.id === categoryId)) throw new Error("no category");
+      if (links.some((l) => l.shopId === shopId && l.categoryId === categoryId)) {
+        throw new Error("duplicate link");
+      }
+      links.push({ shopId, categoryId });
+    }
+  }
+
+  return { categories, links, db, applyNested };
+}
+
+function createFakeShopDb(cats = createFakeCategoryDb()) {
   let seq = 0;
   const rows: Shop[] = [];
 
@@ -34,7 +108,8 @@ function createFakeShopDb() {
         );
         return found ? { ...found } : null;
       },
-      async create({ data }: { data: Record<string, unknown> }) {
+      async create({ data: input }: { data: Record<string, unknown> }) {
+        const { dishCategories, ...data } = input;
         const now = new Date(Date.now() + seq * 1000);
         const created: Shop = {
           id: `shop_${++seq}`,
@@ -50,15 +125,17 @@ function createFakeShopDb() {
           updatedAt: now,
         };
         rows.push(created);
+        cats.applyNested(created.id, dishCategories as NestedCategories | undefined);
         return { ...created };
       },
       async update({
         where,
-        data,
+        data: input,
       }: {
         where: { id?: string };
         data: Record<string, unknown>;
       }) {
+        const { dishCategories, ...data } = input;
         const idx = rows.findIndex((row) => row.id === where.id);
         if (idx === -1) {
           throw new Prisma.PrismaClientKnownRequestError("Not found", {
@@ -71,12 +148,13 @@ function createFakeShopDb() {
           ...data,
           updatedAt: new Date(),
         } as Shop;
+        cats.applyNested(rows[idx].id, dishCategories as NestedCategories | undefined);
         return { ...rows[idx] };
       },
     } as unknown as ShopDb["shop"],
   };
 
-  return { rows, db };
+  return { rows, db, cats, deps: { db, categories: { db: cats.db } } };
 }
 
 describe("slugifyShopName", () => {
@@ -94,13 +172,11 @@ describe("slugifyShopName", () => {
   });
 });
 
-describe("shop themes", () => {
-  it("validates supported themes and falls back to default", () => {
+describe("shop themes (read-only, kept for customer pages)", () => {
+  it("resolves stored themes and falls back to default", () => {
     for (const theme of SHOP_THEMES) {
-      expect(isValidShopTheme(theme.id)).toBe(true);
       expect(getShopTheme(theme.id).id).toBe(theme.id);
     }
-    expect(isValidShopTheme("unknown-theme")).toBe(false);
     expect(getShopTheme("unknown-theme").id).toBe(DEFAULT_SHOP_THEME);
     expect(getShopTheme(null).id).toBe(DEFAULT_SHOP_THEME);
   });
@@ -113,7 +189,7 @@ describe("validateShopInput", () => {
       slug: "",
       description: "  Cơm văn phòng  ",
       imageUrl: "   ",
-      theme: "emerald",
+      categories: [" Cơm  văn phòng ", "Bún", "BUN", ""],
       phone: "0912 345 678",
       address: "Sóc Sơn, Hà Nội",
     });
@@ -125,7 +201,7 @@ describe("validateShopInput", () => {
         slug: "com-nha-noi-bai",
         description: "Cơm văn phòng",
         imageUrl: null,
-        theme: "emerald",
+        categories: ["Cơm văn phòng", "Bún"],
         phone: "0912 345 678",
         address: "Sóc Sơn, Hà Nội",
       },
@@ -157,7 +233,13 @@ describe("validateShopInput", () => {
     }
   });
 
-  it("rejects missing name, invalid slug, invalid theme, and bad phone", () => {
+  it("ignores a theme sent by an old form", () => {
+    const res = validateShopInput({ name: "Quán A", theme: "neon" } as never);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.data).not.toHaveProperty("theme");
+  });
+
+  it("rejects missing name, invalid slug, bad categories, and bad phone", () => {
     const emptyName = validateShopInput({ name: "   " });
     expect(emptyName.ok).toBe(false);
     if (!emptyName.ok) expect(emptyName.fieldErrors.name).toBeTruthy();
@@ -166,9 +248,16 @@ describe("validateShopInput", () => {
     expect(badSlug.ok).toBe(false);
     if (!badSlug.ok) expect(badSlug.fieldErrors.slug).toBeTruthy();
 
-    const badTheme = validateShopInput({ name: "Quán A", theme: "neon" });
-    expect(badTheme.ok).toBe(false);
-    if (!badTheme.ok) expect(badTheme.fieldErrors.theme).toBeTruthy();
+    const longCategory = validateShopInput({ name: "Quán A", categories: ["x".repeat(41)] });
+    expect(longCategory.ok).toBe(false);
+    if (!longCategory.ok) expect(longCategory.fieldErrors.categories).toBeTruthy();
+
+    const tooMany = validateShopInput({
+      name: "Quán A",
+      categories: Array.from({ length: 13 }, (_, i) => `Loại ${i}`),
+    });
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) expect(tooMany.fieldErrors.categories).toBeTruthy();
 
     const badPhone = validateShopInput({ name: "Quán A", phone: "abc" });
     expect(badPhone.ok).toBe(false);
@@ -218,17 +307,20 @@ describe("shop admin CRUD service", () => {
       {
         name: "Bún Bò Huế Nội Bài",
         imageUrl: "",
-        theme: "crimson",
+        categories: ["Bún bò", "Đồ uống"],
         description: "Nước dùng đậm đà",
       },
-      { db: fake.db },
+      fake.deps,
     );
 
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     expect(created.shop.slug).toBe("bun-bo-hue-noi-bai");
     expect(created.shop.imageUrl).toBeNull();
-    expect(created.shop.theme).toBe("crimson");
+    expect(created.shop.theme).toBe(DEFAULT_SHOP_THEME);
+    expect((await getShopCategoryNames([created.shop.id], fake.deps.categories)).get(created.shop.id)).toEqual(
+      ["Bún bò", "Đồ uống"],
+    );
     expect(created.shop.isLocked).toBe(false);
 
     const list = await listShops({ db: fake.db });
@@ -245,16 +337,20 @@ describe("shop admin CRUD service", () => {
         name: "Bún Bò Huế Sân Bay",
         slug: "bun-bo-hue-noi-bai",
         imageUrl: "https://example.com/bun-bo.jpg",
-        theme: "ocean",
+        categories: ["BUN BO", "Phở"],
         phone: "0988111222",
         address: "Nhà ga T1",
       },
-      { db: fake.db },
+      fake.deps,
     );
     expect(updated.ok).toBe(true);
     if (!updated.ok) return;
     expect(updated.shop.name).toBe("Bún Bò Huế Sân Bay");
-    expect(updated.shop.theme).toBe("ocean");
+    // "BUN BO" reuses the saved "Bún bò"; "Đồ uống" is unlinked but stays in the list.
+    expect((await getShopCategoryNames([created.shop.id], fake.deps.categories)).get(created.shop.id)).toEqual(
+      ["Bún bò", "Phở"],
+    );
+    expect(fake.cats.categories.map((c) => c.name)).toEqual(["Bún bò", "Đồ uống", "Phở"]);
     expect(updated.shop.imageUrl).toBe("https://example.com/bun-bo.jpg");
 
     // Clearing imageUrl back to empty is allowed.
@@ -264,12 +360,12 @@ describe("shop admin CRUD service", () => {
         name: "Bún Bò Huế Sân Bay",
         slug: "bun-bo-hue-noi-bai",
         imageUrl: "",
-        theme: "ocean",
       },
-      { db: fake.db },
+      fake.deps,
     );
     expect(clearedImg.ok).toBe(true);
     if (clearedImg.ok) expect(clearedImg.shop.imageUrl).toBeNull();
+    expect(fake.cats.links).toEqual([]);
 
     const locked = await setShopLocked(created.shop.id, true, { db: fake.db });
     expect(locked.ok).toBe(true);
@@ -278,6 +374,38 @@ describe("shop admin CRUD service", () => {
     const unlocked = await setShopLocked(created.shop.id, false, { db: fake.db });
     expect(unlocked.ok).toBe(true);
     if (unlocked.ok) expect(unlocked.shop.isLocked).toBe(false);
+  });
+
+  it("saves a typed category once and reuses it across shops (no accent/case duplicates)", async () => {
+    const a = await createShop({ name: "Quán A", categories: ["Cơm rang"] }, fake.deps);
+    const b = await createShop(
+      { name: "Quán B", categories: ["com rang", "CƠM RANG", "Cháo"] },
+      fake.deps,
+    );
+    expect(a.ok && b.ok).toBe(true);
+    expect(fake.cats.categories.map((c) => c.name)).toEqual(["Cơm rang", "Cháo"]);
+    const byShop = await getShopCategoryNames(
+      [a.ok ? a.shop.id : "", b.ok ? b.shop.id : ""],
+      fake.deps.categories,
+    );
+    expect([...byShop.values()]).toEqual([["Cơm rang"], ["Cháo", "Cơm rang"]]);
+    expect(await listCategoryNames(fake.deps.categories)).toEqual(["Cháo", "Cơm rang"]);
+  });
+
+  it("does not report a non-slug unique error as a slug clash", async () => {
+    const racingDb: ShopDb = {
+      shop: {
+        ...fake.db.shop,
+        async create() {
+          throw new Prisma.PrismaClientKnownRequestError("Unique constraint", {
+            code: "P2002",
+            clientVersion: "6.19.3",
+            meta: { target: ["nameKey"] },
+          });
+        },
+      } as unknown as ShopDb["shop"],
+    };
+    await expect(createShop({ name: "Quán Đua" }, { db: racingDb })).rejects.toThrow();
   });
 
   it("rejects duplicate slugs on create and update", async () => {

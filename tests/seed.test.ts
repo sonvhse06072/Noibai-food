@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -11,15 +13,22 @@ import {
   type Shop,
 } from "@prisma/client";
 import { describe, expect, it } from "vitest";
+import { validateMealWindows } from "@/lib/admin/meal-windows";
 import { verifyPassword } from "@/lib/auth/password";
+import { isSetMealOrderable } from "@/lib/quan/format";
+import { getCurrentMeal } from "@/lib/time";
+import { UPLOAD_NAME_PATTERN, detectImageKind } from "@/lib/upload";
 import {
-  DEMO_DELIVERY_POINTS,
   DEMO_MEAL_WINDOWS,
-  DEMO_SHOPS,
+  RESET_TABLES,
   SeedConfigError,
   parseSeedArgs,
   readAdminCredentials,
+  readDemoSellerPassword,
+  removeUploadedImages,
   seedDatabase,
+  type DemoSeedDb,
+  type ResetDb,
   type SeedDb,
 } from "../prisma/seed";
 
@@ -91,12 +100,12 @@ function createFakeSeedDb() {
       deleteMany: (async ({
         where,
       }: {
-        where: { accountId?: string };
-      }) => {
+        where?: { accountId?: string };
+      } = {}) => {
         let count = 0;
         for (let i = sessions.length - 1; i >= 0; i -= 1) {
           if (
-            where.accountId === undefined ||
+            where?.accountId === undefined ||
             sessions[i].accountId === where.accountId
           ) {
             sessions.splice(i, 1);
@@ -201,10 +210,139 @@ function createFakeSeedDb() {
   return { db, accounts, sessions, shops, deliveryPoints, mealWindows };
 }
 
+type Row = Record<string, unknown> & { id: string };
+
+function matches(row: Row, where: Record<string, unknown> | undefined): boolean {
+  if (!where) return true;
+  return Object.entries(where).every(([k, v]) => row[k] === v);
+}
+
+/** Fake table with the handful of delegate methods the demo seed uses. */
+function fakeTable(prefix: string, defaults: Record<string, unknown> = {}) {
+  let seq = 0;
+  const rows: Row[] = [];
+  const delegate = {
+    findFirst: async ({ where }: { where?: Record<string, unknown> }) => {
+      const found = rows.find((r) => matches(r, where));
+      return found ? { ...found } : null;
+    },
+    create: async ({ data }: { data: Record<string, unknown> }) => {
+      const row: Row = { ...defaults, ...data, id: `${prefix}_${++seq}` };
+      rows.push(row);
+      return { ...row };
+    },
+    createMany: async ({ data }: { data: Record<string, unknown>[] }) => {
+      for (const d of data) rows.push({ ...defaults, ...d, id: `${prefix}_${++seq}` });
+      return { count: data.length };
+    },
+    update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = rows.find((r) => r.id === where.id);
+      if (!row) throw new Error(`${prefix} not found`);
+      Object.assign(row, data);
+      return { ...row };
+    },
+    deleteMany: async (args?: { where?: Record<string, unknown> }) => {
+      let count = 0;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (matches(rows[i], args?.where)) {
+          rows.splice(i, 1);
+          count += 1;
+        }
+      }
+      return { count };
+    },
+  };
+  return { rows, delegate };
+}
+
+function emptyArray(rows: unknown[]) {
+  return {
+    deleteMany: async () => {
+      const count = rows.length;
+      rows.splice(0, rows.length);
+      return { count };
+    },
+  };
+}
+
+function createFakeDemoDb() {
+  const base = createFakeSeedDb();
+  const dishes = fakeTable("dish", { isAvailable: true, isHidden: false });
+  const setMeals = fakeTable("set", { isAvailable: true, isHidden: false });
+  const setMealItems = fakeTable("item");
+  const shopMeals: Row[] = [];
+  const orders: Row[] = [];
+  let shopMealSeq = 0;
+
+  const shopMeal = {
+    upsert: async ({
+      where,
+      create,
+      update,
+    }: {
+      where: { shopId_serviceDate_mealType: { shopId: string; serviceDate: Date; mealType: MealType } };
+      create: Record<string, unknown>;
+      update: Record<string, unknown>;
+    }) => {
+      const key = where.shopId_serviceDate_mealType;
+      const existing = shopMeals.find(
+        (r) =>
+          r.shopId === key.shopId &&
+          (r.serviceDate as Date).getTime() === key.serviceDate.getTime() &&
+          r.mealType === key.mealType,
+      );
+      if (existing) {
+        Object.assign(existing, update);
+        return { ...existing };
+      }
+      const row: Row = { ...create, id: `meal_${++shopMealSeq}` };
+      shopMeals.push(row);
+      return { ...row };
+    },
+    ...emptyArray(shopMeals),
+  };
+
+  const db = {
+    ...base.db,
+    account: { ...base.db.account, ...emptyArray(base.accounts) },
+    session: base.db.session,
+    shop: { ...base.db.shop, ...emptyArray(base.shops) },
+    deliveryPoint: { ...base.db.deliveryPoint, ...emptyArray(base.deliveryPoints) },
+    mealWindow: { ...base.db.mealWindow, ...emptyArray(base.mealWindows) },
+    dish: dishes.delegate,
+    setMeal: setMeals.delegate,
+    setMealItem: setMealItems.delegate,
+    shopMeal,
+    order: emptyArray(orders),
+    notification: emptyArray([]),
+    knownPhone: emptyArray([]),
+    loginAttempt: emptyArray([]),
+  } as unknown as DemoSeedDb & ResetDb;
+
+  return {
+    ...base,
+    db,
+    dishes: dishes.rows,
+    setMeals: setMeals.rows,
+    setMealItems: setMealItems.rows,
+    shopMeals,
+    orders,
+  };
+}
+
+const DEMO_ENV = {
+  ADMIN_USERNAME: "sysadmin",
+  ADMIN_PASSWORD: "Another$ecret99",
+  DEMO_SELLER_PASSWORD: "Seller$ecret#77",
+};
+
+// 2026-12-14 10:30 in Asia/Ho_Chi_Minh → inside the demo lunch window.
+const VN_MORNING = new Date("2026-12-14T03:30:00.000Z");
+
 describe("prisma/seed", () => {
   it("parses --demo flag", () => {
-    expect(parseSeedArgs([])).toEqual({ demo: false });
-    expect(parseSeedArgs(["--demo"])).toEqual({ demo: true });
+    expect(parseSeedArgs([])).toEqual({ demo: false, reset: false });
+    expect(parseSeedArgs(["--demo"])).toEqual({ demo: true, reset: false });
   });
 
   it("throws SeedConfigError in Vietnamese when ADMIN_USERNAME or ADMIN_PASSWORD is missing", async () => {
@@ -394,53 +532,407 @@ describe("prisma/seed", () => {
     expect(warns[0]).toContain("oldadmin");
   });
 
-  it("seeds demo shops (with null phone), delivery points, and meal windows idempotently when --demo is set", async () => {
-    const { db, accounts, shops, deliveryPoints, mealWindows } = createFakeSeedDb();
+  it("parses --demo and --reset flags", () => {
+    expect(parseSeedArgs(["--demo", "--reset"])).toEqual({ demo: true, reset: true });
+    expect(parseSeedArgs(["--reset"])).toEqual({ demo: false, reset: true });
+  });
+
+  it("requires DEMO_SELLER_PASSWORD (at least 8 characters) for --demo and writes nothing without it", async () => {
+    const { db, accounts, shops } = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+
+    expect(() => readDemoSellerPassword({})).toThrow(/DEMO_SELLER_PASSWORD/);
+    expect(() => readDemoSellerPassword({ DEMO_SELLER_PASSWORD: "short" })).toThrow(
+      SeedConfigError,
+    );
+    expect(readDemoSellerPassword({ DEMO_SELLER_PASSWORD: "LongEnough1" })).toBe(
+      "LongEnough1",
+    );
+
+    await expect(
+      seedDatabase({
+        env: { ADMIN_USERNAME: "sysadmin", ADMIN_PASSWORD: "Another$ecret99" },
+        demo: true,
+        db,
+        uploadDir: dir,
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow(/DEMO_SELLER_PASSWORD/);
+    expect(accounts).toHaveLength(0);
+    expect(shops).toHaveLength(0);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("refuses --reset without --demo", async () => {
+    const { db, accounts } = createFakeDemoDb();
+    await expect(
+      seedDatabase({ env: DEMO_ENV, reset: true, db, log: () => {}, warn: () => {} }),
+    ).rejects.toThrow(/--reset/);
+    expect(accounts).toHaveLength(0);
+  });
+
+  it("demo windows are valid for the admin form and cover every minute except 23:59", () => {
+    const windows = {
+      lunch: { start: DEMO_MEAL_WINDOWS[0].startTime, end: DEMO_MEAL_WINDOWS[0].endTime },
+      dinner: { start: DEMO_MEAL_WINDOWS[1].startTime, end: DEMO_MEAL_WINDOWS[1].endTime },
+    };
+    expect(validateMealWindows(windows)).toEqual({});
+    const midnightVn = new Date("2026-12-13T17:00:00.000Z");
+    for (let minute = 0; minute < 24 * 60 - 1; minute += 1) {
+      const at = new Date(midnightVn.getTime() + minute * 60_000);
+      expect(getCurrentMeal(at, windows)).toBe(minute < 12 * 60 ? "lunch" : "dinner");
+    }
+  });
+
+  it("seeds admin, 3 shops with seller accounts, dishes with images, 2 set meals each, 5 delivery points and opens today's meal", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
     const logs: string[] = [];
-    const secret = "Another$ecret99";
+    const warns: string[] = [];
 
     const result = await seedDatabase({
-      env: {
-        ADMIN_USERNAME: "sysadmin",
-        ADMIN_PASSWORD: secret,
-      },
+      env: DEMO_ENV,
       demo: true,
-      db,
-      log: (msg) => logs.push(msg),
-      warn: () => {},
+      db: fake.db,
+      uploadDir: dir,
+      now: () => VN_MORNING,
+      log: (m) => logs.push(m),
+      warn: (m) => warns.push(m),
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       adminUsername: "sysadmin",
       adminAction: "created",
-      otherAdmins: [],
       demoSeeded: true,
-      shopsCount: DEMO_SHOPS.length,
-      deliveryPointsCount: DEMO_DELIVERY_POINTS.length,
-      mealWindowsCount: DEMO_MEAL_WINDOWS.length,
+      reset: false,
+      shopsCount: 3,
+      sellerUsernames: ["comnha", "bunpho", "bepxanh"],
+      setMealsCount: 6,
+      deliveryPointsCount: 5,
+      mealWindowsCount: 2,
+      openedMeal: "lunch",
     });
-    expect(accounts).toHaveLength(1);
-    expect(shops).toHaveLength(DEMO_SHOPS.length);
-    expect(shops.every((s) => s.phone === null)).toBe(true);
-    expect(deliveryPoints).toHaveLength(DEMO_DELIVERY_POINTS.length);
-    expect(mealWindows).toHaveLength(DEMO_MEAL_WINDOWS.length);
 
-    // Running --demo a second time must not duplicate records
-    await seedDatabase({
-      env: {
-        ADMIN_USERNAME: "sysadmin",
-        ADMIN_PASSWORD: secret,
-      },
+    // 1 admin + 3 sellers, each seller bound to its own shop.
+    expect(fake.accounts.filter((a) => a.role === Role.ADMIN)).toHaveLength(1);
+    const sellers = fake.accounts.filter((a) => a.role === Role.SELLER);
+    expect(sellers).toHaveLength(3);
+    expect(fake.shops).toHaveLength(3);
+    expect(new Set(sellers.map((s) => s.shopId))).toEqual(
+      new Set(fake.shops.map((s) => s.id)),
+    );
+    const admin = fake.accounts.find((a) => a.role === Role.ADMIN)!;
+    expect(await verifyPassword(DEMO_ENV.ADMIN_PASSWORD, admin.passwordHash)).toBe(true);
+    for (const seller of sellers) {
+      expect(seller.isLocked).toBe(false);
+      expect(await verifyPassword(DEMO_ENV.DEMO_SELLER_PASSWORD, seller.passwordHash)).toBe(
+        true,
+      );
+    }
+
+    expect(fake.deliveryPoints).toHaveLength(5);
+    expect(fake.deliveryPoints.every((d) => !d.isHidden)).toBe(true);
+    expect(fake.mealWindows).toHaveLength(2);
+
+    // Images: upload naming rule, files exist in the upload dir, decodable PNGs.
+    const files = await readdir(dir);
+    expect(files.length).toBe(result.imagesCount);
+    for (const file of files) expect(file).toMatch(UPLOAD_NAME_PATTERN);
+    const firstImage = await readFile(path.join(dir, files[0]));
+    expect(detectImageKind(firstImage)).toBe("png");
+
+    for (const shop of fake.shops) {
+      expect(shop.isLocked).toBe(false);
+      expect(shop.imageUrl).toMatch(/^\/uploads\/[a-f0-9]{32}\.png$/);
+      const dishes = fake.dishes.filter((d) => d.shopId === shop.id);
+      expect(dishes.length).toBeGreaterThan(0);
+      for (const dish of dishes) {
+        expect(dish.isAvailable).toBe(true);
+        expect(dish.isHidden).toBe(false);
+        const name = String(dish.imageUrl).replace("/uploads/", "");
+        expect(files).toContain(name);
+      }
+      const sets = fake.setMeals.filter((s) => s.shopId === shop.id);
+      expect(sets).toHaveLength(2);
+      for (const set of sets) {
+        const items = fake.setMealItems.filter((i) => i.setMealId === set.id);
+        expect(items.length).toBeGreaterThan(0);
+        const orderable = isSetMealOrderable({
+          isHidden: Boolean(set.isHidden),
+          items: items.map((i) => ({
+            dish: (dishes.find((d) => d.id === i.dishId) as
+              | { isAvailable: boolean; isHidden: boolean }
+              | undefined) ?? null,
+          })),
+        });
+        expect(orderable).toBe(true);
+      }
+    }
+    expect(fake.dishes).toHaveLength(result.dishesCount);
+
+    // Today's lunch is open for every shop until the window end (12:00 VN).
+    expect(fake.shopMeals).toHaveLength(3);
+    for (const meal of fake.shopMeals) {
+      expect(meal.mealType).toBe(MealType.LUNCH);
+      expect(meal.isOpen).toBe(true);
+      expect((meal.serviceDate as Date).toISOString()).toBe("2026-12-14T00:00:00.000Z");
+      expect((meal.closeAt as Date).toISOString()).toBe("2026-12-14T05:00:00.000Z");
+    }
+
+    const output = [...logs, ...warns].join("\n");
+    expect(output).not.toContain(DEMO_ENV.ADMIN_PASSWORD);
+    expect(output).not.toContain(DEMO_ENV.DEMO_SELLER_PASSWORD);
+    for (const a of fake.accounts) expect(output).not.toContain(a.passwordHash);
+  });
+
+  it("re-running --demo is idempotent and resets demo seller passwords and sessions", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const run = (env = DEMO_ENV) =>
+      seedDatabase({
+        env,
+        demo: true,
+        db: fake.db,
+        uploadDir: dir,
+        now: () => VN_MORNING,
+        log: () => {},
+        warn: () => {},
+      });
+
+    await run();
+    const snapshot = {
+      accounts: fake.accounts.length,
+      shops: fake.shops.length,
+      dishes: fake.dishes.length,
+      setMeals: fake.setMeals.length,
+      setMealItems: fake.setMealItems.length,
+      deliveryPoints: fake.deliveryPoints.length,
+      mealWindows: fake.mealWindows.length,
+      shopMeals: fake.shopMeals.length,
+      files: (await readdir(dir)).length,
+    };
+
+    const seller = fake.accounts.find((a) => a.username === "comnha")!;
+    fake.sessions.push({
+      id: "sess_seller",
+      tokenHash: "h",
+      accountId: seller.id,
+      expiresAt: new Date(Date.now() + 60_000),
+      createdAt: new Date(),
+      lastSeenAt: new Date(),
+    });
+    // The shop hid a dish and locked itself; the demo seed puts it back.
+    fake.dishes[0].isHidden = true;
+    fake.shops[0].isLocked = true;
+
+    const newSecret = "Changed$eller#88";
+    const second = await run({ ...DEMO_ENV, DEMO_SELLER_PASSWORD: newSecret });
+
+    expect(second.adminAction).toBe("reset");
+    expect({
+      accounts: fake.accounts.length,
+      shops: fake.shops.length,
+      dishes: fake.dishes.length,
+      setMeals: fake.setMeals.length,
+      setMealItems: fake.setMealItems.length,
+      deliveryPoints: fake.deliveryPoints.length,
+      mealWindows: fake.mealWindows.length,
+      shopMeals: fake.shopMeals.length,
+      files: (await readdir(dir)).length,
+    }).toEqual(snapshot);
+    expect(fake.sessions).toHaveLength(0);
+    expect(fake.dishes[0].isHidden).toBe(false);
+    expect(fake.shops[0].isLocked).toBe(false);
+    const updated = fake.accounts.find((a) => a.username === "comnha")!;
+    expect(await verifyPassword(newSecret, updated.passwordHash)).toBe(true);
+  });
+
+  it("does not open a meal outside every window (23:59 VN)", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const result = await seedDatabase({
+      env: DEMO_ENV,
       demo: true,
-      db,
-      log: (msg) => logs.push(msg),
+      db: fake.db,
+      uploadDir: dir,
+      now: () => new Date("2026-12-14T16:59:30.000Z"),
+      log: () => {},
       warn: () => {},
     });
+    expect(result.openedMeal).toBeNull();
+    expect(fake.shopMeals).toHaveLength(0);
+  });
 
-    expect(accounts).toHaveLength(1);
-    expect(shops).toHaveLength(DEMO_SHOPS.length);
-    expect(deliveryPoints).toHaveLength(DEMO_DELIVERY_POINTS.length);
-    expect(mealWindows).toHaveLength(DEMO_MEAL_WINDOWS.length);
-    expect(logs.join("\n")).not.toContain(secret);
+  it("refuses to turn an existing ADMIN account into a demo seller", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const now = new Date();
+    fake.accounts.push({
+      id: "admin_bunpho",
+      username: "bunpho",
+      displayName: "Admin",
+      passwordHash: "keep-me",
+      role: Role.ADMIN,
+      isLocked: false,
+      shopId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await expect(
+      seedDatabase({
+        env: DEMO_ENV,
+        demo: true,
+        db: fake.db,
+        uploadDir: dir,
+        now: () => VN_MORNING,
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow(SeedConfigError);
+    expect(fake.accounts.find((a) => a.id === "admin_bunpho")?.passwordHash).toBe("keep-me");
+  });
+
+  it("--demo --reset wipes every table first and then seeds the same demo set", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const opts = {
+      env: DEMO_ENV,
+      demo: true,
+      db: fake.db,
+      uploadDir: dir,
+      now: () => VN_MORNING,
+      log: () => {},
+      warn: () => {},
+    };
+    await seedDatabase(opts);
+    const counts = () => ({
+      accounts: fake.accounts.length,
+      shops: fake.shops.length,
+      dishes: fake.dishes.length,
+      setMeals: fake.setMeals.length,
+      deliveryPoints: fake.deliveryPoints.length,
+      shopMeals: fake.shopMeals.length,
+    });
+    const clean = counts();
+
+    // Data a tester added by hand, plus an order.
+    await fake.db.shop.upsert({
+      where: { slug: "extra" },
+      update: {},
+      create: { slug: "extra", name: "Quán thêm" },
+    });
+    await fake.db.deliveryPoint.upsert({
+      where: { name: "Điểm thêm" },
+      update: {},
+      create: { name: "Điểm thêm" },
+    });
+    fake.orders.push({ id: "order_1" });
+    expect(counts()).not.toEqual(clean);
+
+    const warns: string[] = [];
+    const result = await seedDatabase({ ...opts, reset: true, warn: (m) => warns.push(m) });
+    expect(result.reset).toBe(true);
+    expect(fake.orders).toHaveLength(0);
+    expect(counts()).toEqual(clean);
+    expect(warns.join("\n")).toContain("Đã xóa toàn bộ dữ liệu");
+    expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("shop"));
+    expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("deliveryPoint"));
+    expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("shopMeal"));
+  });
+
+  it("removeUploadedImages deletes only regular files named by the upload rule", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-uploads-"));
+    const outside = await mkdtemp(path.join(tmpdir(), "seed-outside-"));
+    const hex = (c: string) => c.repeat(32);
+    const removable = [`${hex("a")}.png`, `${hex("b")}.jpg`, `${hex("c")}.webp`];
+    for (const name of removable) await writeFile(path.join(dir, name), "x");
+    const kept = [
+      "notes.txt",
+      `${hex("d")}.gif`,
+      `${hex("A")}.png`,
+      `${"e".repeat(31)}.png`,
+      `${hex("f")}.png.bak`,
+    ];
+    for (const name of kept) await writeFile(path.join(dir, name), "keep");
+    // A directory and a symlink whose names match the rule must survive too.
+    const dirName = `${hex("1")}.png`;
+    await mkdir(path.join(dir, dirName));
+    await writeFile(path.join(dir, dirName, "inner.txt"), "keep");
+    const target = path.join(outside, `${hex("2")}.png`);
+    await writeFile(target, "outside");
+    const linkName = `${hex("3")}.png`;
+    await symlink(target, path.join(dir, linkName));
+
+    expect(await removeUploadedImages(dir)).toBe(3);
+
+    const left = await readdir(dir);
+    for (const name of removable) expect(left).not.toContain(name);
+    expect(left.sort()).toEqual([...kept, dirName, linkName].sort());
+    expect((await lstat(path.join(dir, linkName))).isSymbolicLink()).toBe(true);
+    expect(await readFile(target, "utf8")).toBe("outside");
+    expect(await readFile(path.join(dir, dirName, "inner.txt"), "utf8")).toBe("keep");
+
+    // A missing directory is simply empty.
+    expect(await removeUploadedImages(path.join(dir, "missing"))).toBe(0);
+  });
+
+  it("--demo --reset removes old uploaded images before writing the demo images", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-demo-"));
+    const opts = {
+      env: DEMO_ENV,
+      demo: true,
+      db: fake.db,
+      uploadDir: dir,
+      now: () => VN_MORNING,
+      log: () => {},
+      warn: () => {},
+    };
+    await seedDatabase(opts);
+    const demoFiles = (await readdir(dir)).sort();
+
+    const oldPhoto = `${"9".repeat(32)}.jpg`;
+    await writeFile(path.join(dir, oldPhoto), "old dish photo");
+    await writeFile(path.join(dir, "README.txt"), "not an upload");
+
+    // Without --reset an earlier upload is left alone.
+    await seedDatabase(opts);
+    expect(await readdir(dir)).toContain(oldPhoto);
+
+    const result = await seedDatabase({ ...opts, reset: true });
+    const after = await readdir(dir);
+    expect(after).not.toContain(oldPhoto);
+    expect(after).toContain("README.txt");
+    expect(after.filter((n) => n !== "README.txt").sort()).toEqual(demoFiles);
+    expect(result.imagesCount).toBe(demoFiles.length);
+    for (const shop of fake.shops) {
+      expect(after).toContain(String(shop.imageUrl).replace("/uploads/", ""));
+    }
+  });
+
+  it("docker compose has a one-off seed service behind the seed profile", async () => {
+    const compose = await readFile(path.resolve("docker-compose.yml"), "utf8");
+    const dockerfile = await readFile(path.resolve("Dockerfile"), "utf8");
+    const envExample = await readFile(path.resolve(".env.example"), "utf8");
+
+    const seedBlock = /\n  seed:\n((?:    .*\n|\s*\n)+)/.exec(compose)?.[1] ?? "";
+    expect(seedBlock).toContain('profiles: ["seed"]');
+    expect(seedBlock).toContain("target: seed");
+    expect(seedBlock).toContain("uploads:/app/uploads");
+    expect(seedBlock).toContain('restart: "no"');
+    // Only the seed service sits behind a profile; app/migrate/postgres still start with `up`.
+    expect(compose.match(/profiles:/g)).toHaveLength(1);
+
+    expect(dockerfile).toMatch(/^FROM deps AS seed$/m);
+    expect(dockerfile).toContain('ENTRYPOINT ["node_modules/.bin/tsx", "prisma/seed.ts"]');
+    expect(dockerfile).toContain('CMD ["--demo"]');
+
+    expect(envExample).toMatch(/^DEMO_SELLER_PASSWORD="change-me-[^"]+"$/m);
+
+    // The app port binds to localhost unless APP_BIND says otherwise.
+    expect(compose).toContain('- "${APP_BIND:-127.0.0.1}:3000:3000"');
+    expect(compose).not.toMatch(/- "3000:3000"/);
+    expect(envExample).toMatch(/^# APP_BIND="127\.0\.0\.1"$/m);
   });
 });

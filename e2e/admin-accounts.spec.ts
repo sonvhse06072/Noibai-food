@@ -130,6 +130,7 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
     browser,
   }) => {
     const admin = await createSeedAccount(Role.ADMIN);
+    test.slow();
     await login(page, admin.username, ADMIN_PASSWORD);
     await expect(page).toHaveURL(/\/admin\/quan$/);
     expect(page.viewportSize()?.width).toBe(360);

@@ -1,0 +1,494 @@
+import { randomInt } from "node:crypto";
+import {
+  MealType as DbMealType,
+  OrderStatus,
+  Prisma,
+  type PrismaClient,
+} from "@prisma/client";
+import { prisma } from "@/lib/db";
+import { getMealWindows, type MealWindowDb } from "@/lib/admin/meal-windows";
+import { validatePhone } from "@/lib/phone";
+import { vnServiceDate } from "@/lib/quan/shop-meal";
+import { getCurrentMeal, type MealType } from "@/lib/time";
+
+/**
+ * Đặt đơn của khách. Mọi kiểm tra và mọi lần ghi nằm trong một transaction,
+ * khóa theo (ShopMeal, số điện thoại) bằng `pg_advisory_xact_lock`, nên hai lần
+ * đặt cùng số gửi song song luôn gộp vào một đơn. Giá lấy từ DB; giá do client
+ * gửi lên (nếu có) bị bỏ qua.
+ */
+
+export const ORDER_MIN_PORTIONS = 1;
+export const ORDER_MAX_PORTIONS = 50;
+export const CUSTOMER_NAME_MAX = 60;
+const MAX_LINES = 50;
+const MAX_CUSTOM_DISHES = 20;
+
+/** Đơn còn gộp được: quán chưa nấu xong. READY/SHIPPED/CANCELLED thì tạo đơn mới. */
+export const MERGEABLE_STATUSES: readonly OrderStatus[] = [OrderStatus.NEW, OrderStatus.COOKING];
+
+export const NOTIFICATION_ORDER_NEW = "ORDER_NEW";
+export const NOTIFICATION_ORDER_MERGED = "ORDER_MERGED";
+
+/** Fixed error codes; the UI maps them to Vietnamese messages. */
+export type PlaceOrderErrorCode =
+  | "INVALID_INPUT"
+  | "INVALID_NAME"
+  | "INVALID_PHONE"
+  | "INVALID_QUANTITY"
+  | "SHOP_NOT_FOUND"
+  | "SHOP_LOCKED"
+  | "NOT_OPEN"
+  | "DELIVERY_POINT_NOT_FOUND"
+  | "ITEM_NOT_FOUND"
+  | "ITEM_UNAVAILABLE";
+
+export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
+  INVALID_INPUT: "Đơn hàng không hợp lệ.",
+  INVALID_NAME: `Vui lòng nhập tên người đặt (tối đa ${CUSTOMER_NAME_MAX} ký tự).`,
+  INVALID_PHONE: "Số điện thoại không hợp lệ. Vui lòng nhập 10 chữ số, bắt đầu bằng 0.",
+  INVALID_QUANTITY: `Mỗi lần đặt từ ${ORDER_MIN_PORTIONS} đến ${ORDER_MAX_PORTIONS} suất.`,
+  SHOP_NOT_FOUND: "Không tìm thấy quán.",
+  SHOP_LOCKED: "Quán đang tạm khóa, không nhận đơn.",
+  NOT_OPEN: "Quán chưa mở hoặc đã đóng nhận đơn cho bữa này.",
+  DELIVERY_POINT_NOT_FOUND: "Điểm giao không hợp lệ.",
+  ITEM_NOT_FOUND: "Có món hoặc suất không thuộc quán.",
+  ITEM_UNAVAILABLE: "Có món đã hết hoặc không còn bán.",
+};
+
+export type PlaceOrderLineInput =
+  | { setMealId: string; quantity: number }
+  | { dishIds: string[]; quantity: number };
+
+export interface PlaceOrderInput {
+  shopId: string;
+  customerName: string;
+  phone: string;
+  deliveryPointId: string;
+  lines: PlaceOrderLineInput[];
+}
+
+export type PlaceOrderFailure = {
+  ok: false;
+  code: PlaceOrderErrorCode;
+  message: string;
+  /** Tên món/suất bị hết hoặc ẩn (chỉ có với ITEM_UNAVAILABLE). */
+  itemNames: string[];
+};
+
+export type PlaceOrderResult =
+  | {
+      ok: true;
+      orderId: string;
+      code: string;
+      /** true khi lần đặt này được gộp vào đơn đang có. */
+      merged: boolean;
+      totalVnd: number;
+      deliveryChanged: boolean;
+    }
+  | PlaceOrderFailure;
+
+export interface PlaceOrderTx {
+  $executeRaw: PrismaClient["$executeRaw"];
+  mealWindow: MealWindowDb["mealWindow"];
+  shop: Pick<PrismaClient["shop"], "findUnique">;
+  shopMeal: Pick<PrismaClient["shopMeal"], "findUnique">;
+  deliveryPoint: Pick<PrismaClient["deliveryPoint"], "findUnique">;
+  setMeal: Pick<PrismaClient["setMeal"], "findMany">;
+  dish: Pick<PrismaClient["dish"], "findMany">;
+  order: Pick<PrismaClient["order"], "findFirst" | "create" | "update">;
+  orderItem: Pick<PrismaClient["orderItem"], "createMany">;
+  knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
+  notification: Pick<PrismaClient["notification"], "create">;
+}
+
+export interface PlaceOrderDb {
+  $transaction<T>(
+    fn: (tx: PlaceOrderTx) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
+  ): Promise<T>;
+}
+
+export interface PlaceOrderDeps {
+  db?: PlaceOrderDb;
+  now?: () => Date;
+  /** Sinh mã đơn; mặc định 8 ký tự chữ hoa/số dễ đọc. */
+  generateCode?: () => string;
+}
+
+const DB_MEAL: Record<MealType, DbMealType> = {
+  lunch: DbMealType.LUNCH,
+  dinner: DbMealType.DINNER,
+};
+
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function generateOrderCode(): string {
+  let code = "";
+  for (let i = 0; i < 8; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return code;
+}
+
+function fail(code: PlaceOrderErrorCode, itemNames: string[] = []): PlaceOrderFailure {
+  return { ok: false, code, message: PLACE_ORDER_ERROR_MESSAGES[code], itemNames };
+}
+
+/** Hủy transaction (rollback) và trả lỗi cố định. */
+class PlaceOrderAbort extends Error {
+  constructor(public readonly failure: PlaceOrderFailure) {
+    super(failure.code);
+  }
+}
+
+function cleanId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
+}
+
+type ValidLine =
+  | { kind: "set"; setMealId: string; quantity: number }
+  | { kind: "custom"; dishIds: string[]; quantity: number };
+
+interface ValidInput {
+  shopId: string;
+  customerName: string;
+  phone: string;
+  deliveryPointId: string;
+  lines: ValidLine[];
+}
+
+function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | PlaceOrderFailure {
+  const input = (raw ?? {}) as Partial<Record<keyof PlaceOrderInput, unknown>>;
+  const shopId = cleanId(input.shopId);
+  const deliveryPointId = cleanId(input.deliveryPointId);
+  if (!shopId || !deliveryPointId || !Array.isArray(input.lines)) return fail("INVALID_INPUT");
+
+  const customerName =
+    typeof input.customerName === "string" ? input.customerName.trim().replace(/\s+/g, " ") : "";
+  if (!customerName || customerName.length > CUSTOMER_NAME_MAX) return fail("INVALID_NAME");
+
+  if (typeof input.phone !== "string") return fail("INVALID_PHONE");
+  const phone = validatePhone(input.phone);
+  if (!phone.ok) return fail("INVALID_PHONE");
+
+  if (input.lines.length === 0) return fail("INVALID_QUANTITY");
+  if (input.lines.length > MAX_LINES) return fail("INVALID_INPUT");
+
+  const lines: ValidLine[] = [];
+  let portions = 0;
+  for (const rawLine of input.lines as unknown[]) {
+    if (!rawLine || typeof rawLine !== "object") return fail("INVALID_INPUT");
+    const line = rawLine as Record<string, unknown>;
+    const quantity = line.quantity;
+    if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1) {
+      return fail("INVALID_QUANTITY");
+    }
+    portions += quantity;
+    if (portions > ORDER_MAX_PORTIONS) return fail("INVALID_QUANTITY");
+
+    if (line.setMealId !== undefined && line.dishIds !== undefined) return fail("INVALID_INPUT");
+    if (line.setMealId !== undefined) {
+      const setMealId = cleanId(line.setMealId);
+      if (!setMealId) return fail("INVALID_INPUT");
+      lines.push({ kind: "set", setMealId, quantity });
+    } else if (Array.isArray(line.dishIds)) {
+      const dishIds: string[] = [];
+      for (const value of line.dishIds) {
+        const id = cleanId(value);
+        if (!id) return fail("INVALID_INPUT");
+        if (!dishIds.includes(id)) dishIds.push(id);
+      }
+      if (dishIds.length === 0 || dishIds.length > MAX_CUSTOM_DISHES) return fail("INVALID_INPUT");
+      lines.push({ kind: "custom", dishIds, quantity });
+    } else {
+      return fail("INVALID_INPUT");
+    }
+  }
+  if (portions < ORDER_MIN_PORTIONS) return fail("INVALID_QUANTITY");
+
+  return {
+    ok: true,
+    data: { shopId, customerName, phone: phone.phone, deliveryPointId, lines },
+  };
+}
+
+interface PricedItem {
+  setMealId: string | null;
+  dishId: string | null;
+  itemName: string;
+  unitPriceVnd: number;
+  quantity: number;
+}
+
+function assertVnd(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("Giá không phải số nguyên VND");
+  return value;
+}
+
+/**
+ * Tính giá từ DB cho từng dòng. Trả lỗi ITEM_NOT_FOUND nếu id không thuộc quán,
+ * ITEM_UNAVAILABLE (kèm tên) nếu món/suất đã hết hoặc bị ẩn.
+ */
+async function priceLines(
+  tx: PlaceOrderTx,
+  shopId: string,
+  lines: ValidLine[],
+): Promise<{ ok: true; items: PricedItem[] } | PlaceOrderFailure> {
+  const setMealIds = [
+    ...new Set(lines.flatMap((l) => (l.kind === "set" ? [l.setMealId] : []))),
+  ];
+  const dishIds = [
+    ...new Set(lines.flatMap((l) => (l.kind === "custom" ? l.dishIds : []))),
+  ];
+
+  const setMeals = setMealIds.length
+    ? await tx.setMeal.findMany({
+        where: { id: { in: setMealIds }, shopId },
+        select: {
+          id: true,
+          name: true,
+          priceVnd: true,
+          isAvailable: true,
+          isHidden: true,
+          items: {
+            orderBy: { id: "asc" },
+            select: {
+              dish: {
+                select: { id: true, name: true, isAvailable: true, isHidden: true, shopId: true },
+              },
+            },
+          },
+        },
+      })
+    : [];
+  const dishes = dishIds.length
+    ? await tx.dish.findMany({
+        where: { id: { in: dishIds }, shopId },
+        select: { id: true, name: true, priceVnd: true, isAvailable: true, isHidden: true },
+      })
+    : [];
+
+  const setMealById = new Map(setMeals.map((s) => [s.id, s]));
+  const dishById = new Map(dishes.map((d) => [d.id, d]));
+  if (setMealIds.some((id) => !setMealById.has(id)) || dishIds.some((id) => !dishById.has(id))) {
+    return fail("ITEM_NOT_FOUND");
+  }
+
+  const unavailable: string[] = [];
+  const mark = (name: string) => {
+    if (!unavailable.includes(name)) unavailable.push(name);
+  };
+  const items: PricedItem[] = [];
+
+  for (const line of lines) {
+    if (line.kind === "set") {
+      const set = setMealById.get(line.setMealId)!;
+      if (set.isHidden || !set.isAvailable || set.items.length === 0) {
+        mark(set.name);
+      } else {
+        for (const { dish } of set.items) {
+          if (!dish.isAvailable || dish.isHidden || dish.shopId !== shopId) mark(dish.name);
+        }
+      }
+      items.push({
+        setMealId: set.id,
+        dishId: null,
+        itemName: set.name,
+        unitPriceVnd: assertVnd(set.priceVnd),
+        quantity: line.quantity,
+      });
+    } else {
+      const picked = line.dishIds.map((id) => dishById.get(id)!);
+      for (const dish of picked) {
+        if (!dish.isAvailable || dish.isHidden) mark(dish.name);
+      }
+      items.push({
+        setMealId: null,
+        dishId: picked.length === 1 ? picked[0].id : null,
+        itemName:
+          picked.length === 1
+            ? picked[0].name
+            : `Suất tự chọn: ${picked.map((d) => d.name).join(" + ")}`,
+        unitPriceVnd: assertVnd(picked.reduce((sum, d) => sum + d.priceVnd, 0)),
+        quantity: line.quantity,
+      });
+    }
+  }
+
+  if (unavailable.length > 0) return fail("ITEM_UNAVAILABLE", unavailable);
+  return { ok: true, items };
+}
+
+function isCodeConflict(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") return false;
+  const target = (err.meta as { target?: unknown } | undefined)?.target;
+  return Array.isArray(target) ? target.includes("code") : String(target ?? "").includes("code");
+}
+
+async function placeInTx(
+  tx: PlaceOrderTx,
+  input: ValidInput,
+  current: Date,
+  generateCode: () => string,
+): Promise<PlaceOrderResult> {
+  const { shopId, customerName, phone, deliveryPointId, lines } = input;
+
+  const shop = await tx.shop.findUnique({
+    where: { id: shopId },
+    select: { id: true, isLocked: true },
+  });
+  if (!shop) return fail("SHOP_NOT_FOUND");
+  if (shop.isLocked) return fail("SHOP_LOCKED");
+
+  const windows = await getMealWindows({ db: tx });
+  const meal = getCurrentMeal(current, windows);
+  if (!meal) return fail("NOT_OPEN");
+  const shopMeal = await tx.shopMeal.findUnique({
+    where: {
+      shopId_serviceDate_mealType: {
+        shopId,
+        serviceDate: vnServiceDate(current),
+        mealType: DB_MEAL[meal],
+      },
+    },
+    select: { id: true, isOpen: true, openAt: true, closeAt: true },
+  });
+  if (
+    !shopMeal ||
+    !shopMeal.isOpen ||
+    current.getTime() < shopMeal.openAt.getTime() ||
+    current.getTime() >= shopMeal.closeAt.getTime()
+  ) {
+    return fail("NOT_OPEN");
+  }
+
+  // Khóa theo (bữa của quán, số): mọi lần đặt cùng số vào cùng bữa chạy lần lượt.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${shopMeal.id}), hashtext(${phone}))`;
+
+  const deliveryPoint = await tx.deliveryPoint.findUnique({
+    where: { id: deliveryPointId },
+    select: { id: true, isHidden: true },
+  });
+  if (!deliveryPoint || deliveryPoint.isHidden) return fail("DELIVERY_POINT_NOT_FOUND");
+
+  const priced = await priceLines(tx, shopId, lines);
+  if (!priced.ok) return priced;
+  const addedVnd = assertVnd(
+    priced.items.reduce((sum, item) => sum + item.unitPriceVnd * item.quantity, 0),
+  );
+  const portions = priced.items.reduce((sum, item) => sum + item.quantity, 0);
+
+  const existing = await tx.order.findFirst({
+    where: {
+      shopMealId: shopMeal.id,
+      phoneNormalized: phone,
+      status: { in: [...MERGEABLE_STATUSES] },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { id: true, deliveryPointId: true, deliveryChanged: true },
+  });
+
+  let order: { id: string; code: string; totalVnd: number; deliveryChanged: boolean };
+  if (existing) {
+    const moved = existing.deliveryPointId !== deliveryPointId;
+    order = await tx.order.update({
+      where: { id: existing.id },
+      data: {
+        totalVnd: { increment: addedVnd },
+        ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
+      },
+      select: { id: true, code: true, totalVnd: true, deliveryChanged: true },
+    });
+  } else {
+    order = await tx.order.create({
+      data: {
+        code: generateCode(),
+        shopId,
+        shopMealId: shopMeal.id,
+        deliveryPointId,
+        phoneNormalized: phone,
+        totalVnd: addedVnd,
+      },
+      select: { id: true, code: true, totalVnd: true, deliveryChanged: true },
+    });
+  }
+
+  await tx.orderItem.createMany({
+    data: priced.items.map((item) => ({
+      orderId: order.id,
+      setMealId: item.setMealId,
+      dishId: item.dishId,
+      ordererName: customerName,
+      itemName: item.itemName,
+      unitPriceVnd: item.unitPriceVnd,
+      quantity: item.quantity,
+    })),
+  });
+
+  await tx.knownPhone.upsert({
+    where: { phoneNormalized: phone },
+    create: {
+      phoneNormalized: phone,
+      lastCustomerName: customerName,
+      lastDeliveryPointId: deliveryPointId,
+      orderCount: 1,
+      lastOrderAt: current,
+    },
+    update: {
+      lastCustomerName: customerName,
+      lastDeliveryPointId: deliveryPointId,
+      orderCount: { increment: 1 },
+      lastOrderAt: current,
+    },
+  });
+
+  const merged = Boolean(existing);
+  await tx.notification.create({
+    data: {
+      shopId,
+      orderId: order.id,
+      type: merged ? NOTIFICATION_ORDER_MERGED : NOTIFICATION_ORDER_NEW,
+      title: merged ? `Đơn ${order.code} được đặt thêm` : `Đơn mới ${order.code}`,
+      body: `${customerName} đặt ${portions} suất (${addedVnd.toLocaleString("vi-VN")} đ).`,
+    },
+  });
+
+  return {
+    ok: true,
+    orderId: order.id,
+    code: order.code,
+    merged,
+    totalVnd: order.totalVnd,
+    deliveryChanged: order.deliveryChanged,
+  };
+}
+
+export async function placeOrder(
+  raw: PlaceOrderInput,
+  deps?: PlaceOrderDeps,
+): Promise<PlaceOrderResult> {
+  const validated = validateInput(raw);
+  if (!validated.ok) return validated;
+  const db: PlaceOrderDb = deps?.db ?? prisma;
+  const now = deps?.now ?? (() => new Date());
+  const generateCode = deps?.generateCode ?? generateOrderCode;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.$transaction(
+        async (tx) => {
+          const result = await placeInTx(tx, validated.data, now(), generateCode);
+          // Lỗi sau khi đã khóa: rollback để chắc chắn không ghi gì.
+          if (!result.ok) throw new PlaceOrderAbort(result);
+          return result;
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      );
+    } catch (err) {
+      if (err instanceof PlaceOrderAbort) return err.failure;
+      if (attempt < 2 && isCodeConflict(err)) continue;
+      throw err;
+    }
+  }
+}

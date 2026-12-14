@@ -1,0 +1,570 @@
+import { Prisma } from "@prisma/client";
+import { describe, expect, it } from "vitest";
+import {
+  ORDER_MAX_PORTIONS,
+  placeOrder,
+  type PlaceOrderDb,
+  type PlaceOrderInput,
+} from "@/lib/order/place";
+
+function vn(hhmm: string, date = "2026-12-14"): Date {
+  return new Date(`${date}T${hhmm}:00+07:00`);
+}
+function day(date = "2026-12-14"): Date {
+  return new Date(`${date}T00:00:00.000Z`);
+}
+
+type Status = "NEW" | "COOKING" | "READY" | "SHIPPED" | "CANCELLED";
+
+interface State {
+  shops: { id: string; isLocked: boolean }[];
+  shopMeals: {
+    id: string;
+    shopId: string;
+    serviceDate: Date;
+    mealType: "LUNCH" | "DINNER";
+    openAt: Date;
+    closeAt: Date;
+    isOpen: boolean;
+  }[];
+  deliveryPoints: { id: string; isHidden: boolean }[];
+  dishes: {
+    id: string;
+    shopId: string;
+    name: string;
+    priceVnd: number;
+    isAvailable: boolean;
+    isHidden: boolean;
+  }[];
+  setMeals: {
+    id: string;
+    shopId: string;
+    name: string;
+    priceVnd: number;
+    isAvailable: boolean;
+    isHidden: boolean;
+    dishIds: string[];
+  }[];
+  orders: {
+    id: string;
+    code: string;
+    shopId: string;
+    shopMealId: string;
+    deliveryPointId: string;
+    phoneNormalized: string;
+    status: Status;
+    totalVnd: number;
+    deliveryChanged: boolean;
+    createdAt: Date;
+  }[];
+  orderItems: {
+    id: string;
+    orderId: string;
+    setMealId: string | null;
+    dishId: string | null;
+    ordererName: string;
+    itemName: string;
+    unitPriceVnd: number;
+    quantity: number;
+  }[];
+  knownPhones: {
+    phoneNormalized: string;
+    lastCustomerName: string | null;
+    lastDeliveryPointId: string | null;
+    orderCount: number;
+    lastOrderAt: Date | null;
+  }[];
+  notifications: { shopId: string; orderId: string; type: string; title: string; body: string }[];
+  locks: unknown[][];
+}
+
+function seed(): State {
+  const meal = (id: string, shopId: string, mealType: "LUNCH" | "DINNER", isOpen = true) => ({
+    id,
+    shopId,
+    serviceDate: day(),
+    mealType,
+    openAt: mealType === "LUNCH" ? vn("09:00") : vn("15:00"),
+    closeAt: mealType === "LUNCH" ? vn("14:00") : vn("21:00"),
+    isOpen,
+  });
+  return {
+    shops: [
+      { id: "shop-a", isLocked: false },
+      { id: "shop-b", isLocked: false },
+      { id: "shop-locked", isLocked: true },
+      { id: "shop-closed", isLocked: false },
+      { id: "shop-none", isLocked: false },
+    ],
+    shopMeals: [
+      meal("sm-a-lunch", "shop-a", "LUNCH"),
+      meal("sm-a-dinner", "shop-a", "DINNER"),
+      meal("sm-b-lunch", "shop-b", "LUNCH"),
+      meal("sm-locked-lunch", "shop-locked", "LUNCH"),
+      meal("sm-closed-lunch", "shop-closed", "LUNCH", false),
+    ],
+    deliveryPoints: [
+      { id: "dp-1", isHidden: false },
+      { id: "dp-2", isHidden: false },
+      { id: "dp-hidden", isHidden: true },
+    ],
+    dishes: [
+      { id: "d-rice", shopId: "shop-a", name: "Cơm trắng", priceVnd: 10000, isAvailable: true, isHidden: false },
+      { id: "d-pork", shopId: "shop-a", name: "Thịt kho", priceVnd: 25000, isAvailable: true, isHidden: false },
+      { id: "d-egg", shopId: "shop-a", name: "Trứng rán", priceVnd: 8000, isAvailable: false, isHidden: false },
+      { id: "d-fish", shopId: "shop-a", name: "Cá kho", priceVnd: 30000, isAvailable: true, isHidden: true },
+      { id: "d-b", shopId: "shop-b", name: "Bún chả", priceVnd: 40000, isAvailable: true, isHidden: false },
+    ],
+    setMeals: [
+      { id: "s-pork", shopId: "shop-a", name: "Suất thịt kho", priceVnd: 35000, isAvailable: true, isHidden: false, dishIds: ["d-rice", "d-pork"] },
+      { id: "s-egg", shopId: "shop-a", name: "Suất trứng", priceVnd: 20000, isAvailable: true, isHidden: false, dishIds: ["d-rice", "d-egg"] },
+      { id: "s-hidden", shopId: "shop-a", name: "Suất ẩn", priceVnd: 50000, isAvailable: true, isHidden: true, dishIds: ["d-rice"] },
+      { id: "s-b", shopId: "shop-b", name: "Suất bún", priceVnd: 45000, isAvailable: true, isHidden: false, dishIds: ["d-b"] },
+    ],
+    orders: [],
+    orderItems: [],
+    knownPhones: [],
+    notifications: [],
+    locks: [],
+  };
+}
+
+type W = Record<string, unknown>;
+
+function fakeDb(state: State) {
+  let seq = 0;
+  let clock = 0;
+  const nextId = (p: string) => `${p}-${++seq}`;
+  let chain: Promise<unknown> = Promise.resolve();
+
+  const tx = {
+    $executeRaw(strings: TemplateStringsArray, ...values: unknown[]) {
+      state.locks.push(values);
+      return Promise.resolve(1);
+    },
+    mealWindow: {
+      async findMany() {
+        return [];
+      },
+      async upsert() {
+        throw new Error("not used");
+      },
+    },
+    shop: {
+      async findUnique({ where }: { where: { id: string } }) {
+        return state.shops.find((s) => s.id === where.id) ?? null;
+      },
+    },
+    shopMeal: {
+      async findUnique({
+        where,
+      }: {
+        where: { shopId_serviceDate_mealType: { shopId: string; serviceDate: Date; mealType: string } };
+      }) {
+        const k = where.shopId_serviceDate_mealType;
+        return (
+          state.shopMeals.find(
+            (m) =>
+              m.shopId === k.shopId &&
+              m.serviceDate.getTime() === k.serviceDate.getTime() &&
+              m.mealType === k.mealType,
+          ) ?? null
+        );
+      },
+    },
+    deliveryPoint: {
+      async findUnique({ where }: { where: { id: string } }) {
+        return state.deliveryPoints.find((d) => d.id === where.id) ?? null;
+      },
+    },
+    setMeal: {
+      async findMany({ where }: { where: { id: { in: string[] }; shopId: string } }) {
+        return state.setMeals
+          .filter((s) => where.id.in.includes(s.id) && s.shopId === where.shopId)
+          .map((s) => ({
+            ...s,
+            items: s.dishIds.map((id) => ({ dish: { ...state.dishes.find((d) => d.id === id)! } })),
+          }));
+      },
+    },
+    dish: {
+      async findMany({ where }: { where: { id: { in: string[] }; shopId: string } }) {
+        return state.dishes
+          .filter((d) => where.id.in.includes(d.id) && d.shopId === where.shopId)
+          .map((d) => ({ ...d }));
+      },
+    },
+    order: {
+      async findFirst({
+        where,
+      }: {
+        where: { shopMealId: string; phoneNormalized: string; status: { in: Status[] } };
+      }) {
+        const found = state.orders
+          .filter(
+            (o) =>
+              o.shopMealId === where.shopMealId &&
+              o.phoneNormalized === where.phoneNormalized &&
+              where.status.in.includes(o.status),
+          )
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return found[0] ? { ...found[0] } : null;
+      },
+      async create({ data }: { data: W }) {
+        if (state.orders.some((o) => o.code === data.code)) {
+          throw new Prisma.PrismaClientKnownRequestError("Unique constraint", {
+            code: "P2002",
+            clientVersion: "test",
+            meta: { target: ["code"] },
+          });
+        }
+        const row = {
+          id: nextId("order"),
+          status: "NEW" as Status,
+          deliveryChanged: false,
+          createdAt: new Date(++clock),
+          ...(data as object),
+        } as State["orders"][number];
+        state.orders.push(row);
+        return { ...row };
+      },
+      async update({ where, data }: { where: { id: string }; data: W }) {
+        const row = state.orders.find((o) => o.id === where.id)!;
+        for (const [k, v] of Object.entries(data)) {
+          if (v && typeof v === "object" && "increment" in v) {
+            (row as unknown as Record<string, number>)[k] += (v as { increment: number }).increment;
+          } else {
+            (row as unknown as W)[k] = v;
+          }
+        }
+        return { ...row };
+      },
+    },
+    orderItem: {
+      async createMany({ data }: { data: W[] }) {
+        for (const d of data) {
+          state.orderItems.push({ id: nextId("item"), ...(d as object) } as State["orderItems"][number]);
+        }
+        return { count: data.length };
+      },
+    },
+    knownPhone: {
+      async upsert({
+        where,
+        create,
+        update,
+      }: {
+        where: { phoneNormalized: string };
+        create: State["knownPhones"][number];
+        update: W;
+      }) {
+        const row = state.knownPhones.find((k) => k.phoneNormalized === where.phoneNormalized);
+        if (!row) {
+          state.knownPhones.push({ ...create });
+          return { ...create };
+        }
+        for (const [k, v] of Object.entries(update)) {
+          if (v && typeof v === "object" && "increment" in v) {
+            (row as unknown as Record<string, number>)[k] += (v as { increment: number }).increment;
+          } else {
+            (row as unknown as W)[k] = v;
+          }
+        }
+        return { ...row };
+      },
+    },
+    notification: {
+      async create({ data }: { data: State["notifications"][number] }) {
+        state.notifications.push({ ...data });
+        return data;
+      },
+    },
+  };
+
+  const db = {
+    // Serializes transactions and rolls back on error, like Postgres would.
+    $transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+      const run = chain.then(async () => {
+        const snapshot = structuredClone({ ...state, locks: [] });
+        try {
+          return await fn(tx);
+        } catch (err) {
+          const locks = state.locks;
+          Object.assign(state, snapshot, { locks });
+          throw err;
+        }
+      });
+      chain = run.catch(() => undefined);
+      return run;
+    },
+  };
+  return db as unknown as PlaceOrderDb;
+}
+
+function setup(now = vn("10:30")) {
+  const state = seed();
+  let n = 0;
+  const deps = {
+    db: fakeDb(state),
+    now: () => now,
+    generateCode: () => `CODE${++n}`,
+  };
+  return { state, deps };
+}
+
+function input(over: Partial<PlaceOrderInput> = {}): PlaceOrderInput {
+  return {
+    shopId: "shop-a",
+    customerName: "An",
+    phone: "0912345678",
+    deliveryPointId: "dp-1",
+    lines: [{ setMealId: "s-pork", quantity: 1 }],
+    ...over,
+  };
+}
+
+function nothingWritten(state: State) {
+  expect(state.orders).toEqual([]);
+  expect(state.orderItems).toEqual([]);
+  expect(state.knownPhones).toEqual([]);
+  expect(state.notifications).toEqual([]);
+}
+
+describe("placeOrder — gộp đơn", () => {
+  it("hai lần đặt cùng số/quán/bữa thành một đơn, mỗi suất giữ tên người đặt", async () => {
+    const { state, deps } = setup();
+    const first = await placeOrder(input({ customerName: "An" }), deps);
+    const second = await placeOrder(
+      input({ customerName: "Bình", phone: "+84 912 345 678", lines: [{ setMealId: "s-pork", quantity: 2 }] }),
+      deps,
+    );
+    expect(first).toMatchObject({ ok: true, merged: false, totalVnd: 35000 });
+    expect(second).toMatchObject({ ok: true, merged: true, totalVnd: 105000 });
+    expect(state.orders).toHaveLength(1);
+    expect(first.ok && second.ok && first.orderId === second.orderId).toBe(true);
+    expect(state.orders[0]).toMatchObject({ totalVnd: 105000, phoneNormalized: "0912345678" });
+    expect(state.orderItems.map((i) => [i.ordererName, i.itemName, i.unitPriceVnd, i.quantity])).toEqual([
+      ["An", "Suất thịt kho", 35000, 1],
+      ["Bình", "Suất thịt kho", 35000, 2],
+    ]);
+    expect(state.notifications.map((n) => n.type)).toEqual(["ORDER_NEW", "ORDER_MERGED"]);
+    expect(state.notifications.every((n) => n.shopId === "shop-a")).toBe(true);
+    expect(state.knownPhones).toEqual([
+      {
+        phoneNormalized: "0912345678",
+        lastCustomerName: "Bình",
+        lastDeliveryPointId: "dp-1",
+        orderCount: 2,
+        lastOrderAt: vn("10:30"),
+      },
+    ]);
+  });
+
+  it("khóa advisory theo (ShopMeal, số) trước khi tìm đơn để gộp", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input({ phone: "84912345678" }), deps);
+    expect(state.locks).toEqual([["sm-a-lunch", "0912345678"]]);
+  });
+
+  it("khác quán thành hai đơn", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input(), deps);
+    await placeOrder(input({ shopId: "shop-b", lines: [{ setMealId: "s-b", quantity: 1 }] }), deps);
+    expect(state.orders.map((o) => o.shopMealId)).toEqual(["sm-a-lunch", "sm-b-lunch"]);
+  });
+
+  it("khác bữa thành hai đơn", async () => {
+    const state = seed();
+    let now = vn("10:30");
+    const deps = { db: fakeDb(state), now: () => now };
+    await placeOrder(input(), deps);
+    now = vn("16:00");
+    await placeOrder(input(), deps);
+    expect(state.orders.map((o) => o.shopMealId)).toEqual(["sm-a-lunch", "sm-a-dinner"]);
+    expect(state.orders[0].code).not.toBe(state.orders[1].code);
+  });
+
+  it("khác số thành hai đơn", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input(), deps);
+    await placeOrder(input({ phone: "0987654321" }), deps);
+    expect(state.orders).toHaveLength(2);
+  });
+
+  it.each(["READY", "SHIPPED", "CANCELLED"] as const)(
+    "đơn ở %s thì lần đặt mới thành đơn riêng",
+    async (status) => {
+      const { state, deps } = setup();
+      await placeOrder(input(), deps);
+      state.orders[0].status = status;
+      const r = await placeOrder(input({ customerName: "Bình" }), deps);
+      expect(r).toMatchObject({ ok: true, merged: false, totalVnd: 35000 });
+      expect(state.orders).toHaveLength(2);
+      expect(state.orders[0].totalVnd).toBe(35000);
+      expect(state.notifications.map((n) => n.type)).toEqual(["ORDER_NEW", "ORDER_NEW"]);
+    },
+  );
+
+  it("đơn đang COOKING vẫn được gộp", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input(), deps);
+    state.orders[0].status = "COOKING";
+    const r = await placeOrder(input(), deps);
+    expect(r).toMatchObject({ ok: true, merged: true, totalVnd: 70000 });
+    expect(state.orders).toHaveLength(1);
+  });
+
+  it("điểm giao khác thì đơn lấy điểm mới và bật deliveryChanged", async () => {
+    const { state, deps } = setup();
+    const first = await placeOrder(input(), deps);
+    expect(first).toMatchObject({ ok: true, deliveryChanged: false });
+    const second = await placeOrder(input({ deliveryPointId: "dp-2" }), deps);
+    expect(second).toMatchObject({ ok: true, merged: true, deliveryChanged: true });
+    expect(state.orders[0]).toMatchObject({ deliveryPointId: "dp-2", deliveryChanged: true });
+    expect(state.knownPhones[0].lastDeliveryPointId).toBe("dp-2");
+  });
+
+  it("cùng điểm giao thì không bật deliveryChanged", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input(), deps);
+    await placeOrder(input(), deps);
+    expect(state.orders[0]).toMatchObject({ deliveryPointId: "dp-1", deliveryChanged: false });
+  });
+
+  it("thử lại với mã mới khi trùng mã đơn", async () => {
+    const { state, deps } = setup();
+    const codes = ["DUP", "DUP", "FRESH"];
+    const d = { ...deps, generateCode: () => codes.shift()! };
+    await placeOrder(input(), d);
+    const r = await placeOrder(input({ phone: "0987654321" }), d);
+    expect(r).toMatchObject({ ok: true, code: "FRESH" });
+    expect(state.orders).toHaveLength(2);
+  });
+});
+
+describe("placeOrder — giá", () => {
+  it("lấy giá từ DB, bỏ qua giá client; đổi giá sau đó thì đơn cũ không đổi", async () => {
+    const { state, deps } = setup();
+    const raw = input({
+      lines: [{ setMealId: "s-pork", quantity: 2, priceVnd: 1, unitPriceVnd: 1 } as never],
+      ...({ totalVnd: 2 } as object),
+    });
+    const r = await placeOrder(raw, deps);
+    expect(r).toMatchObject({ ok: true, totalVnd: 70000 });
+    expect(state.orderItems[0].unitPriceVnd).toBe(35000);
+
+    state.setMeals.find((s) => s.id === "s-pork")!.priceVnd = 99000;
+    expect(state.orders[0].totalVnd).toBe(70000);
+    expect(state.orderItems[0].unitPriceVnd).toBe(35000);
+
+    // Lần đặt sau dùng giá mới, chỉ cộng phần mới vào tổng.
+    const r2 = await placeOrder(input({ customerName: "Bình" }), deps);
+    expect(r2).toMatchObject({ ok: true, totalVnd: 70000 + 99000 });
+    expect(state.orderItems.map((i) => i.unitPriceVnd)).toEqual([35000, 99000]);
+  });
+
+  it("suất tự chọn tính bằng tổng giá món", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({ lines: [{ dishIds: ["d-rice", "d-pork"], quantity: 3 }, { dishIds: ["d-pork"], quantity: 1 }] }),
+      deps,
+    );
+    expect(r).toMatchObject({ ok: true, totalVnd: 35000 * 3 + 25000 });
+    expect(state.orderItems).toMatchObject([
+      { itemName: "Suất tự chọn: Cơm trắng + Thịt kho", unitPriceVnd: 35000, quantity: 3, dishId: null, setMealId: null },
+      { itemName: "Thịt kho", unitPriceVnd: 25000, quantity: 1, dishId: "d-pork", setMealId: null },
+    ]);
+  });
+});
+
+describe("placeOrder — từ chối, không ghi gì", () => {
+  it.each([
+    ["quán bị khóa", { shopId: "shop-locked" }, "SHOP_LOCKED"],
+    ["quán đã đóng bữa", { shopId: "shop-closed" }, "NOT_OPEN"],
+    ["quán chưa mở bữa", { shopId: "shop-none" }, "NOT_OPEN"],
+    ["quán không tồn tại", { shopId: "shop-x" }, "SHOP_NOT_FOUND"],
+    ["điểm giao ẩn", { deliveryPointId: "dp-hidden" }, "DELIVERY_POINT_NOT_FOUND"],
+    ["điểm giao không có", { deliveryPointId: "dp-x" }, "DELIVERY_POINT_NOT_FOUND"],
+    ["suất của quán khác", { lines: [{ setMealId: "s-b", quantity: 1 }] }, "ITEM_NOT_FOUND"],
+    ["số sai", { phone: "12345" }, "INVALID_PHONE"],
+    ["tên trống", { customerName: "   " }, "INVALID_NAME"],
+  ] as const)("%s", async (_label, over, code) => {
+    const { state, deps } = setup();
+    const r = await placeOrder(input(over as Partial<PlaceOrderInput>), deps);
+    expect(r).toMatchObject({ ok: false, code });
+    nothingWritten(state);
+  });
+
+  it("ngoài cửa sổ giờ của mọi bữa", async () => {
+    const { state, deps } = setup(vn("14:30"));
+    expect(await placeOrder(input(), deps)).toMatchObject({ ok: false, code: "NOT_OPEN" });
+    nothingWritten(state);
+  });
+
+  it("sau giờ đóng của ShopMeal (đóng sớm)", async () => {
+    const { state, deps } = setup(vn("12:00"));
+    state.shopMeals.find((m) => m.id === "sm-a-lunch")!.closeAt = vn("11:00");
+    expect(await placeOrder(input(), deps)).toMatchObject({ ok: false, code: "NOT_OPEN" });
+    nothingWritten(state);
+  });
+
+  it("món vừa hết hoặc ẩn: báo tên món", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(
+      input({
+        lines: [
+          { setMealId: "s-pork", quantity: 1 },
+          { setMealId: "s-egg", quantity: 1 },
+          { dishIds: ["d-rice", "d-fish"], quantity: 1 },
+          { setMealId: "s-hidden", quantity: 1 },
+        ],
+      }),
+      deps,
+    );
+    expect(r).toMatchObject({
+      ok: false,
+      code: "ITEM_UNAVAILABLE",
+      itemNames: ["Trứng rán", "Cá kho", "Suất ẩn"],
+    });
+    nothingWritten(state);
+  });
+
+  it("món hết khi đã có đơn để gộp: đơn cũ không đổi", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input(), deps);
+    state.dishes.find((d) => d.id === "d-pork")!.isAvailable = false;
+    const r = await placeOrder(input({ customerName: "Bình" }), deps);
+    expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Thịt kho"] });
+    expect(state.orders).toHaveLength(1);
+    expect(state.orders[0].totalVnd).toBe(35000);
+    expect(state.orderItems).toHaveLength(1);
+    expect(state.knownPhones[0].orderCount).toBe(1);
+    expect(state.notifications).toHaveLength(1);
+  });
+
+  it.each([
+    ["0 suất", [{ setMealId: "s-pork", quantity: 0 }]],
+    ["không có dòng nào", []],
+    [">50 suất một dòng", [{ setMealId: "s-pork", quantity: ORDER_MAX_PORTIONS + 1 }]],
+    [
+      ">50 suất cộng nhiều dòng",
+      [
+        { setMealId: "s-pork", quantity: 30 },
+        { dishIds: ["d-rice"], quantity: 21 },
+      ],
+    ],
+    ["số lẻ", [{ setMealId: "s-pork", quantity: 1.5 }]],
+    ["số âm", [{ setMealId: "s-pork", quantity: -1 }]],
+  ] as const)("%s bị từ chối", async (_label, lines) => {
+    const { state, deps } = setup();
+    const r = await placeOrder(input({ lines: lines as unknown as PlaceOrderInput["lines"] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "INVALID_QUANTITY" });
+    nothingWritten(state);
+  });
+
+  it("đúng 50 suất được nhận", async () => {
+    const { deps } = setup();
+    const r = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 50 }] }), deps);
+    expect(r).toMatchObject({ ok: true, totalVnd: 50 * 35000 });
+  });
+});

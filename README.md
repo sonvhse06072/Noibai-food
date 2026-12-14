@@ -55,6 +55,12 @@
    docker compose down
    ```
 
+### Biến môi trường proxy (`TRUSTED_PROXY_HOPS`)
+
+- `TRUSTED_PROXY_HOPS`: số lớp reverse proxy tin cậy đứng trước ứng dụng (mặc định `0`).
+  - `0` (mặc định khi chạy trực tiếp/local): bỏ qua hoàn toàn `X-Forwarded-For` và `X-Real-IP`, dùng một khóa cố định (`direct`) cho giới hạn lượt theo IP để tránh bị giả mạo header.
+  - `1` (môi trường production đứng sau 1 reverse proxy như Nginx/Caddy): lấy phần tử ở vị trí thứ `1` tính từ bên phải của `X-Forwarded-For` (địa chỉ mà proxy tin cậy cuối cùng nhận được). Nếu đi qua `N` proxy tin cậy, đặt `TRUSTED_PROXY_HOPS=N`.
+
 ## Chạy kiểm thử
 
 - Lint:

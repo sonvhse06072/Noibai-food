@@ -19,7 +19,8 @@ export async function suggestPhonesAction(prefix: string) {
 
 /**
  * Gửi đơn của khách. Không tin dữ liệu từ client: số điện thoại được kiểm lại,
- * giá và trạng thái quán/món do `placeOrder` kiểm trong transaction.
+ * giá (suất mẫu, mức giá của suất tự chọn), ghi chú (≤200 ký tự) và trạng thái
+ * quán/món do `placeOrder` kiểm trong transaction.
  */
 export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrderActionResult> {
   const input = (raw && typeof raw === "object" ? raw : {}) as Partial<PlaceOrderPayload>;

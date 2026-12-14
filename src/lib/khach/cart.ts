@@ -10,6 +10,8 @@ export const CUSTOM_SET_MAX_DISHES = 20;
 /** Chặn giá hỏng/giả mạo trong localStorage: giá một suất không quá mức này. */
 const UNIT_PRICE_MAX = 100_000_000;
 const NAME_MAX = 200;
+/** Ghi chú tối đa cho mỗi suất (khớp ORDER_NOTE_MAX của server). */
+export const NOTE_MAX = 200;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const STORAGE_VERSION = 1;
 
@@ -19,6 +21,8 @@ export interface CartSetLine {
   name: string;
   unitPriceVnd: number;
   quantity: number;
+  /** Ghi chú của suất (đã trim, không rỗng). */
+  note?: string;
 }
 
 export interface CartCustomLine {
@@ -26,8 +30,13 @@ export interface CartCustomLine {
   /** Id món, đã sắp xếp và không trùng. */
   dishIds: string[];
   dishNames: string[];
+  /** Mức giá suất đã chọn; giá suất = giá mức này (server tính lại). */
+  priceTierId?: string;
+  /** Giá hiển thị (giá mức giá đã chọn). */
   unitPriceVnd: number;
   quantity: number;
+  /** Ghi chú của suất (đã trim, không rỗng). */
+  note?: string;
 }
 
 export type CartLine = CartSetLine | CartCustomLine;
@@ -53,9 +62,17 @@ export function cartStorageKey(shopId: string): string {
   return `cart:${shopId}`;
 }
 
-/** Khóa nhận diện dòng: hai suất giống hệt nhau gộp thành một dòng. */
+/**
+ * Khóa nhận diện dòng: hai suất giống hệt nhau (cùng món, cùng mức giá, cùng ghi
+ * chú) gộp thành một dòng.
+ */
 export function lineKey(line: CartItem): string {
-  return line.kind === "set" ? `set:${line.setMealId}` : `custom:${line.dishIds.join(",")}`;
+  let key =
+    line.kind === "set"
+      ? `set:${line.setMealId}`
+      : `custom:${line.dishIds.join(",")}${line.priceTierId ? `@${line.priceTierId}` : ""}`;
+  if (line.note) key += `#${line.note}`;
+  return key;
 }
 
 export function cartPortions(cart: Cart): number {
@@ -70,7 +87,16 @@ export function cartTotalVnd(cart: Cart): number {
   return cart.lines.reduce((sum, l) => sum + lineTotalVnd(l), 0);
 }
 
-/** Giá suất tự chọn = tổng giá các món đã chọn. */
+/** Chuẩn hóa ghi chú: trim; rỗng = không có; quá dài = null (không hợp lệ). */
+export function normalizeNote(value: unknown): { note?: string } | null {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "string") return null;
+  const note = value.trim();
+  if (note.length > NOTE_MAX) return null;
+  return note ? { note } : {};
+}
+
+/** Giá suất tự chọn kiểu cũ = tổng giá các món đã chọn (chỉ để hiển thị). */
 export function customSetPriceVnd(dishes: ReadonlyArray<{ priceVnd: number }>): number {
   return dishes.reduce((sum, d) => sum + d.priceVnd, 0);
 }
@@ -97,9 +123,17 @@ export function normalizeItem(raw: unknown): CartItem | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (!isInt(r.unitPriceVnd, 0, UNIT_PRICE_MAX)) return null;
+  const note = normalizeNote(r.note);
+  if (!note) return null;
   if (r.kind === "set") {
     if (!isId(r.setMealId) || !isName(r.name)) return null;
-    return { kind: "set", setMealId: r.setMealId, name: r.name, unitPriceVnd: r.unitPriceVnd };
+    return {
+      kind: "set",
+      setMealId: r.setMealId,
+      name: r.name,
+      unitPriceVnd: r.unitPriceVnd,
+      ...note,
+    };
   }
   if (r.kind === "custom") {
     const ids = r.dishIds;
@@ -110,11 +144,14 @@ export function normalizeItem(raw: unknown): CartItem | null {
     const pairs = ids.map((id, i) => [id as string, names[i] as string] as const);
     pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     if (pairs.some((p, i) => i > 0 && p[0] === pairs[i - 1][0])) return null;
+    if (r.priceTierId !== undefined && !isId(r.priceTierId)) return null;
     return {
       kind: "custom",
       dishIds: pairs.map((p) => p[0]),
       dishNames: pairs.map((p) => p[1]),
+      ...(r.priceTierId !== undefined ? { priceTierId: r.priceTierId as string } : {}),
       unitPriceVnd: r.unitPriceVnd,
+      ...note,
     };
   }
   return null;

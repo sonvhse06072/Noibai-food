@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const TABS = [
   { href: "/quan/mon", label: "Món" },
   { href: "/quan/don", label: "Đơn" },
+  { href: "/quan/qr", label: "QR quán" },
 ];
 
 export function QuanTabs({ unseenOrders = 0 }: { unseenOrders?: number }) {

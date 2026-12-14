@@ -55,6 +55,11 @@ function vnServiceDate(now: Date): Date {
   return new Date(`${getVnDate(now)}T00:00:00.000Z`);
 }
 
+/** Định dạng UTC không múi giờ (`YYYY-MM-DD HH:mm:ss.sss`) khớp cột `TIMESTAMP(3)` của Prisma. */
+function toUtcTimestampString(date: Date): string {
+  return date.toISOString().replace("T", " ").replace("Z", "");
+}
+
 type SoldCountRow = {
   shopId: string;
   sold: bigint | number;
@@ -69,14 +74,16 @@ export async function countSoldLast7Days(
   const result = new Map<string, number>(shopIds.map((id) => [id, 0]));
   const uniqueIds = [...result.keys()];
   if (uniqueIds.length === 0) return result;
-  const since = soldWindowStart(now());
+  // Prisma lưu cột `TIMESTAMP(3)` (không múi giờ) theo UTC; ép kiểu chuỗi UTC
+  // sang `timestamp(3)` để không phụ thuộc `TimeZone` của phiên Postgres và vẫn dùng chỉ mục.
+  const sinceUtc = toUtcTimestampString(soldWindowStart(now()));
   const rows = await db.$queryRaw<SoldCountRow[]>(Prisma.sql`
     SELECT o."shopId" AS "shopId", COALESCE(SUM(oi."quantity"), 0) AS "sold"
     FROM "Order" o
     INNER JOIN "OrderItem" oi ON oi."orderId" = o."id"
     WHERE o."shopId" IN (${Prisma.join(uniqueIds)})
       AND o."status" <> CAST(${OrderStatus.CANCELLED} AS "OrderStatus")
-      AND o."createdAt" >= ${since}
+      AND o."createdAt" >= CAST(${sinceUtc} AS timestamp(3))
     GROUP BY o."shopId"
   `);
   for (const row of rows) {

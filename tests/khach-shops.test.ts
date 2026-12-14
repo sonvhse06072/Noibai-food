@@ -68,12 +68,17 @@ function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
       if (
         !query.sql.includes('SUM(oi."quantity")') ||
         !query.sql.includes('JOIN "OrderItem"') ||
-        !query.sql.includes('GROUP BY o."shopId"')
+        !query.sql.includes('GROUP BY o."shopId"') ||
+        !query.sql.includes("CAST(? AS timestamp(3))")
       ) {
         throw new Error(`Unexpected raw SQL: ${query.sql}`);
       }
       const values = query.values;
-      const since = values[values.length - 1] as Date;
+      const sinceUtc = values[values.length - 1];
+      if (typeof sinceUtc !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(sinceUtc)) {
+        throw new Error(`Expected UTC timestamp(3) string without timezone, got: ${String(sinceUtc)}`);
+      }
+      const since = new Date(`${sinceUtc.replace(" ", "T")}Z`);
       const excludedStatus = values[values.length - 2] as string;
       const shopIds = new Set(values.slice(0, -2) as string[]);
       const totals = new Map<string, number>();
@@ -175,9 +180,10 @@ describe("countSoldLast7Days", () => {
     expect(sold.has("other")).toBe(false);
 
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["a", "b", "c", OrderStatus.CANCELLED, start]);
+    expect(queries[0].values).toEqual(["a", "b", "c", OrderStatus.CANCELLED, "2026-12-07 17:00:00.000"]);
     expect(queries[0].sql).toContain('SUM(oi."quantity")');
     expect(queries[0].sql).toContain('GROUP BY o."shopId"');
+    expect(queries[0].sql).toContain("CAST(? AS timestamp(3))");
     expect(queries[0].sql).not.toContain("other");
   });
 

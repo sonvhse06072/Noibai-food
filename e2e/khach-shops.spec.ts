@@ -20,6 +20,13 @@ const hasDb = Boolean(process.env.DATABASE_URL);
 const prisma = hasDb ? new PrismaClient() : null;
 const tag = randomBytes(4).toString("hex");
 
+function requirePrisma(): PrismaClient {
+  if (!prisma) {
+    throw new Error("PrismaClient chưa được khởi tạo dù DATABASE_URL đã đặt");
+  }
+  return prisma;
+}
+
 const ids = {
   shopOpen: "",
   shopLocked: "",
@@ -57,8 +64,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
   test.skip(!hasDb, "DATABASE_URL chưa được đặt");
 
   test.beforeAll(async () => {
-    if (!prisma) return;
-    const db = prisma;
+    const db = requirePrisma();
     ids.shopOpen = (
       await db.shop.create({
         data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`, theme: "emerald" },
@@ -175,16 +181,18 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
   });
 
   test("countSoldLast7Days cộng trên Postgres nhiều đơn/món, bỏ đơn hủy và đơn trước mốc 7 ngày VN", async () => {
-    if (!prisma) return;
+    const db = requirePrisma();
+    expect(ids.shopOpen).toBeTruthy();
+    expect(ids.shopLocked).toBeTruthy();
     const sold = await countSoldLast7Days([ids.shopOpen, ids.shopLocked], {
-      db: prisma,
+      db,
       now: () => seededNow,
     });
     expect(sold.get(ids.shopOpen)).toBe(5);
     expect(sold.get(ids.shopLocked)).toBe(0);
 
     const onlyLocked = await countSoldLast7Days([ids.shopLocked], {
-      db: prisma,
+      db,
       now: () => seededNow,
     });
     expect(onlyLocked.get(ids.shopLocked)).toBe(0);

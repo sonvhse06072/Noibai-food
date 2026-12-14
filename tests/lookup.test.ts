@@ -1,62 +1,184 @@
+import type { OrderStatus } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { createRequestRateLimiter } from "@/lib/auth/ratelimit";
 import { lookupOrdersByPhone, type LookupDb } from "@/lib/khach/lookup";
+import { STATUS_LABELS } from "@/lib/order/status";
+import { vnServiceDate } from "@/lib/quan/shop-meal";
 
-function fakeDb() {
-  const findMany = vi.fn(async (args: { where: { phoneNormalized: string } }) =>
-    args.where.phoneNormalized === "0901234567"
-      ? [
-          {
-            code: "ABCD2345",
-            status: "COOKING",
-            totalVnd: 50000,
-            shop: { name: "Quán A" },
-            shopMeal: { mealType: "LUNCH" },
-            items: [{ itemName: "Suất trứng", quantity: 2 }],
-          },
-        ]
-      : [],
+interface FakeOrderRow {
+  code: string;
+  status: OrderStatus;
+  totalVnd: number;
+  phoneNormalized: string;
+  serviceDate: Date;
+  shop: { name: string };
+  shopMeal: { mealType: "LUNCH" | "DINNER" };
+  items: { itemName: string; quantity: number }[];
+}
+
+function fakeDb(rows?: FakeOrderRow[]) {
+  const defaultDate = vnServiceDate(new Date("2026-12-14T05:00:00Z"));
+  const data: FakeOrderRow[] = rows ?? [
+    {
+      code: "ABCD2345",
+      status: "COOKING",
+      totalVnd: 50000,
+      phoneNormalized: "0901234567",
+      serviceDate: defaultDate,
+      shop: { name: "Quán A" },
+      shopMeal: { mealType: "LUNCH" },
+      items: [{ itemName: "Suất trứng", quantity: 2 }],
+    },
+  ];
+  const findMany = vi.fn(
+    async (args: { where: { phoneNormalized: string; shopMeal: { serviceDate: Date } } }) =>
+      data
+        .filter(
+          (row) =>
+            row.phoneNormalized === args.where.phoneNormalized &&
+            row.serviceDate.getTime() === args.where.shopMeal.serviceDate.getTime(),
+        )
+        .map(({ code, status, totalVnd, shop, shopMeal, items }) => ({
+          code,
+          status,
+          totalVnd,
+          shop,
+          shopMeal,
+          items,
+        })),
   );
   return { db: { order: { findMany } } as unknown as LookupDb, findMany };
 }
 
 describe("lookupOrdersByPhone", () => {
-  it("returns today's orders with Vietnamese status for a normalized phone", async () => {
+  it("returns today's orders with plan #56 Vietnamese status labels for a normalized phone", async () => {
+    const now = new Date("2026-12-14T05:00:00Z"); // 12:00 VN on 2026-12-14
     const { db, findMany } = fakeDb();
-    const r = await lookupOrdersByPhone("+84 901 234 567", { db, limiter: createRequestRateLimiter(5) });
-    expect(findMany.mock.calls[0][0].where.phoneNormalized).toBe("0901234567");
+    const r = await lookupOrdersByPhone("+84 901 234 567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      phoneNormalized: "0901234567",
+      shopMeal: { serviceDate: vnServiceDate(now) },
+    });
     expect(r.ok && r.orders[0]).toMatchObject({
       shopName: "Quán A",
       mealLabel: "Bữa trưa",
-      statusLabel: "Đang nấu",
+      status: "COOKING",
+      statusLabel: "Đang làm",
       totalVnd: 50000,
       items: [{ name: "Suất trứng", quantity: 2 }],
     });
   });
 
+  it("maps every order status using plan #56 STATUS_LABELS", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
+    const today = vnServiceDate(now);
+    const statuses: OrderStatus[] = ["NEW", "COOKING", "READY", "SHIPPED", "CANCELLED"];
+    const { db } = fakeDb(
+      statuses.map((status, idx) => ({
+        code: `CODE000${idx}`,
+        status,
+        totalVnd: 30000,
+        phoneNormalized: "0901234567",
+        serviceDate: today,
+        shop: { name: "Quán A" },
+        shopMeal: { mealType: "LUNCH" },
+        items: [{ itemName: "Suất cơm", quantity: 1 }],
+      })),
+    );
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.orders.map((o) => o.statusLabel)).toEqual([
+      "Đơn mới",
+      "Đang làm",
+      "Chuẩn bị ship",
+      "Ship",
+      "Đã hủy",
+    ]);
+    expect(r.orders.map((o) => o.statusLabel)).toEqual(statuses.map((s) => STATUS_LABELS[s]));
+  });
+
+  it("filters by VN today and excludes yesterday's order for the same phone", async () => {
+    // 2026-12-14T18:00:00Z is 2026-12-15 01:00 in Asia/Ho_Chi_Minh.
+    const now = new Date("2026-12-14T18:00:00Z");
+    const vnToday = vnServiceDate(now);
+    const vnYesterday = new Date(vnToday.getTime() - 24 * 60 * 60 * 1000);
+    const { db, findMany } = fakeDb([
+      {
+        code: "OLD00001",
+        status: "SHIPPED",
+        totalVnd: 40000,
+        phoneNormalized: "0901234567",
+        serviceDate: vnYesterday,
+        shop: { name: "Quán A" },
+        shopMeal: { mealType: "DINNER" },
+        items: [{ itemName: "Suất hôm qua", quantity: 1 }],
+      },
+      {
+        code: "NEW00001",
+        status: "NEW",
+        totalVnd: 50000,
+        phoneNormalized: "0901234567",
+        serviceDate: vnToday,
+        shop: { name: "Quán A" },
+        shopMeal: { mealType: "LUNCH" },
+        items: [{ itemName: "Suất hôm nay", quantity: 1 }],
+      },
+    ]);
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(findMany.mock.calls[0][0].where.shopMeal.serviceDate.toISOString()).toBe(
+      "2026-12-15T00:00:00.000Z",
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.orders).toHaveLength(1);
+    expect(r.orders[0].code).toBe("NEW00001");
+  });
+
   it("shows nothing for another phone", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
     const { db } = fakeDb();
-    const r = await lookupOrdersByPhone("0907654321", { db, limiter: createRequestRateLimiter(5) });
+    const r = await lookupOrdersByPhone("0907654321", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
     expect(r).toMatchObject({ ok: true, orders: [] });
   });
 
-  it("rejects an invalid phone without querying", async () => {
+  it.each(["", "   ", "123"])("rejects empty, whitespace, or invalid phone (%j) without querying", async (raw) => {
     const { db, findMany } = fakeDb();
-    const r = await lookupOrdersByPhone("123", { db, limiter: createRequestRateLimiter(5) });
+    const r = await lookupOrdersByPhone(raw, { db, limiter: createRequestRateLimiter(5) });
     expect(r).toMatchObject({ ok: false, code: "INVALID_PHONE" });
+    expect(!r.ok && r.message).toContain("Số điện thoại không hợp lệ");
     expect(findMany).not.toHaveBeenCalled();
   });
 
   it("rejects with RATE_LIMITED once the IP limit is exceeded", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
     const { db, findMany } = fakeDb();
     const limiter = createRequestRateLimiter(2);
-    const deps = { db, limiter, ip: "1.1.1.1" };
+    const deps = { db, limiter, ip: "1.1.1.1", now: () => now };
     await lookupOrdersByPhone("0901234567", deps);
     await lookupOrdersByPhone("0901234567", deps);
     const r = await lookupOrdersByPhone("0901234567", deps);
     expect(r).toMatchObject({ ok: false, code: "RATE_LIMITED" });
     expect(findMany).toHaveBeenCalledTimes(2);
-    expect(await lookupOrdersByPhone("0901234567", { db, limiter, ip: "2.2.2.2" })).toMatchObject({
+    expect(
+      await lookupOrdersByPhone("0901234567", { db, limiter, ip: "2.2.2.2", now: () => now }),
+    ).toMatchObject({
       ok: true,
     });
   });

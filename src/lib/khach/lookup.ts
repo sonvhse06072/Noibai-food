@@ -2,7 +2,7 @@ import type { OrderStatus, PrismaClient } from "@prisma/client";
 import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
-import { orderStatusLabel } from "@/lib/order/status";
+import { STATUS_LABELS } from "@/lib/order/status";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 
@@ -80,7 +80,7 @@ export async function lookupOrdersByPhone(
       shopName: r.shop.name,
       mealLabel: LOOKUP_MEAL_LABELS[r.shopMeal.mealType],
       status: r.status,
-      statusLabel: orderStatusLabel(r.status),
+      statusLabel: STATUS_LABELS[r.status],
       totalVnd: r.totalVnd,
       items: r.items.map((i) => ({ name: i.itemName, quantity: i.quantity })),
     })),

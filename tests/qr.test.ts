@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_APP_BASE_URL,
   getAppBaseUrl,
+  isLocalHostname,
   qrMatrix,
   qrPng,
   qrPngDataUrl,
@@ -24,6 +25,7 @@ describe("getAppBaseUrl", () => {
     expect(getAppBaseUrl({ APP_BASE_URL: "http://192.168.1.10:3000/" })).toEqual({
       url: "http://192.168.1.10:3000",
       configured: true,
+      isLocal: false,
     });
     expect(getAppBaseUrl({ APP_BASE_URL: " https://com.example.vn/app/ " }).url).toBe(
       "https://com.example.vn/app",
@@ -35,8 +37,44 @@ describe("getAppBaseUrl", () => {
       expect(getAppBaseUrl({ APP_BASE_URL: value })).toEqual({
         url: DEFAULT_APP_BASE_URL,
         configured: false,
+        isLocal: true,
       });
     }
+  });
+
+  it.each([
+    "http://localhost:3000",
+    "http://LOCALHOST",
+    "http://127.0.0.1:3000",
+    "http://127.1.2.3",
+    "http://[::1]:3000",
+    "http://0.0.0.0:3000",
+    "https://app.localhost",
+  ])("flags %s as local (QR cannot be opened from a phone)", (value) => {
+    const base = getAppBaseUrl({ APP_BASE_URL: value });
+    expect(base.configured).toBe(true);
+    expect(base.isLocal).toBe(true);
+  });
+
+  it.each([
+    "http://192.168.1.10:3000",
+    "http://10.0.0.5",
+    "https://com.example.vn",
+    "http://[2001:db8::1]:3000",
+    "http://localhost.example.vn",
+  ])("does not flag %s as local", (value) => {
+    expect(getAppBaseUrl({ APP_BASE_URL: value }).isLocal).toBe(false);
+  });
+});
+
+describe("isLocalHostname", () => {
+  it("matches URL#hostname forms", () => {
+    expect(isLocalHostname("localhost")).toBe(true);
+    expect(isLocalHostname("localhost.")).toBe(true);
+    expect(isLocalHostname("127.0.0.1")).toBe(true);
+    expect(isLocalHostname("[::1]")).toBe(true);
+    expect(isLocalHostname("0.0.0.0")).toBe(true);
+    expect(isLocalHostname("192.168.1.10")).toBe(false);
   });
 });
 

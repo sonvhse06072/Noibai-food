@@ -40,13 +40,14 @@ export default async function SellerQrPage() {
       <style>{PRINT_CSS}</style>
       <h2 className="text-lg font-bold text-stone-900">QR quán</h2>
 
-      {!base.configured ? (
+      {!base.configured || base.isLocal ? (
         <div
           role="alert"
+          data-testid="quan-qr-local-warning"
           className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
         >
-          Chưa đặt địa chỉ trang web (APP_BASE_URL), mã QR đang dùng địa chỉ thử {base.url}. Khách
-          ở máy khác sẽ không mở được.
+          Chưa đặt địa chỉ thật cho trang web (APP_BASE_URL). Mã QR đang dùng địa chỉ thử{" "}
+          {base.url}, chỉ mở được trên chính máy chủ; khách quét bằng điện thoại sẽ không mở được.
         </div>
       ) : null}
       {shop?.isLocked ? (

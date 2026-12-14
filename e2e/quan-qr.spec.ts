@@ -53,7 +53,8 @@ test.describe("QR quán (cần database)", () => {
 
   test("mở tab QR quán, mã QR ra đúng URL, tải PNG, nút in, 360px", async ({ page }) => {
     // The dev server inherits this process's env, so both read the same APP_BASE_URL.
-    const expectedUrl = `${getAppBaseUrl().url}/quan/${shopId}`;
+    const base = getAppBaseUrl();
+    const expectedUrl = `${base.url}/quan/${shopId}`;
 
     await page.goto("/dang-nhap");
     await page.waitForLoadState("networkidle");
@@ -68,6 +69,9 @@ test.describe("QR quán (cần database)", () => {
     await qrTab.click();
     await expect(page).toHaveURL(/\/quan\/qr$/, { timeout: 20_000 });
     await expect(qrTab).toHaveAttribute("aria-current", "page");
+
+    // Địa chỉ chỉ mở được trên máy chủ (localhost, 127.0.0.1...) thì có cảnh báo.
+    await expect(page.getByTestId("quan-qr-local-warning")).toHaveCount(base.isLocal ? 1 : 0);
 
     // Mã QR hiển thị và giải mã ra đúng URL trang đặt hàng của quán.
     const img = page.getByTestId("quan-qr-image");

@@ -9,6 +9,23 @@ export interface AppBaseUrl {
   url: string;
   /** False when APP_BASE_URL was missing/invalid and the default is used. */
   configured: boolean;
+  /**
+   * True when the address only works on the server machine itself (localhost,
+   * 127.x.x.x, ::1, 0.0.0.0): a printed QR with it cannot be opened from a phone.
+   */
+  isLocal: boolean;
+}
+
+const LOCAL_HOSTNAMES = new Set(["localhost", "[::1]", "0.0.0.0"]);
+
+/** Hostname as given by `URL#hostname` (IPv6 in brackets, lowercase). */
+export function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return (
+    LOCAL_HOSTNAMES.has(host) ||
+    host.endsWith(".localhost") ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
 }
 
 /**
@@ -29,13 +46,17 @@ export function getAppBaseUrl(
         !parsed.username &&
         !parsed.password
       ) {
-        return { url: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ""), configured: true };
+        return {
+          url: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ""),
+          configured: true,
+          isLocal: isLocalHostname(parsed.hostname),
+        };
       }
     } catch {
       // fall through to the default
     }
   }
-  return { url: DEFAULT_APP_BASE_URL, configured: false };
+  return { url: DEFAULT_APP_BASE_URL, configured: false, isLocal: true };
 }
 
 const SHOP_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;

@@ -60,9 +60,6 @@ export function CustomSetBuilder({ shopId, dishes }: { shopId: string; dishes: B
                   <span className="min-w-0 flex-1 break-words text-base text-stone-900">
                     {dish.name}
                   </span>
-                  <span className="shrink-0 text-sm font-semibold text-amber-800">
-                    {formatPriceVnd(dish.priceVnd)}
-                  </span>
                 </label>
               </li>
             );

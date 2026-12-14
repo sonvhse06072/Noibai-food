@@ -20,6 +20,11 @@ const ids = {
   setB: "",
 };
 
+/** Ảnh suất mẫu (SVG nhúng, không cần file upload). */
+const SET_IMAGE =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#f59e0b"/></svg>');
+
 const priceText = (vnd: number) => new RegExp(`^${vnd.toLocaleString("vi-VN").replace(/\./g, "\\.")}\\s*đ$`);
 
 async function expectNoHorizontalScroll(page: Page) {
@@ -61,6 +66,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
         })
       ).id;
     ids.setA = await setMeal(ids.shopA, "Suất trứng", 30000, [ids.rice, ids.egg]);
+    await db.setMeal.update({ where: { id: ids.setA }, data: { imageUrl: SET_IMAGE } });
     ids.setA2 = await setMeal(ids.shopA, "Suất canh", 20000, [ids.rice, ids.soup]);
     const dishB = await dish(ids.shopB, "Bún", 25000);
     ids.setB = await setMeal(ids.shopB, "Suất bún", 25000, [dishB]);
@@ -172,6 +178,63 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     // Xóa dòng.
     await cartLine(page, `custom:${ids.egg}`).getByRole("button", { name: /^Xóa / }).click();
     await expect(cart(page).locator("li[data-cart-line]")).toHaveCount(2);
+  });
+
+  test("suất mẫu dạng card có ảnh, các món, giá; thêm kèm ghi chú thì giỏ hiện ghi chú; 360px", async ({ page }) => {
+    await page.goto(`/quan/${ids.shopA}`);
+    const cardA = setCard(page, ids.setA);
+
+    // Card: ảnh, tên, các món, giá.
+    const img = cardA.getByRole("img", { name: `Suất trứng ${tag}` });
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute("src", SET_IMAGE);
+    const imgBox = await img.boundingBox();
+    expect(imgBox?.width ?? 0).toBeGreaterThan(200);
+    await expect(cardA.getByRole("heading", { name: `Suất trứng ${tag}` })).toBeVisible();
+    await expect(cardA.getByText(`Cơm trắng ${tag}`)).toBeVisible();
+    await expect(cardA.getByText(`Trứng rán ${tag}`)).toBeVisible();
+    await expect(cardA.getByTestId("set-meal-price")).toHaveText(priceText(30000));
+    // Suất không có ảnh vẫn có ô thay thế (chữ cái đầu), không có thẻ img.
+    await expect(setCard(page, ids.setA2).getByRole("img")).toHaveCount(0);
+
+    // Trang quán không hiện giá món lẻ.
+    const dishes = page.getByRole("list", { name: "Món lẻ" });
+    await expect(dishes).toContainText(`Cơm trắng ${tag}`);
+    await expect(dishes).not.toContainText(/\d\s*đ/);
+
+    // Ô ghi chú tối đa 200 ký tự.
+    const note = cardA.getByLabel("Ghi chú");
+    await expect(note).toHaveAttribute("maxlength", "200");
+    await note.fill("x".repeat(250));
+    await expect(note).toHaveValue("x".repeat(200));
+    await note.fill("  Ít cơm, không hành  ");
+
+    const plus = cardA.getByRole("button", { name: "Thêm một suất" });
+    const add = cardA.getByRole("button", { name: "Thêm vào giỏ" });
+    await expectTouchSize(plus);
+    await plus.click();
+    await plus.click();
+    await expectTouchSize(add);
+    await add.click();
+    await expect(cardA.getByText("Đã thêm 2 suất vào giỏ.")).toBeVisible();
+    await expect(note).toHaveValue("");
+
+    const noted = cartLine(page, `set:${ids.setA}#Ít cơm, không hành`);
+    await expect(noted).toHaveAttribute("data-quantity", "2");
+    await expect(noted.getByTestId("cart-line-note")).toHaveText("Ghi chú: Ít cơm, không hành");
+
+    // Cùng suất không ghi chú là một dòng riêng, không hiện ghi chú.
+    await plus.click();
+    await add.click();
+    const plain = cartLine(page, `set:${ids.setA}`);
+    await expect(plain).toHaveAttribute("data-quantity", "1");
+    await expect(plain.getByTestId("cart-line-note")).toHaveCount(0);
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(3 * 30000));
+
+    // Tải lại: ghi chú vẫn còn trong giỏ.
+    await page.reload();
+    await expect(noted.getByTestId("cart-line-note")).toHaveText("Ghi chú: Ít cơm, không hành");
+    await expectNoHorizontalScroll(page);
   });
 
   test("giỏ tối đa 50 suất; localStorage hỏng không làm lỗi trang", async ({ page }) => {

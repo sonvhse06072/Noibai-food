@@ -71,51 +71,65 @@ export default async function KhachShopPage({ params }: Params) {
         {setMeals.length === 0 ? (
           <p className="text-sm text-stone-600">Quán chưa có suất mẫu.</p>
         ) : (
-          <ul aria-label="Suất mẫu" className="space-y-2">
+          <ul aria-label="Suất mẫu" className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             {setMeals.map((sm) => (
               <li
                 key={sm.id}
                 data-set-meal-id={sm.id}
                 data-orderable={sm.isOrderable ? "true" : "false"}
                 aria-disabled={sm.isOrderable ? undefined : true}
-                className={`min-w-0 rounded-2xl border border-stone-200 bg-white p-3 ${
+                className={`min-w-0 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm ${
                   sm.isOrderable ? "" : dimmed
                 }`}
               >
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
-                    {sm.name}
-                  </h3>
-                  <p className="shrink-0 text-base font-semibold text-amber-800">
-                    {formatPriceVnd(sm.priceVnd)}
-                  </p>
+                <ShopImage
+                  src={sm.imageUrl}
+                  name={sm.name}
+                  className="block aspect-[4/3] w-full"
+                />
+                <div className="min-w-0 p-3">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
+                      {sm.name}
+                    </h3>
+                    <p
+                      data-testid="set-meal-price"
+                      className="shrink-0 text-base font-semibold text-amber-800"
+                    >
+                      {formatPriceVnd(sm.priceVnd)}
+                    </p>
+                  </div>
+                  {sm.description ? (
+                    <p className="mt-0.5 break-words text-sm text-stone-600">{sm.description}</p>
+                  ) : null}
+                  <ul aria-label={`Các món trong ${sm.name}`} className="mt-1 space-y-0.5 text-sm text-stone-700">
+                    {sm.items.map((item) => (
+                      <li key={item.id} className="break-words">
+                        • {item.dish.name}
+                        {item.dish.isAvailable && !item.dish.isHidden ? null : (
+                          <span className="ml-1 text-xs font-semibold">
+                            ({unavailableLabel(item.dish).toLowerCase()})
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {sm.isOrderable ? (
+                    <AddToCart
+                      shopId={shop.id}
+                      label={sm.name}
+                      withNote
+                      item={{
+                        kind: "set",
+                        setMealId: sm.id,
+                        name: sm.name,
+                        unitPriceVnd: sm.priceVnd,
+                      }}
+                    />
+                  ) : (
+                    <p className="mt-1 text-xs font-semibold text-stone-600">Tạm hết</p>
+                  )}
                 </div>
-                <ul className="mt-1 space-y-0.5 text-sm text-stone-700">
-                  {sm.items.map((item) => (
-                    <li key={item.id} className="break-words">
-                      • {item.dish.name}
-                      {item.dish.isAvailable && !item.dish.isHidden ? null : (
-                        <span className="ml-1 text-xs font-semibold">
-                          ({unavailableLabel(item.dish).toLowerCase()})
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {sm.isOrderable ? (
-                  <AddToCart
-                    shopId={shop.id}
-                    label={sm.name}
-                    item={{
-                      kind: "set",
-                      setMealId: sm.id,
-                      name: sm.name,
-                      unitPriceVnd: sm.priceVnd,
-                    }}
-                  />
-                ) : (
-                  <p className="mt-1 text-xs font-semibold text-stone-600">Tạm hết</p>
-                )}
               </li>
             ))}
           </ul>
@@ -158,14 +172,9 @@ export default async function KhachShopPage({ params }: Params) {
                   className="h-16 w-16 shrink-0 rounded-lg"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-start justify-between gap-2">
-                    <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
-                      {dish.name}
-                    </h3>
-                    <p className="shrink-0 text-base font-semibold text-amber-800">
-                      {formatPriceVnd(dish.priceVnd ?? 0)}
-                    </p>
-                  </div>
+                  <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
+                    {dish.name}
+                  </h3>
                   {dish.description ? (
                     <p className="mt-0.5 break-words text-sm text-stone-600">{dish.description}</p>
                   ) : null}

@@ -1,29 +1,40 @@
 "use client";
 
-import { useState } from "react";
-import { CART_MAX_PORTIONS, remainingPortions, type CartItem } from "@/lib/khach/cart";
+import { useId, useState } from "react";
+import {
+  CART_MAX_PORTIONS,
+  NOTE_MAX,
+  normalizeNote,
+  remainingPortions,
+  type CartItem,
+} from "@/lib/khach/cart";
 import { QuantityStepper } from "./quantity-stepper";
 import { useCart } from "./use-cart";
 
 /**
  * Chọn số suất (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 0: bấm + n lần
  * thì thêm đúng n suất giống nhau. `item` null thì chưa thêm được (vd suất tự
- * chọn chưa tick món).
+ * chọn chưa tick món). `withNote` thì có ô ghi chú (≤200 ký tự) cho suất.
  */
 export function AddToCart({
   shopId,
   item,
   label,
   onAdded,
+  withNote = false,
 }: {
   shopId: string;
   item: CartItem | null;
   /** Tên suất, dùng cho nhãn trình đọc màn hình. */
   label: string;
   onAdded?: () => void;
+  /** Hiện ô ghi chú; ghi chú được gắn vào suất khi thêm vào giỏ. */
+  withNote?: boolean;
 }) {
   const { cart, add } = useCart(shopId);
+  const noteId = useId();
   const [quantity, setQuantity] = useState(0);
+  const [note, setNote] = useState("");
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const room = remainingPortions(cart);
   const max = Math.max(0, Math.min(CART_MAX_PORTIONS, room));
@@ -31,10 +42,16 @@ export function AddToCart({
 
   function handleAdd() {
     if (!item || shown < 1) return;
-    const result = add(item, shown);
+    const normalized = withNote ? normalizeNote(note) : {};
+    if (!normalized) {
+      setMessage({ text: `Ghi chú tối đa ${NOTE_MAX} ký tự.`, error: true });
+      return;
+    }
+    const result = add(withNote ? { ...item, note: normalized.note } : item, shown);
     if (result.ok) {
       setMessage({ text: `Đã thêm ${shown} suất vào giỏ.`, error: false });
       setQuantity(0);
+      setNote("");
       onAdded?.();
     } else if (result.reason === "LIMIT") {
       setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} suất.`, error: true });
@@ -45,6 +62,28 @@ export function AddToCart({
 
   return (
     <div className="mt-2 min-w-0">
+      {withNote ? (
+        <div className="mb-2 min-w-0">
+          <label htmlFor={noteId} className="block text-sm font-semibold text-stone-700">
+            Ghi chú
+          </label>
+          <textarea
+            id={noteId}
+            rows={2}
+            maxLength={NOTE_MAX}
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+              setMessage(null);
+            }}
+            placeholder="Vd: ít cơm, không hành"
+            className="mt-1 block w-full min-w-0 resize-y rounded-lg border border-stone-300 px-3 py-2 text-base text-stone-900"
+          />
+          <p className="mt-0.5 text-right text-xs text-stone-500">
+            {note.length}/{NOTE_MAX}
+          </p>
+        </div>
+      ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <QuantityStepper
           value={shown}

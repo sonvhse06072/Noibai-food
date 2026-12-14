@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { getMealWindows } from "@/lib/admin/meal-windows";
@@ -6,10 +9,27 @@ import { placeOrder, type PlaceOrderInput } from "@/lib/order/place";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 
 /**
- * Chạy trên Postgres thật (cần DATABASE_URL đã `prisma migrate deploy`).
+ * Chạy trên Postgres thật (tự chạy `prisma migrate deploy` trong beforeAll).
  * Bỏ qua khi không có DATABASE_URL, giống các e2e cần database.
  */
 const hasDb = Boolean(process.env.DATABASE_URL);
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const MIGRATE_TIMEOUT_MS = 120_000;
+
+function deployMigrations(): void {
+  const prismaBin = path.join(
+    repoRoot,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? "prisma.cmd" : "prisma",
+  );
+  execFileSync(prismaBin, ["migrate", "deploy"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+    env: process.env,
+    timeout: MIGRATE_TIMEOUT_MS,
+  });
+}
 
 describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
   const tag = randomBytes(4).toString("hex");
@@ -22,6 +42,13 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     set: `t-set-${tag}`,
   };
   const phones: string[] = [];
+  const created = {
+    shop: false,
+    deliveryPoints: false,
+    dishes: false,
+    setMeal: false,
+    shopMeal: false,
+  };
   let now: Date;
 
   function newPhone(): string {
@@ -42,23 +69,29 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
   }
 
   beforeAll(async () => {
+    if (!process.env.DATABASE_URL) return;
+    deployMigrations();
+
     const windows = await getMealWindows();
     // Một ngày xa trong tương lai, 1 phút sau giờ bắt đầu bữa trưa (giờ VN).
     now = new Date(`2099-06-15T${windows.lunch.start}:00+07:00`);
     now = new Date(now.getTime() + 60_000);
     await prisma.shop.create({ data: { id: ids.shop, slug: `t-shop-${tag}`, name: `Quán test ${tag}` } });
+    created.shop = true;
     await prisma.deliveryPoint.createMany({
       data: [
         { id: ids.dp1, name: `Điểm 1 ${tag}` },
         { id: ids.dp2, name: `Điểm 2 ${tag}` },
       ],
     });
+    created.deliveryPoints = true;
     await prisma.dish.createMany({
       data: [
         { id: ids.rice, shopId: ids.shop, name: "Cơm", priceVnd: 10000 },
         { id: ids.pork, shopId: ids.shop, name: "Thịt kho", priceVnd: 25000 },
       ],
     });
+    created.dishes = true;
     await prisma.setMeal.create({
       data: {
         id: ids.set,
@@ -68,6 +101,7 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
         items: { create: [{ dishId: ids.rice }, { dishId: ids.pork }] },
       },
     });
+    created.setMeal = true;
     await prisma.shopMeal.create({
       data: {
         shopId: ids.shop,
@@ -78,15 +112,35 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
         isOpen: true,
       },
     });
-  });
+    created.shopMeal = true;
+  }, MIGRATE_TIMEOUT_MS + 10_000);
 
   afterAll(async () => {
-    await prisma.notification.deleteMany({ where: { shopId: ids.shop } });
-    await prisma.order.deleteMany({ where: { shopId: ids.shop } });
-    await prisma.shop.deleteMany({ where: { id: ids.shop } });
-    await prisma.deliveryPoint.deleteMany({ where: { id: { in: [ids.dp1, ids.dp2] } } });
-    await prisma.knownPhone.deleteMany({ where: { phoneNormalized: { in: phones } } });
-    await prisma.$disconnect();
+    try {
+      if (phones.length > 0) {
+        await prisma.knownPhone.deleteMany({ where: { phoneNormalized: { in: phones } } });
+      }
+      if (created.shop) {
+        await prisma.notification.deleteMany({ where: { shopId: ids.shop } });
+        await prisma.orderItem.deleteMany({ where: { order: { shopId: ids.shop } } });
+        await prisma.order.deleteMany({ where: { shopId: ids.shop } });
+        if (created.shopMeal) {
+          await prisma.shopMeal.deleteMany({ where: { shopId: ids.shop } });
+        }
+        if (created.setMeal) {
+          await prisma.setMeal.deleteMany({ where: { shopId: ids.shop } });
+        }
+        if (created.dishes) {
+          await prisma.dish.deleteMany({ where: { shopId: ids.shop } });
+        }
+        await prisma.shop.deleteMany({ where: { id: ids.shop } });
+      }
+      if (created.deliveryPoints) {
+        await prisma.deliveryPoint.deleteMany({ where: { id: { in: [ids.dp1, ids.dp2] } } });
+      }
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   const deps = () => ({ now: () => now });

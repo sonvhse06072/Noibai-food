@@ -553,6 +553,10 @@ describe("placeOrder — từ chối, không ghi gì", () => {
         { dishIds: ["d-rice"], quantity: 21 },
       ],
     ],
+    [
+      ">50 dòng mỗi dòng 1 suất",
+      Array.from({ length: ORDER_MAX_PORTIONS + 1 }, () => ({ setMealId: "s-pork", quantity: 1 })),
+    ],
     ["số lẻ", [{ setMealId: "s-pork", quantity: 1.5 }]],
     ["số âm", [{ setMealId: "s-pork", quantity: -1 }]],
   ] as const)("%s bị từ chối", async (_label, lines) => {

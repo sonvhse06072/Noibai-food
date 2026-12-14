@@ -21,7 +21,6 @@ import { getCurrentMeal, type MealType } from "@/lib/time";
 export const ORDER_MIN_PORTIONS = 1;
 export const ORDER_MAX_PORTIONS = 50;
 export const CUSTOMER_NAME_MAX = 60;
-const MAX_LINES = 50;
 const MAX_CUSTOM_DISHES = 20;
 
 /** Đơn còn gộp được: quán chưa nấu xong. READY/SHIPPED/CANCELLED thì tạo đơn mới. */
@@ -173,7 +172,6 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
   if (!phone.ok) return fail("INVALID_PHONE");
 
   if (input.lines.length === 0) return fail("INVALID_QUANTITY");
-  if (input.lines.length > MAX_LINES) return fail("INVALID_INPUT");
 
   const lines: ValidLine[] = [];
   let portions = 0;

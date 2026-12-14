@@ -1,0 +1,37 @@
+import { requireRolePage } from "@/lib/auth/page-guard";
+import { listShopPriceTiers } from "@/lib/quan/price-tiers";
+import { MenuSubnav } from "../menu-subnav";
+import { PriceTierForm } from "./price-tier-form";
+
+export const dynamic = "force-dynamic";
+
+export default async function SellerPriceTiersPage() {
+  const session = await requireRolePage("SELLER");
+  const shopId = session.user.shopId;
+
+  if (!shopId) {
+    return (
+      <section className="space-y-4">
+        <MenuSubnav active="gia" />
+        <div className="rounded-2xl border border-stone-200 bg-white p-4">
+          <h2 className="text-base font-bold text-stone-900">Mức giá suất</h2>
+          <p className="mt-2 text-sm text-stone-600">
+            Tài khoản chưa được gắn với quán nào. Vui lòng liên hệ quản trị viên.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  const tiers = await listShopPriceTiers(shopId);
+
+  return (
+    <section className="space-y-4">
+      <MenuSubnav active="gia" />
+      <h2 className="text-lg font-bold text-stone-900">Mức giá suất</h2>
+      <div className="rounded-2xl border border-stone-200 bg-white p-4">
+        <PriceTierForm initialValues={tiers.map((t) => String(t.priceVnd))} />
+      </div>
+    </section>
+  );
+}

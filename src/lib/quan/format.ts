@@ -42,3 +42,10 @@ export function setMealBlockReason(setMeal: SetMealOrderableInput): string | nul
   if (setMeal.items.some((i) => i.dish !== null && !i.dish.isAvailable)) return "Có món đã hết";
   return null;
 }
+
+/** Mức giá suất của quán: 1–6 mức, mỗi mức 10.000–500.000 đ, bội số của 1.000. */
+export const PRICE_TIER_MIN_COUNT = 1;
+export const PRICE_TIER_MAX_COUNT = 6;
+export const PRICE_TIER_MIN_VND = 10_000;
+export const PRICE_TIER_MAX_VND = 500_000;
+export const PRICE_TIER_STEP_VND = 1_000;

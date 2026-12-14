@@ -10,7 +10,11 @@ import {
   vnDayStart,
   type KhachShopDb,
 } from "@/lib/khach/shops";
-import { getKhachShopMenu, isDishOrderable, type KhachMenuDb } from "@/lib/khach/menu";
+import {
+  getKhachShopMenu,
+  isDishOrderable,
+  type KhachMenuDb,
+} from "@/lib/khach/menu";
 import { isCustomerShopPath, requiredRoleForPath } from "@/lib/auth/routes";
 
 /* ---------- Fake DB: chỉ đủ cho các truy vấn của src/lib/khach ---------- */
@@ -26,7 +30,8 @@ function cmp(value: unknown, cond: unknown): boolean {
     if ("gt" in c && !((value as Date) > (c.gt as Date))) return false;
     return true;
   }
-  if (value instanceof Date && cond instanceof Date) return value.getTime() === cond.getTime();
+  if (value instanceof Date && cond instanceof Date)
+    return value.getTime() === cond.getTime();
   return value === cond;
 }
 
@@ -60,8 +65,11 @@ function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
   const db = {
     shop: {
       findMany: async ({ where }: { where: Row }) =>
-        d.shops.filter((s) => matches(s, where)).sort((a, b) => String(a.name).localeCompare(String(b.name))),
-      findFirst: async ({ where }: { where: Row }) => d.shops.find((s) => matches(s, where)) ?? null,
+        d.shops
+          .filter((s) => matches(s, where))
+          .sort((a, b) => String(a.name).localeCompare(String(b.name))),
+      findFirst: async ({ where }: { where: Row }) =>
+        d.shops.find((s) => matches(s, where)) ?? null,
     },
     $queryRaw: async (query: Prisma.Sql) => {
       rawQueries?.push(query);
@@ -75,8 +83,13 @@ function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
       }
       const values = query.values;
       const sinceUtc = values[values.length - 1];
-      if (typeof sinceUtc !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(sinceUtc)) {
-        throw new Error(`Expected UTC timestamp(3) string without timezone, got: ${String(sinceUtc)}`);
+      if (
+        typeof sinceUtc !== "string" ||
+        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(sinceUtc)
+      ) {
+        throw new Error(
+          `Expected UTC timestamp(3) string without timezone, got: ${String(sinceUtc)}`,
+        );
       }
       const since = new Date(`${sinceUtc.replace(" ", "T")}Z`);
       const excludedStatus = values[values.length - 2] as string;
@@ -90,17 +103,25 @@ function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
           .filter((i) => i.orderId === o.id)
           .reduce((sum, i) => sum + Number(i.quantity), 0);
         if (qty > 0) {
-          totals.set(String(o.shopId), (totals.get(String(o.shopId)) ?? 0) + qty);
+          totals.set(
+            String(o.shopId),
+            (totals.get(String(o.shopId)) ?? 0) + qty,
+          );
         }
       }
-      return [...totals.entries()].map(([shopId, sold]) => ({ shopId, sold: BigInt(sold) }));
+      return [...totals.entries()].map(([shopId, sold]) => ({
+        shopId,
+        sold: BigInt(sold),
+      }));
     },
     mealWindow: { findMany: async () => d.mealWindows },
     shopMeal: {
-      findMany: async ({ where }: { where: Row }) => d.shopMeals.filter((r) => matches(r, where)),
+      findMany: async ({ where }: { where: Row }) =>
+        d.shopMeals.filter((r) => matches(r, where)),
     },
     dish: {
-      findMany: async ({ where }: { where: Row }) => d.dishes.filter((r) => matches(r, where)),
+      findMany: async ({ where }: { where: Row }) =>
+        d.dishes.filter((r) => matches(r, where)),
     },
     setMeal: {
       findMany: async ({ where }: { where: Row }) =>
@@ -110,7 +131,10 @@ function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
             ...sm,
             items: d.setMealItems
               .filter((i) => i.setMealId === sm.id)
-              .map((i) => ({ ...i, dish: d.dishes.find((x) => x.id === i.dishId) })),
+              .map((i) => ({
+                ...i,
+                dish: d.dishes.find((x) => x.id === i.dishId),
+              })),
           })),
     },
   };
@@ -128,11 +152,20 @@ const shop = (id: string, extra: Row = {}) => ({
 });
 
 let seq = 0;
-function order(shopId: string, createdAt: Date, quantities: number[], status = "NEW") {
+function order(
+  shopId: string,
+  createdAt: Date,
+  quantities: number[],
+  status = "NEW",
+) {
   const id = `o${++seq}`;
   return {
     order: { id, shopId, createdAt, status },
-    items: quantities.map((quantity, i) => ({ id: `${id}-${i}`, orderId: id, quantity })),
+    items: quantities.map((quantity, i) => ({
+      id: `${id}-${i}`,
+      orderId: id,
+      quantity,
+    })),
   };
 }
 
@@ -151,7 +184,9 @@ describe("mốc 7 ngày theo giờ VN", () => {
     const now = new Date("2026-12-14T16:59:00Z"); // 23:59 VN ngày 14
     expect(soldWindowStart(now).toISOString()).toBe("2026-12-07T17:00:00.000Z");
     const next = new Date("2026-12-14T17:00:00Z"); // 00:00 VN ngày 15
-    expect(soldWindowStart(next).toISOString()).toBe("2026-12-08T17:00:00.000Z");
+    expect(soldWindowStart(next).toISOString()).toBe(
+      "2026-12-08T17:00:00.000Z",
+    );
   });
 });
 
@@ -163,24 +198,41 @@ describe("countSoldLast7Days", () => {
       order("a", start, [2, 1, 3], OrderStatus.NEW), // đúng mốc, nhiều món: tính (6)
       order("a", new Date(start.getTime() - 1000), [5, 7], OrderStatus.SHIPPED), // 23:59:59 VN ngày 07: không tính
       order("a", now, [4, 6], OrderStatus.CANCELLED), // hủy, nhiều món: không tính
-      order("a", new Date(now.getTime() - 3600_000), [2, 2], OrderStatus.COOKING), // tính (4)
+      order(
+        "a",
+        new Date(now.getTime() - 3600_000),
+        [2, 2],
+        OrderStatus.COOKING,
+      ), // tính (4)
       order("a", now, [1], OrderStatus.SHIPPED), // tính (1)
       order("b", now, [6, 3], OrderStatus.READY), // quán b: tính (9)
       order("other", now, [99], OrderStatus.SHIPPED), // không nằm trong shopIds: không tính
     ];
     const queries: Prisma.Sql[] = [];
     const db = fakeDb(
-      { orders: rows.map((r) => r.order), orderItems: rows.flatMap((r) => r.items) },
+      {
+        orders: rows.map((r) => r.order),
+        orderItems: rows.flatMap((r) => r.items),
+      },
       queries,
     );
-    const sold = await countSoldLast7Days(["a", "b", "c"], { db, now: () => now });
+    const sold = await countSoldLast7Days(["a", "b", "c"], {
+      db,
+      now: () => now,
+    });
     expect(sold.get("a")).toBe(11);
     expect(sold.get("b")).toBe(9);
     expect(sold.get("c")).toBe(0);
     expect(sold.has("other")).toBe(false);
 
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["a", "b", "c", OrderStatus.CANCELLED, "2026-12-07 17:00:00.000"]);
+    expect(queries[0].values).toEqual([
+      "a",
+      "b",
+      "c",
+      OrderStatus.CANCELLED,
+      "2026-12-07 17:00:00.000",
+    ]);
     expect(queries[0].sql).toContain('SUM(oi."quantity")');
     expect(queries[0].sql).toContain('GROUP BY o."shopId"');
     expect(queries[0].sql).toContain("CAST(? AS timestamp(3))");
@@ -201,8 +253,13 @@ describe("countSoldLast7Days", () => {
       .readdirSync(migrationsDir)
       .filter((entry) => /^\d{14}_order_shop_created_at_idx$/.test(entry));
     expect(dirs).toHaveLength(1);
-    const sql = fs.readFileSync(path.join(migrationsDir, dirs[0], "migration.sql"), "utf8");
-    expect(sql).toContain('CREATE INDEX "Order_shopId_createdAt_idx" ON "Order"("shopId", "createdAt")');
+    const sql = fs.readFileSync(
+      path.join(migrationsDir, dirs[0], "migration.sql"),
+      "utf8",
+    );
+    expect(sql).toContain(
+      'CREATE INDEX "Order_shopId_createdAt_idx" ON "Order"("shopId", "createdAt")',
+    );
   });
 });
 
@@ -218,30 +275,63 @@ describe("findAcceptingShopIds", () => {
     const db = fakeDb({
       shopMeals: [
         { shopId: "a", serviceDate, mealType: "LUNCH", isOpen: true, closeAt },
-        { shopId: "b", serviceDate, mealType: "LUNCH", isOpen: false, closeAt: now },
+        {
+          shopId: "b",
+          serviceDate,
+          mealType: "LUNCH",
+          isOpen: false,
+          closeAt: now,
+        },
         { shopId: "c", serviceDate, mealType: "DINNER", isOpen: true, closeAt },
-        { shopId: "d", serviceDate: new Date("2026-12-13T00:00:00Z"), mealType: "LUNCH", isOpen: true, closeAt },
+        {
+          shopId: "d",
+          serviceDate: new Date("2026-12-13T00:00:00Z"),
+          mealType: "LUNCH",
+          isOpen: true,
+          closeAt,
+        },
       ],
     });
-    const ids = await findAcceptingShopIds(["a", "b", "c", "d"], { db, now: () => now });
+    const ids = await findAcceptingShopIds(["a", "b", "c", "d"], {
+      db,
+      now: () => now,
+    });
     expect([...ids]).toEqual(["a"]);
   });
 
   it("ngoài mọi khung giờ thì không quán nào nhận đơn", async () => {
     const late = new Date("2026-12-14T16:00:00Z"); // 23:00 VN
     const db = fakeDb({
-      shopMeals: [{ shopId: "a", serviceDate, mealType: "DINNER", isOpen: true, closeAt: late }],
+      shopMeals: [
+        {
+          shopId: "a",
+          serviceDate,
+          mealType: "DINNER",
+          isOpen: true,
+          closeAt: late,
+        },
+      ],
     });
-    expect((await findAcceptingShopIds(["a"], { db, now: () => late })).size).toBe(0);
+    expect(
+      (await findAcceptingShopIds(["a"], { db, now: () => late })).size,
+    ).toBe(0);
   });
 });
 
 describe("listKhachShops", () => {
-  it("bỏ quán khóa, kèm chủ đề, số suất và trạng thái", async () => {
+  it("bỏ quán khóa, kèm địa chỉ, SĐT, loại món, số suất và trạng thái", async () => {
     const now = new Date("2026-12-14T05:00:00Z");
     const r = order("a", now, [2]);
     const db = fakeDb({
-      shops: [shop("a", { theme: "emerald" }), shop("b"), shop("x", { isLocked: true })],
+      shops: [
+        shop("a", {
+          address: "1 A",
+          phone: "090",
+          dishCategories: [{ category: { name: "Cơm" } }],
+        }),
+        shop("b"),
+        shop("x", { isLocked: true }),
+      ],
       orders: [r.order],
       orderItems: r.items,
       shopMeals: [
@@ -256,8 +346,18 @@ describe("listKhachShops", () => {
     });
     const list = await listKhachShops({ db, now: () => now });
     expect(list.map((s) => s.id)).toEqual(["a", "b"]);
-    expect(list[0]).toMatchObject({ theme: "emerald", soldLast7Days: 2, isAcceptingOrders: true });
-    expect(list[1]).toMatchObject({ theme: "default", soldLast7Days: 0, isAcceptingOrders: false });
+    expect(list[0]).toMatchObject({
+      address: "1 A",
+      phone: "090",
+      categories: ["Cơm"],
+      soldLast7Days: 2,
+      isAcceptingOrders: true,
+    });
+    expect(list[1]).toMatchObject({
+      categories: [],
+      soldLast7Days: 0,
+      isAcceptingOrders: false,
+    });
   });
 });
 
@@ -297,14 +397,21 @@ describe("getKhachShopMenu", () => {
   });
 
   it("món hết/ẩn và suất chứa món hết/ẩn không đặt được; suất ẩn không hiện", async () => {
-    const menu = await getKhachShopMenu("a", { db, now: () => new Date("2026-12-14T05:00:00Z") });
+    const menu = await getKhachShopMenu("a", {
+      db,
+      now: () => new Date("2026-12-14T05:00:00Z"),
+    });
     expect(menu).not.toBeNull();
-    expect(Object.fromEntries(menu!.dishes.map((d) => [d.id, d.isOrderable]))).toEqual({
+    expect(
+      Object.fromEntries(menu!.dishes.map((d) => [d.id, d.isOrderable])),
+    ).toEqual({
       ok: true,
       het: false,
       an: false,
     });
-    expect(Object.fromEntries(menu!.setMeals.map((s) => [s.id, s.isOrderable]))).toEqual({
+    expect(
+      Object.fromEntries(menu!.setMeals.map((s) => [s.id, s.isOrderable])),
+    ).toEqual({
       "s-ok": true,
       "s-het": false,
       "s-an": false,
@@ -320,7 +427,9 @@ describe("getKhachShopMenu", () => {
 
   it("isDishOrderable", () => {
     expect(isDishOrderable({ isAvailable: true, isHidden: false })).toBe(true);
-    expect(isDishOrderable({ isAvailable: false, isHidden: false })).toBe(false);
+    expect(isDishOrderable({ isAvailable: false, isHidden: false })).toBe(
+      false,
+    );
     expect(isDishOrderable({ isAvailable: true, isHidden: true })).toBe(false);
   });
 });
@@ -334,7 +443,16 @@ describe("isCustomerShopPath", () => {
     expect(requiredRoleForPath(`/quan/${id}`)).toBeNull();
     expect(isCustomerShopPath(`/quan/${id}/dat-don`)).toBe(true);
     expect(requiredRoleForPath(`/quan/${id}/dat-don`)).toBeNull();
-    for (const p of ["/quan", "/quan/mon", "/quan/don", "/quan/mon/suat", `/quan/${id}/sua`, `/quan/${id}/dat-don/x`, "/quan/mon/dat-don", "/quan/mon-an-ngon-nhat-quan"]) {
+    for (const p of [
+      "/quan",
+      "/quan/mon",
+      "/quan/don",
+      "/quan/mon/suat",
+      `/quan/${id}/sua`,
+      `/quan/${id}/dat-don/x`,
+      "/quan/mon/dat-don",
+      "/quan/mon-an-ngon-nhat-quan",
+    ]) {
       expect(isCustomerShopPath(p), p).toBe(false);
       expect(requiredRoleForPath(p), p).toBe("SELLER");
     }

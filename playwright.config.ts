@@ -1,6 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const SERIAL_SPECS = /quan-meal-toggle\.spec\.ts$/;
+// Specs that rewrite the shared meal windows (MealWindow) run after the rest,
+// one project at a time, so they never race each other or e2e/admin-windows.spec.ts.
+const MEAL_WINDOW_SPECS = /quan-meal-toggle\.spec\.ts$/;
+const ORDER_SPECS = /khach-order\.spec\.ts$/;
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
 
@@ -19,7 +22,7 @@ export default defineConfig({
   projects: [
     {
       name: "mobile-chromium",
-      testIgnore: SERIAL_SPECS,
+      testIgnore: [MEAL_WINDOW_SPECS, ORDER_SPECS],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },
@@ -29,8 +32,18 @@ export default defineConfig({
       // Specs that rewrite the shared meal windows (MealWindow); run after the
       // rest so they never race e2e/admin-windows.spec.ts.
       name: "mobile-chromium-meal-windows",
-      testMatch: SERIAL_SPECS,
+      testMatch: MEAL_WINDOW_SPECS,
       dependencies: ["mobile-chromium"],
+      use: {
+        ...devices["Pixel 5"],
+        viewport: { width: 360, height: 740 },
+      },
+    },
+    {
+      // Customer ordering also sets the meal windows around "now".
+      name: "mobile-chromium-order",
+      testMatch: ORDER_SPECS,
+      dependencies: ["mobile-chromium-meal-windows"],
       use: {
         ...devices["Pixel 5"],
         viewport: { width: 360, height: 740 },

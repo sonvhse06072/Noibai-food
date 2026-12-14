@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   CART_MAX_PORTIONS,
   cartPortions,
@@ -86,6 +87,14 @@ export function CartPanel({ shopId }: { shopId: string }) {
           Tổng: <span data-testid="cart-total">{formatPriceVnd(total)}</span>
         </span>
       </p>
+      {cart.lines.length > 0 ? (
+        <Link
+          href={`/quan/${shopId}/dat-don`}
+          className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-600 px-4 text-base font-bold text-white hover:bg-amber-700"
+        >
+          Đặt đơn
+        </Link>
+      ) : null}
       <p className="text-xs text-stone-600">
         Tối đa {CART_MAX_PORTIONS} suất mỗi lần đặt. Giá sẽ được tính lại khi gửi đơn.
       </p>

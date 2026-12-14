@@ -10,11 +10,12 @@ export function homePathForRole(role: Role): string {
 }
 
 /**
- * Public customer page of one shop: `/quan/<shopId>`. Shop ids are cuids
+ * Public customer pages of one shop: `/quan/<shopId>` and its order screen
+ * `/quan/<shopId>/dat-don`. Shop ids are cuids
  * (lowercase letters/digits, 25 chars, start with "c"), which never clash with
  * the seller's own routes under /quan (Vietnamese slugs such as "mon", "don").
  */
-const CUSTOMER_SHOP_PATH = /^\/quan\/c[a-z0-9]{20,40}\/?$/;
+const CUSTOMER_SHOP_PATH = /^\/quan\/c[a-z0-9]{20,40}(?:\/dat-don)?\/?$/;
 
 export function isCustomerShopPath(pathname: string): boolean {
   return CUSTOMER_SHOP_PATH.test(pathname);

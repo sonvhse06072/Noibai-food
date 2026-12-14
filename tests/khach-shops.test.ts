@@ -332,7 +332,9 @@ describe("isCustomerShopPath", () => {
     const id = "cmabcdefghijklmnopqrstuvw";
     expect(isCustomerShopPath(`/quan/${id}`)).toBe(true);
     expect(requiredRoleForPath(`/quan/${id}`)).toBeNull();
-    for (const p of ["/quan", "/quan/mon", "/quan/don", "/quan/mon/suat", `/quan/${id}/sua`, "/quan/mon-an-ngon-nhat-quan"]) {
+    expect(isCustomerShopPath(`/quan/${id}/dat-don`)).toBe(true);
+    expect(requiredRoleForPath(`/quan/${id}/dat-don`)).toBeNull();
+    for (const p of ["/quan", "/quan/mon", "/quan/don", "/quan/mon/suat", `/quan/${id}/sua`, `/quan/${id}/dat-don/x`, "/quan/mon/dat-don", "/quan/mon-an-ngon-nhat-quan"]) {
       expect(isCustomerShopPath(p), p).toBe(false);
       expect(requiredRoleForPath(p), p).toBe("SELLER");
     }

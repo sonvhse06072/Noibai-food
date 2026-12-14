@@ -1,0 +1,437 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, useTransition } from "react";
+import {
+  cartPortions,
+  cartTotalVnd,
+  emptyCart,
+  lineKey,
+  lineTotalVnd,
+  type CartLine,
+} from "@/lib/khach/cart";
+import {
+  cartToOrderLines,
+  PLACE_ORDER_GENERIC_ERROR,
+  SUGGEST_MIN_DIGITS,
+  type PlaceOrderActionResult,
+} from "@/lib/khach/order";
+import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
+import { normalizePhone, validatePhone } from "@/lib/phone";
+import { formatPriceVnd } from "@/lib/quan/format";
+import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions";
+import { useCart } from "../use-cart";
+
+export interface OrderDeliveryPoint {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+const NAME_MAX = 60;
+const SUGGEST_DELAY_MS = 250;
+
+const input =
+  "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900";
+const primaryBtn =
+  "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-600 px-4 text-base font-bold text-white hover:bg-amber-700 disabled:opacity-50";
+const secondaryBtn =
+  "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-stone-300 bg-white px-4 text-base font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50";
+
+function lineName(line: CartLine): string {
+  return line.kind === "set" ? line.name : `Suất tự chọn: ${line.dishNames.join(", ")}`;
+}
+
+type FieldErrors = Partial<Record<"phone" | "name" | "point", string>>;
+type Done = Extract<PlaceOrderActionResult, { ok: true }>;
+type Failure = { message: string; itemNames: string[] };
+
+export function OrderForm({
+  shopId,
+  isAcceptingOrders,
+  deliveryPoints,
+}: {
+  shopId: string;
+  isAcceptingOrders: boolean;
+  deliveryPoints: OrderDeliveryPoint[];
+}) {
+  const { cart, update } = useCart(shopId);
+  const [step, setStep] = useState<"form" | "confirm">("form");
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
+  const [pointId, setPointId] = useState("");
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [suggestions, setSuggestions] = useState<PhoneSuggestion[]>([]);
+  const [suggestNote, setSuggestNote] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  const [pending, startTransition] = useTransition();
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSeq = useRef(0);
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const portions = cartPortions(cart);
+  const total = cartTotalVnd(cart);
+  const point = deliveryPoints.find((p) => p.id === pointId) ?? null;
+
+  function onPhoneChange(value: string) {
+    setPhone(value);
+    setErrors((e) => ({ ...e, phone: undefined }));
+    if (timer.current) clearTimeout(timer.current);
+    const seq = ++requestSeq.current;
+    const normalized = normalizePhone(value);
+    if (!/^\d+$/.test(normalized) || normalized.length < SUGGEST_MIN_DIGITS) {
+      setSuggestions([]);
+      setSuggestNote(null);
+      return;
+    }
+    timer.current = setTimeout(() => {
+      suggestPhonesAction(normalized)
+        .then((res) => {
+          if (seq !== requestSeq.current) return;
+          if (res.ok) {
+            // Số đã gõ đủ và trùng gợi ý duy nhất thì không cần hiện nữa.
+            const list = res.suggestions.filter((s) => s.phone !== normalized);
+            setSuggestions(list);
+            setSuggestNote(null);
+          } else {
+            setSuggestions([]);
+            setSuggestNote(res.message);
+          }
+        })
+        .catch(() => {
+          if (seq === requestSeq.current) setSuggestions([]);
+        });
+    }, SUGGEST_DELAY_MS);
+  }
+
+  function pickSuggestion(s: PhoneSuggestion) {
+    if (timer.current) clearTimeout(timer.current);
+    requestSeq.current++;
+    setPhone(s.phone);
+    setSuggestions([]);
+    setSuggestNote(null);
+    setErrors((e) => ({ ...e, phone: undefined }));
+    if (s.lastDeliveryPointId && deliveryPoints.some((p) => p.id === s.lastDeliveryPointId)) {
+      setPointId(s.lastDeliveryPointId);
+      setErrors((e) => ({ ...e, point: undefined }));
+    }
+  }
+
+  function goConfirm(event: React.FormEvent) {
+    event.preventDefault();
+    const next: FieldErrors = {};
+    const p = validatePhone(phone);
+    if (!p.ok) next.phone = p.message;
+    const cleanName = name.trim().replace(/\s+/g, " ");
+    if (!cleanName || cleanName.length > NAME_MAX) {
+      next.name = `Vui lòng nhập tên người đặt (tối đa ${NAME_MAX} ký tự).`;
+    }
+    if (!point) next.point = "Vui lòng chọn điểm giao.";
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+    if (p.ok) setPhone(p.phone);
+    setName(cleanName);
+    setSuggestions([]);
+    setFailure(null);
+    setStep("confirm");
+  }
+
+  function submit() {
+    if (pending) return;
+    setFailure(null);
+    startTransition(async () => {
+      try {
+        const result = await placeOrderAction({
+          shopId,
+          customerName: name,
+          phone,
+          deliveryPointId: pointId,
+          lines: cartToOrderLines(cart),
+        });
+        if (result.ok) {
+          // Chỉ xóa giỏ khi server đã nhận đơn.
+          update(() => emptyCart());
+          setDone(result);
+        } else {
+          setFailure({ message: result.message, itemNames: result.itemNames });
+        }
+      } catch {
+        setFailure({ message: PLACE_ORDER_GENERIC_ERROR, itemNames: [] });
+      }
+    });
+  }
+
+  if (done) {
+    return (
+      <section
+        data-testid="order-done"
+        aria-labelledby="order-done-title"
+        className="space-y-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-4"
+      >
+        <h2 id="order-done-title" className="text-lg font-bold text-emerald-900">
+          Cảm ơn bạn đã đặt đơn!
+        </h2>
+        <p className="text-base text-stone-900">
+          Mã đơn:{" "}
+          <span data-testid="order-code" className="font-mono text-xl font-bold tracking-wider">
+            {done.code}
+          </span>
+        </p>
+        {done.merged ? (
+          <p className="text-sm text-stone-700">
+            Lần đặt này được gộp vào đơn bạn đã đặt trước đó ở bữa này.
+          </p>
+        ) : null}
+        <p className="text-base text-stone-900">
+          Tổng tiền đơn:{" "}
+          <span data-testid="order-done-total" className="font-bold">
+            {formatPriceVnd(done.totalVnd)}
+          </span>
+        </p>
+        <p className="text-sm text-stone-700">Thanh toán khi nhận hàng. Hãy giữ mã đơn để tra cứu.</p>
+        <Link href={`/quan/${shopId}`} className={secondaryBtn}>
+          Về trang quán
+        </Link>
+      </section>
+    );
+  }
+
+  if (cart.lines.length === 0) {
+    return (
+      <section data-testid="order-empty" className="space-y-3">
+        <p className="text-base text-stone-700">Giỏ đang trống. Hãy chọn suất trước khi đặt đơn.</p>
+        <Link href={`/quan/${shopId}`} className={secondaryBtn}>
+          Chọn suất
+        </Link>
+      </section>
+    );
+  }
+
+  const closedNotice = isAcceptingOrders ? null : (
+    <p
+      role="alert"
+      data-testid="order-closed"
+      className="rounded-xl border border-stone-300 bg-stone-100 p-3 text-sm font-semibold text-stone-800"
+    >
+      Quán chưa nhận đơn lúc này nên chưa đặt được. Giỏ của bạn vẫn được giữ.
+    </p>
+  );
+
+  const summary = (
+    <section
+      aria-labelledby="order-summary"
+      data-testid="order-summary"
+      className="min-w-0 space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3"
+    >
+      <h2 id="order-summary" className="text-base font-bold text-stone-900">
+        Suất đã chọn
+      </h2>
+      <ul className="space-y-1">
+        {cart.lines.map((line) => (
+          <li
+            key={lineKey(line)}
+            data-order-line={lineKey(line)}
+            className="flex min-w-0 items-start justify-between gap-2 text-sm text-stone-900"
+          >
+            <span className="min-w-0 break-words">
+              {lineName(line)} × {line.quantity}
+            </span>
+            <span className="shrink-0 font-semibold">{formatPriceVnd(lineTotalVnd(line))}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="flex items-center justify-between gap-2 border-t border-amber-200 pt-2 text-base font-bold text-stone-900">
+        <span data-testid="order-portions">{portions} suất</span>
+        <span>
+          Tổng: <span data-testid="order-total">{formatPriceVnd(total)}</span>
+        </span>
+      </p>
+    </section>
+  );
+
+  if (step === "confirm" && point) {
+    return (
+      <div className="space-y-4" data-testid="order-confirm">
+        {closedNotice}
+        <h2 className="text-lg font-bold text-stone-900">Xác nhận đơn</h2>
+        {summary}
+        <dl className="min-w-0 space-y-1 rounded-2xl border border-stone-200 bg-white p-3 text-sm">
+          <div className="flex min-w-0 gap-2">
+            <dt className="shrink-0 text-stone-600">Người đặt:</dt>
+            <dd data-testid="confirm-name" className="min-w-0 break-words font-semibold">
+              {name}
+            </dd>
+          </div>
+          <div className="flex min-w-0 gap-2">
+            <dt className="shrink-0 text-stone-600">Số điện thoại:</dt>
+            <dd data-testid="confirm-phone" className="min-w-0 break-words font-semibold">
+              {phone}
+            </dd>
+          </div>
+          <div className="flex min-w-0 gap-2">
+            <dt className="shrink-0 text-stone-600">Điểm giao:</dt>
+            <dd data-testid="confirm-point" className="min-w-0 break-words font-semibold">
+              {point.name}
+            </dd>
+          </div>
+        </dl>
+        <p className="text-sm text-stone-700">
+          Thanh toán khi nhận hàng. Giá được quán xác nhận lại khi gửi đơn.
+        </p>
+        {failure ? (
+          <div
+            role="alert"
+            data-testid="order-error"
+            className="space-y-1 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-800"
+          >
+            <p className="font-semibold">{failure.message}</p>
+            {failure.itemNames.length > 0 ? (
+              <ul className="list-disc pl-5">
+                {failure.itemNames.map((n) => (
+                  <li key={n} className="break-words">
+                    {n}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+        <button type="button" className={primaryBtn} onClick={submit} disabled={pending}>
+          {pending ? "Đang gửi đơn…" : "Đặt đơn"}
+        </button>
+        <button
+          type="button"
+          className={secondaryBtn}
+          onClick={() => setStep("form")}
+          disabled={pending}
+        >
+          Sửa thông tin
+        </button>
+        <Link href={`/quan/${shopId}`} className={secondaryBtn}>
+          Sửa giỏ hàng
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <form className="space-y-4" onSubmit={goConfirm} noValidate data-testid="order-form">
+      {closedNotice}
+      {summary}
+
+      <div className="space-y-1">
+        <label htmlFor="order-phone" className="block text-sm font-semibold text-stone-900">
+          Số điện thoại
+        </label>
+        <input
+          id="order-phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          value={phone}
+          onChange={(e) => onPhoneChange(e.target.value)}
+          aria-invalid={errors.phone ? true : undefined}
+          aria-describedby={errors.phone ? "order-phone-error" : undefined}
+          className={input}
+        />
+        {errors.phone ? (
+          <p id="order-phone-error" role="alert" className="text-sm text-red-700">
+            {errors.phone}
+          </p>
+        ) : null}
+        {suggestNote ? <p className="text-sm text-stone-600">{suggestNote}</p> : null}
+        {suggestions.length > 0 ? (
+          <ul aria-label="Số đã đặt trước đây" data-testid="phone-suggestions" className="space-y-1">
+            {suggestions.map((s) => (
+              <li key={s.phone}>
+                <button
+                  type="button"
+                  onClick={() => pickSuggestion(s)}
+                  className="flex min-h-[44px] w-full min-w-0 flex-col items-start justify-center rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-left hover:bg-amber-100"
+                >
+                  <span className="font-mono text-base font-semibold text-stone-900">{s.phone}</span>
+                  {s.lastDeliveryPointName ? (
+                    <span className="min-w-0 break-words text-xs text-stone-600">
+                      Giao lần trước: {s.lastDeliveryPointName}
+                    </span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+
+      <div className="space-y-1">
+        <label htmlFor="order-name" className="block text-sm font-semibold text-stone-900">
+          Tên người đặt
+        </label>
+        <input
+          id="order-name"
+          type="text"
+          autoComplete="name"
+          maxLength={NAME_MAX}
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setErrors((er) => ({ ...er, name: undefined }));
+          }}
+          aria-invalid={errors.name ? true : undefined}
+          aria-describedby={errors.name ? "order-name-error" : undefined}
+          className={input}
+        />
+        {errors.name ? (
+          <p id="order-name-error" role="alert" className="text-sm text-red-700">
+            {errors.name}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="space-y-1">
+        <label htmlFor="order-point" className="block text-sm font-semibold text-stone-900">
+          Điểm giao
+        </label>
+        <select
+          id="order-point"
+          value={pointId}
+          onChange={(e) => {
+            setPointId(e.target.value);
+            setErrors((er) => ({ ...er, point: undefined }));
+          }}
+          aria-invalid={errors.point ? true : undefined}
+          aria-describedby={errors.point ? "order-point-error" : undefined}
+          className={input}
+        >
+          <option value="">— Chọn điểm giao —</option>
+          {deliveryPoints.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        {point?.description ? (
+          <p className="break-words text-xs text-stone-600">{point.description}</p>
+        ) : null}
+        {deliveryPoints.length === 0 ? (
+          <p className="text-sm text-stone-600">Chưa có điểm giao nào đang dùng.</p>
+        ) : null}
+        {errors.point ? (
+          <p id="order-point-error" role="alert" className="text-sm text-red-700">
+            {errors.point}
+          </p>
+        ) : null}
+      </div>
+
+      <button type="submit" className={primaryBtn} disabled={!isAcceptingOrders}>
+        Tiếp tục
+      </button>
+    </form>
+  );
+}

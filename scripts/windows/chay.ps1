@@ -3,8 +3,16 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$Url = 'http://localhost:3000'
+$Url = 'http://localhost:3000'   # địa chỉ mở trình duyệt (trình duyệt tự lùi về IPv4)
 $TimeoutSeconds = 180
+
+# Địa chỉ dùng để kiểm tra sẵn sàng. Không dùng localhost: trên Windows nó phân giải sang ::1 trước,
+# mà compose chỉ mở cổng trên IPv4 (APP_BIND, mặc định 127.0.0.1) nên request bị treo.
+function Get-HealthUrl([string]$AppBind, [int]$Port = 3000) {
+    $h = if ($AppBind) { $AppBind.Trim().Trim('"').Trim("'") } else { '' }
+    if (-not $h -or $h -eq '0.0.0.0') { $h = '127.0.0.1' }
+    return "http://${h}:$Port"
+}
 
 function Stop-Loi([string]$msg) {
     Write-Host "LỖI: $msg" -ForegroundColor Red
@@ -61,12 +69,17 @@ if ((($count | Out-String).Trim()) -eq '0') {
     Write-Host 'Đã có dữ liệu, bỏ qua bước nạp demo.'
 }
 
+$AppBind = ''
+$m = Select-String -LiteralPath '.env' -Pattern '^\s*APP_BIND\s*=\s*(.*?)\s*$' | Select-Object -First 1
+if ($m) { $AppBind = $m.Matches[0].Groups[1].Value }
+$HealthUrl = Get-HealthUrl $AppBind
+
 Write-Host "Đang chờ $Url sẵn sàng (tối đa $TimeoutSeconds giây)..."
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $ready = $false
 while ((Get-Date) -lt $deadline) {
     try {
-        $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5
+        $r = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 5
         if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500) { $ready = $true; break }
     } catch {
         if ($_.Exception.Response) { $ready = $true; break }

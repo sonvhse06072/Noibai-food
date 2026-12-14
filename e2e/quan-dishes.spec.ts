@@ -343,11 +343,15 @@ test.describe("tab Món của quán (cần database)", () => {
 
   test("tham số loi=__proto__ hoặc toString trả 200 và không hiện khung lỗi", async ({ page }) => {
     await login(page, sellerA.username);
+    const mainAlert = page.getByRole("main").getByRole("alert");
     for (const bad of ["__proto__", "toString"]) {
       const res = await page.goto(`/quan/mon?loi=${bad}`);
       expect(res?.status(), bad).toBe(200);
       await expect(page.getByRole("heading", { name: /^Món \(/ })).toBeVisible();
-      await expect(page.getByRole("alert")).toHaveCount(0);
+      await expect(mainAlert, bad).toHaveCount(0);
     }
+    const okRes = await page.goto("/quan/mon?loi=khong-tim-thay");
+    expect(okRes?.status()).toBe(200);
+    await expect(mainAlert).toHaveText("Không tìm thấy món.");
   });
 });

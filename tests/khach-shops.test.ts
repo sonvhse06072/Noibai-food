@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { OrderStatus, Prisma } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import {
   countSoldLast7Days,
@@ -42,7 +45,7 @@ interface Data {
   shopMeals: Row[];
 }
 
-function fakeDb(data: Partial<Data>): KhachMenuDb {
+function fakeDb(data: Partial<Data>, rawQueries?: Prisma.Sql[]): KhachMenuDb {
   const d: Data = {
     shops: [],
     dishes: [],
@@ -60,14 +63,32 @@ function fakeDb(data: Partial<Data>): KhachMenuDb {
         d.shops.filter((s) => matches(s, where)).sort((a, b) => String(a.name).localeCompare(String(b.name))),
       findFirst: async ({ where }: { where: Row }) => d.shops.find((s) => matches(s, where)) ?? null,
     },
-    order: {
-      findMany: async ({ where }: { where: Row }) =>
-        d.orders
-          .filter((o) => matches(o, where))
-          .map((o) => ({
-            shopId: o.shopId,
-            items: d.orderItems.filter((i) => i.orderId === o.id).map((i) => ({ quantity: i.quantity })),
-          })),
+    $queryRaw: async (query: Prisma.Sql) => {
+      rawQueries?.push(query);
+      if (
+        !query.sql.includes('SUM(oi."quantity")') ||
+        !query.sql.includes('JOIN "OrderItem"') ||
+        !query.sql.includes('GROUP BY o."shopId"')
+      ) {
+        throw new Error(`Unexpected raw SQL: ${query.sql}`);
+      }
+      const values = query.values;
+      const since = values[values.length - 1] as Date;
+      const excludedStatus = values[values.length - 2] as string;
+      const shopIds = new Set(values.slice(0, -2) as string[]);
+      const totals = new Map<string, number>();
+      for (const o of d.orders) {
+        if (!shopIds.has(String(o.shopId))) continue;
+        if (o.status === excludedStatus) continue;
+        if (!((o.createdAt as Date) >= since)) continue;
+        const qty = d.orderItems
+          .filter((i) => i.orderId === o.id)
+          .reduce((sum, i) => sum + Number(i.quantity), 0);
+        if (qty > 0) {
+          totals.set(String(o.shopId), (totals.get(String(o.shopId)) ?? 0) + qty);
+        }
+      }
+      return [...totals.entries()].map(([shopId, sold]) => ({ shopId, sold: BigInt(sold) }));
     },
     mealWindow: { findMany: async () => d.mealWindows },
     shopMeal: {
@@ -130,21 +151,52 @@ describe("mốc 7 ngày theo giờ VN", () => {
 });
 
 describe("countSoldLast7Days", () => {
-  it("cộng số lượng, bỏ đơn hủy và đơn trước 00:00 VN của ngày thứ 7", async () => {
+  it("gộp tổng bằng một truy vấn SQL tham số hóa, bỏ đơn hủy, đơn trước mốc 7 ngày VN và quán ngoài danh sách", async () => {
     const now = new Date("2026-12-14T05:00:00Z"); // 12:00 VN ngày 14
     const start = soldWindowStart(now); // 2026-12-07T17:00Z
     const rows = [
-      order("a", start, [2, 1]), // đúng mốc: tính (3)
-      order("a", new Date(start.getTime() - 1000), [5]), // 23:59:59 VN ngày 07: không tính
-      order("a", now, [4], "CANCELLED"), // hủy: không tính
-      order("a", now, [1], "SHIPPED"), // tính (1)
-      order("b", now, [6], "READY"), // quán khác
+      order("a", start, [2, 1, 3], OrderStatus.NEW), // đúng mốc, nhiều món: tính (6)
+      order("a", new Date(start.getTime() - 1000), [5, 7], OrderStatus.SHIPPED), // 23:59:59 VN ngày 07: không tính
+      order("a", now, [4, 6], OrderStatus.CANCELLED), // hủy, nhiều món: không tính
+      order("a", new Date(now.getTime() - 3600_000), [2, 2], OrderStatus.COOKING), // tính (4)
+      order("a", now, [1], OrderStatus.SHIPPED), // tính (1)
+      order("b", now, [6, 3], OrderStatus.READY), // quán b: tính (9)
+      order("other", now, [99], OrderStatus.SHIPPED), // không nằm trong shopIds: không tính
     ];
-    const db = fakeDb({ orders: rows.map((r) => r.order), orderItems: rows.flatMap((r) => r.items) });
+    const queries: Prisma.Sql[] = [];
+    const db = fakeDb(
+      { orders: rows.map((r) => r.order), orderItems: rows.flatMap((r) => r.items) },
+      queries,
+    );
     const sold = await countSoldLast7Days(["a", "b", "c"], { db, now: () => now });
-    expect(sold.get("a")).toBe(4);
-    expect(sold.get("b")).toBe(6);
+    expect(sold.get("a")).toBe(11);
+    expect(sold.get("b")).toBe(9);
     expect(sold.get("c")).toBe(0);
+    expect(sold.has("other")).toBe(false);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].values).toEqual(["a", "b", "c", OrderStatus.CANCELLED, start]);
+    expect(queries[0].sql).toContain('SUM(oi."quantity")');
+    expect(queries[0].sql).toContain('GROUP BY o."shopId"');
+    expect(queries[0].sql).not.toContain("other");
+  });
+
+  it("danh sách quán rỗng không chạy truy vấn", async () => {
+    const queries: Prisma.Sql[] = [];
+    const db = fakeDb({}, queries);
+    const sold = await countSoldLast7Days([], { db });
+    expect(sold.size).toBe(0);
+    expect(queries).toHaveLength(0);
+  });
+
+  it("migration mới thêm chỉ mục Order(shopId, createdAt)", () => {
+    const migrationsDir = path.join(process.cwd(), "prisma", "migrations");
+    const dirs = fs
+      .readdirSync(migrationsDir)
+      .filter((entry) => /^\d{14}_order_shop_created_at_idx$/.test(entry));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(migrationsDir, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toContain('CREATE INDEX "Order_shopId_createdAt_idx" ON "Order"("shopId", "createdAt")');
   });
 });
 

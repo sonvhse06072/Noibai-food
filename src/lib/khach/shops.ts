@@ -1,4 +1,4 @@
-import { MealType as DbMealType, OrderStatus, type PrismaClient } from "@prisma/client";
+import { MealType as DbMealType, OrderStatus, Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { getCurrentMeal, getVnDate, type MealType } from "@/lib/time";
@@ -8,7 +8,7 @@ import { getCurrentMeal, getVnDate, type MealType } from "@/lib/time";
  * được xử lý như không tồn tại.
  */
 
-export type KhachShopDb = Pick<PrismaClient, "shop" | "order" | "mealWindow" | "shopMeal">;
+export type KhachShopDb = Pick<PrismaClient, "shop" | "mealWindow" | "shopMeal" | "$queryRaw">;
 
 export interface KhachDeps {
   db?: KhachShopDb;
@@ -55,6 +55,11 @@ function vnServiceDate(now: Date): Date {
   return new Date(`${getVnDate(now)}T00:00:00.000Z`);
 }
 
+type SoldCountRow = {
+  shopId: string;
+  sold: bigint | number;
+};
+
 /** Số suất bán 7 ngày gần nhất theo quán (đơn CANCELLED không tính). */
 export async function countSoldLast7Days(
   shopIds: string[],
@@ -62,18 +67,20 @@ export async function countSoldLast7Days(
 ): Promise<Map<string, number>> {
   const { db, now } = resolve(deps);
   const result = new Map<string, number>(shopIds.map((id) => [id, 0]));
-  if (shopIds.length === 0) return result;
-  const orders = await db.order.findMany({
-    where: {
-      shopId: { in: shopIds },
-      status: { not: OrderStatus.CANCELLED },
-      createdAt: { gte: soldWindowStart(now()) },
-    },
-    select: { shopId: true, items: { select: { quantity: true } } },
-  });
-  for (const order of orders) {
-    const qty = order.items.reduce((sum, item) => sum + item.quantity, 0);
-    result.set(order.shopId, (result.get(order.shopId) ?? 0) + qty);
+  const uniqueIds = [...result.keys()];
+  if (uniqueIds.length === 0) return result;
+  const since = soldWindowStart(now());
+  const rows = await db.$queryRaw<SoldCountRow[]>(Prisma.sql`
+    SELECT o."shopId" AS "shopId", COALESCE(SUM(oi."quantity"), 0) AS "sold"
+    FROM "Order" o
+    INNER JOIN "OrderItem" oi ON oi."orderId" = o."id"
+    WHERE o."shopId" IN (${Prisma.join(uniqueIds)})
+      AND o."status" <> CAST(${OrderStatus.CANCELLED} AS "OrderStatus")
+      AND o."createdAt" >= ${since}
+    GROUP BY o."shopId"
+  `);
+  for (const row of rows) {
+    result.set(row.shopId, Number(row.sold));
   }
   return result;
 }

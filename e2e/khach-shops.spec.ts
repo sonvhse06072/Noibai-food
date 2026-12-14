@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { MealType, OrderStatus, PrismaClient } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { soldWindowStart } from "../src/lib/khach/shops";
+import { countSoldLast7Days, soldWindowStart } from "../src/lib/khach/shops";
 
 /* ---------- Không cần database ---------- */
 
@@ -33,6 +33,7 @@ const ids = {
   setHiddenDish: "",
   setHidden: "",
 };
+let seededNow = new Date();
 
 async function expectNoHorizontalScroll(page: Page) {
   const { sw, cw } = await page.evaluate(() => ({
@@ -70,6 +71,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     ).id;
     ids.deliveryPoint = (await db.deliveryPoint.create({ data: { name: `Điểm e2e-kh ${tag}` } })).id;
     const now = new Date();
+    seededNow = now;
     ids.shopMeal = (
       await db.shopMeal.create({
         data: {
@@ -84,16 +86,19 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
       })
     ).id;
 
-    // Đơn: đúng mốc 00:00 VN của ngày thứ 7 (tính), 1 giây trước mốc (không
-    // tính), đơn hủy hôm nay (không tính), đơn đã giao hôm nay (tính).
+    // Đơn: đúng mốc 00:00 VN của ngày thứ 7 gồm nhiều món (tính 2+1=3),
+    // 1 giây trước mốc (không tính), đơn hủy hôm nay gồm nhiều món (không tính),
+    // đơn đang nấu hôm nay (1), đơn đã giao hôm nay (1) => tổng 5.
     const start = soldWindowStart(now);
-    const orders: Array<[Date, OrderStatus, number]> = [
-      [start, OrderStatus.NEW, 3],
-      [new Date(start.getTime() - 1000), OrderStatus.SHIPPED, 50],
-      [now, OrderStatus.CANCELLED, 40],
-      [now, OrderStatus.SHIPPED, 2],
+    const orders: Array<[Date, OrderStatus, number[]]> = [
+      [start, OrderStatus.NEW, [2, 1]],
+      [new Date(start.getTime() - 1000), OrderStatus.SHIPPED, [30, 20]],
+      [now, OrderStatus.CANCELLED, [25, 15]],
+      [now, OrderStatus.COOKING, [1]],
+      [now, OrderStatus.SHIPPED, [1]],
     ];
-    for (const [i, [createdAt, status, quantity]] of orders.entries()) {
+    for (const [i, [createdAt, status, quantities]] of orders.entries()) {
+      const totalQty = quantities.reduce((sum, q) => sum + q, 0);
       await db.order.create({
         data: {
           code: `E2EKH${tag}${i}`,
@@ -101,16 +106,16 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
           shopMealId: ids.shopMeal,
           deliveryPointId: ids.deliveryPoint,
           phoneNormalized: "0912345678",
-          totalVnd: 10000 * quantity,
+          totalVnd: 10000 * totalQty,
           status,
           createdAt,
           items: {
-            create: {
+            create: quantities.map((quantity, j) => ({
               ordererName: "Khách",
-              itemName: "Món",
+              itemName: `Món ${j + 1}`,
               unitPriceVnd: 10000,
               quantity,
-            },
+            })),
           },
         },
       });
@@ -167,6 +172,23 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
 
     await item.getByRole("link").click();
     await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}$`));
+  });
+
+  test("countSoldLast7Days cộng trên Postgres nhiều đơn/món, bỏ đơn hủy và đơn trước mốc 7 ngày VN", async () => {
+    if (!prisma) return;
+    const sold = await countSoldLast7Days([ids.shopOpen, ids.shopLocked], {
+      db: prisma,
+      now: () => seededNow,
+    });
+    expect(sold.get(ids.shopOpen)).toBe(5);
+    expect(sold.get(ids.shopLocked)).toBe(0);
+
+    const onlyLocked = await countSoldLast7Days([ids.shopLocked], {
+      db: prisma,
+      now: () => seededNow,
+    });
+    expect(onlyLocked.get(ids.shopLocked)).toBe(0);
+    expect(onlyLocked.has(ids.shopOpen)).toBe(false);
   });
 
   test("trang quán: món/suất hiện, món hết/ẩn và suất chứa chúng bị mờ; 360px", async ({ page }) => {

@@ -1,3 +1,4 @@
+import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -11,9 +12,11 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ id: string }> };
 
+const loadShopMenu = cache((id: string) => getKhachShopMenu(id));
+
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { id } = await params;
-  const menu = await getKhachShopMenu(id);
+  const menu = await loadShopMenu(id);
   return { title: menu ? `${menu.shop.name} - ${APP_NAME}` : APP_NAME };
 }
 
@@ -25,7 +28,7 @@ function unavailableLabel(dish: { isHidden: boolean }) {
 
 export default async function KhachShopPage({ params }: Params) {
   const { id } = await params;
-  const menu = await getKhachShopMenu(id);
+  const menu = await loadShopMenu(id);
   if (!menu) notFound();
   const { shop, dishes, setMeals, isAcceptingOrders } = menu;
   const theme = getShopTheme(shop.theme);

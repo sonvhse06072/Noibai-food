@@ -196,6 +196,7 @@ model Order {
   notifications Notification[]
 
   @@index([shopId, status])
+  @@index([shopId, createdAt])
   @@index([shopMealId])
   @@index([shopMealId, phoneNormalized, status])
   @@index([deliveryPointId])

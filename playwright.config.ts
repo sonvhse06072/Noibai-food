@@ -41,7 +41,9 @@ export default defineConfig({
     ? undefined
     : {
         command: "npm run dev -- --hostname 127.0.0.1 --port 3000",
-        url: baseURL,
+        // Readiness probe on a page that does not need the database ("/" lists
+        // shops and fails until migrations ran or when DATABASE_URL is unset).
+        url: `${baseURL}/dang-nhap`,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
       },

@@ -9,8 +9,20 @@ export function homePathForRole(role: Role): string {
   return role === Role.ADMIN ? ADMIN_PATH : SELLER_PATH;
 }
 
+/**
+ * Public customer page of one shop: `/quan/<shopId>`. Shop ids are cuids
+ * (lowercase letters/digits, 25 chars, start with "c"), which never clash with
+ * the seller's own routes under /quan (Vietnamese slugs such as "mon", "don").
+ */
+const CUSTOMER_SHOP_PATH = /^\/quan\/c[a-z0-9]{20,40}\/?$/;
+
+export function isCustomerShopPath(pathname: string): boolean {
+  return CUSTOMER_SHOP_PATH.test(pathname);
+}
+
 /** Section of the site that needs a given role, or null for public paths. */
 export function requiredRoleForPath(pathname: string): Role | null {
+  if (isCustomerShopPath(pathname)) return null;
   const isUnder = (base: string) =>
     pathname === base || pathname.startsWith(`${base}/`);
   if (isUnder(ADMIN_PATH)) return Role.ADMIN;

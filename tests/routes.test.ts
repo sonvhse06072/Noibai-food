@@ -8,7 +8,7 @@ import {
 describe("auth routes", () => {
   it("maps roles to their home path", () => {
     expect(homePathForRole("ADMIN")).toBe("/admin");
-    expect(homePathForRole("SELLER")).toBe("/quan");
+    expect(homePathForRole("SELLER")).toBe("/quan/mon");
   });
 
   it("requires a role only under /admin and /quan", () => {

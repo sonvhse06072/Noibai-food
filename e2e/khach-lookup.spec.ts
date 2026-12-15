@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import { MealType, PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
 import { getVnDate } from "../src/lib/time";
+import { markLookupWindowStart } from "./lookup-window";
 
 function assertNoPhoneInUrl(url: string, phone?: string) {
   const parsed = new URL(url);
@@ -16,6 +17,11 @@ function assertNoPhoneInUrl(url: string, phone?: string) {
     }
   }
 }
+
+// Báo cho spec dùng chung giới hạn IP (khach-amend) biết thời điểm lượt tra cứu cuối.
+test.afterAll(() => {
+  markLookupWindowStart();
+});
 
 test.describe("khách tra cứu đơn (giao diện và kiểm tra đầu vào)", () => {
   test("360px, nút >=44px, để trống hoặc khoảng trắng báo lỗi tiếng Việt và không đưa số lên URL", async ({

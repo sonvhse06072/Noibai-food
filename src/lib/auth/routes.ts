@@ -3,10 +3,12 @@ import { Role } from "@prisma/client";
 export const LOGIN_PATH = "/dang-nhap";
 export const ADMIN_PATH = "/admin";
 export const SELLER_PATH = "/quan";
+/** Trang đầu của quán (`/quan` chỉ chuyển tiếp sang đây); đăng nhập đi thẳng, tránh redirect hai bước. */
+export const SELLER_HOME_PATH = "/quan/mon";
 
 /** Where a signed-in account of this role lands (and is sent back to when it strays). */
 export function homePathForRole(role: Role): string {
-  return role === Role.ADMIN ? ADMIN_PATH : SELLER_PATH;
+  return role === Role.ADMIN ? ADMIN_PATH : SELLER_HOME_PATH;
 }
 
 /**

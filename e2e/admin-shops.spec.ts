@@ -100,6 +100,23 @@ test.describe("admin quản lý quán (cần database)", () => {
     await prisma.$disconnect();
   });
 
+  test("360px: thanh nav admin một hàng cuộn ngang, tab đang chọn trong màn hình", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const admin = await createAccount(Role.ADMIN);
+    await login(page, admin.username);
+    await page.goto("/admin/muc-gia");
+    const tabs = page.getByTestId("admin-nav-tabs");
+    const box = await tabs.boundingBox();
+    expect(box!.height).toBeLessThanOrEqual(60);
+    const active = page.getByRole("link", { name: "Mức giá" });
+    await expect(active).toHaveAttribute("aria-current", "page");
+    const a = await active.boundingBox();
+    expect(a!.height).toBeGreaterThanOrEqual(44);
+    expect(a!.x).toBeGreaterThanOrEqual(0);
+    expect(a!.x + a!.width).toBeLessThanOrEqual(360);
+    await assertNoHorizontalOverflow(page);
+  });
+
   test("chỉ ADMIN truy cập /admin/quan và /admin/quan/them", async ({ page }) => {
     const seller = await createAccount(Role.SELLER);
     await login(page, seller.username);

@@ -13,7 +13,7 @@ import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
 import { publishShopEvent } from "./events";
-import { CUSTOM_PREFIX } from "./custom-item";
+import { CUSTOM_PREFIX, formatPortionsAndItems } from "./custom-item";
 
 /**
  * Đặt đơn của khách. Mọi kiểm tra và mọi lần ghi nằm trong một transaction,
@@ -566,7 +566,7 @@ async function placeInTx(
   const addedVnd = assertVnd(
     priced.items.reduce((sum, item) => sum + item.unitPriceVnd * item.quantity, 0),
   );
-  const portions = priced.items.reduce((sum, item) => sum + item.quantity, 0);
+  const ordered = formatPortionsAndItems(priced.items);
 
   const existing = await tx.order.findFirst({
     where: {
@@ -642,7 +642,7 @@ async function placeInTx(
       orderId: order.id,
       type: merged ? NOTIFICATION_ORDER_MERGED : NOTIFICATION_ORDER_NEW,
       title: merged ? `Đơn ${order.code} được đặt thêm` : `Đơn mới ${order.code}`,
-      body: `${customerName} đặt ${portions} suất (${addedVnd.toLocaleString("vi-VN")} đ).`,
+      body: `${customerName} đặt ${ordered} (${addedVnd.toLocaleString("vi-VN")} đ).`,
     },
   });
 

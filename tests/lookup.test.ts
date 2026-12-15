@@ -117,8 +117,8 @@ describe("lookupOrdersByPhone", () => {
     });
     expect(r.ok && r.orders[0].totalVnd).toBe(95000);
     expect(r.ok && r.orders[0].items).toEqual([
-      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm", custom: false, retail: false, canIncrease: true },
-      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null, custom: false, retail: false, canIncrease: true },
+      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm", custom: false, retail: false, canIncrease: true, noIncreaseReason: null },
+      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null, custom: false, retail: false, canIncrease: true, noIncreaseReason: null },
     ]);
     expect(r.ok && r.orders[0].priceTiers).toEqual([]);
   });
@@ -199,6 +199,13 @@ describe("lookupOrdersByPhone", () => {
       ["i3", true, false, false],
       ["i4", true, false, false],
       ["i5", false, false, false],
+    ]);
+    expect(r.ok && r.orders[0].items.map((i) => i.noIncreaseReason)).toEqual([
+      null,
+      "RETAIL_PRICE_CHANGED",
+      "RETAIL_PRICE_CHANGED",
+      "RETAIL_PRICE_CHANGED",
+      "SALE_MODE_RETIRED",
     ]);
   });
 

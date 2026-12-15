@@ -136,4 +136,25 @@ describe("OrderCard unseen derivation", () => {
     // Chỉ một con số tiền (tổng đơn), không có giá từng món/suất.
     expect(html.match(/\d[\d.]*\s*(đ|₫)/g)).toHaveLength(1);
   });
+  it("dòng món lẻ: '3 × Trà đá — 5.000 đ', tổng dòng bên phải, kèm ghi chú; đủ 3 dòng", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          items: [
+            { id: "a", ordererName: "Lan", itemName: "Cơm gà", quantity: 1, note: null },
+            { id: "b", ordererName: "Lan", itemName: "Trà đá", quantity: 3, unitPriceVnd: 5000, retail: true, note: "ít đá" },
+            { id: "c", ordererName: "Lan", itemName: "Chả", quantity: 2, unitPriceVnd: 12000, retail: true, note: null },
+          ],
+        })}
+      />,
+    );
+    expect(html.match(/data-testid="order-item"/g)).toHaveLength(3);
+    expect(html).toContain("3 × Trà đá — 5.000 đ");
+    expect(html).toContain("2 × Chả — 12.000 đ");
+    expect(html).toContain("15.000 đ");
+    expect(html).toContain("24.000 đ");
+    expect(html).toContain("Ghi chú: ít đá");
+    expect(html).not.toContain("đ/suất");
+    expect(html).not.toContain("đ/món");
+  });
 });

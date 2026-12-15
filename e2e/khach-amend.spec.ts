@@ -23,6 +23,7 @@ const prisma = hasDb ? new PrismaClient() : null;
 const tag = randomBytes(4).toString("hex");
 const phone = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
 const customPhone = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
+const retailPhone = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
 
 let shopId = "";
 let username = "";
@@ -196,6 +197,7 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
       await prisma.account.deleteMany({ where: { username } });
       await prisma.loginAttempt.deleteMany({ where: { identifier: username } });
     }
+    if (shopId) await prisma.dish.deleteMany({ where: { shopId } });
     if (shopId) await prisma.shop.deleteMany({ where: { id: shopId } });
     await prisma.deliveryPoint.deleteMany({ where: { id: { in: [pointA, pointB].filter(Boolean) } } });
     await prisma.$disconnect();
@@ -481,5 +483,103 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
       unitPriceVnd: 35000,
     });
     expect(saved.lastChangeSummary).toContain("40.000 đ → 35.000 đ");
+  });
+
+  test("dòng món lẻ: tăng, giảm, sửa ghi chú; quán đổi giá thì không tăng được và hiện thông báo; 360px", async ({
+    page,
+  }) => {
+    const db = prisma!;
+    const tea = await db.dish.create({
+      data: { shopId, name: `Trà đá ${tag}`, priceVnd: null, unitPriceVnd: 5000 },
+    });
+    // Quẩy: khách đặt lúc 5.000 đ, sau đó quán đổi giá lên 7.000 đ.
+    const quay = await db.dish.create({
+      data: { shopId, name: `Quẩy ${tag}`, priceVnd: null, unitPriceVnd: 7000 },
+    });
+    const now = Date.now();
+    const order = await db.order.create({
+      data: {
+        code: orderCode("M"),
+        shopId,
+        shopMealId: mealId,
+        deliveryPointId: pointA,
+        phoneNormalized: retailPhone,
+        totalVnd: 45000 + 2 * 5000 + 2 * 5000,
+        createdAt: new Date(now - 3_000),
+        items: {
+          create: [
+            { ordererName: "Hà", itemName: `Bún chả ${tag}`, unitPriceVnd: 45000, quantity: 1, createdAt: new Date(now - 3_000) },
+            { ordererName: "Hà", itemName: tea.name, dishId: tea.id, kind: "RETAIL", unitPriceVnd: 5000, quantity: 2, note: `Ít đá ${tag}`, createdAt: new Date(now - 2_000) },
+            { ordererName: "Hà", itemName: quay.name, dishId: quay.id, kind: "RETAIL", unitPriceVnd: 5000, quantity: 2, createdAt: new Date(now - 1_000) },
+          ],
+        },
+      },
+      select: { id: true, code: true },
+    });
+
+    // Tra cứu (1 lượt) + lưu (1 lượt).
+    await page.goto("/tra-cuu");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Số điện thoại").fill(retailPhone);
+    await page.getByRole("button", { name: "Tra cứu" }).click();
+    const card = lookupCard(page, order.code);
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "Sửa đơn" }).click();
+    const form = card.getByTestId("order-edit-form");
+    const lines = form.getByTestId("edit-line");
+    const set = lines.nth(0);
+    const teaLine = lines.nth(1);
+    const quayLine = lines.nth(2);
+
+    // Dòng suất giữ cách hiện cũ; dòng món lẻ theo đơn giá, không ghi /suất hay /món.
+    await expect(set).toContainText("45.000 đ/suất");
+    await expect(teaLine).toContainText(`2 × ${tea.name} — 5.000 đ`);
+    await expect(teaLine.getByTestId("edit-line-total")).toHaveText("10.000 đ");
+    await expect(teaLine).not.toContainText("đ/món");
+    await expect(teaLine).not.toContainText("đ/suất");
+    await expect(teaLine.getByRole("button", { name: "Bỏ món" })).toBeVisible();
+    await expect(teaLine.getByText("Số món")).toBeVisible();
+
+    // Quẩy: quán đã đổi giá -> nút + tắt, có thông báo; giá vẫn là giá đã chụp.
+    await expect(quayLine).toContainText(`2 × ${quay.name} — 5.000 đ`);
+    await expect(quayLine.getByRole("button", { name: `Tăng món ${quay.name}` })).toBeDisabled();
+    await expect(quayLine.getByTestId("edit-no-increase")).toHaveText("Giá món đã đổi, vui lòng đặt thêm đơn mới");
+
+    // Tăng trà đá 2 → 4, giảm quẩy 2 → 1, sửa ghi chú trà đá.
+    const teaPlus = teaLine.getByRole("button", { name: `Tăng món ${tea.name}` });
+    const quayMinus = quayLine.getByRole("button", { name: `Giảm món ${quay.name}` });
+    for (const el of [
+      teaPlus,
+      teaLine.getByRole("button", { name: `Giảm món ${tea.name}` }),
+      teaLine.getByRole("button", { name: "Bỏ món" }),
+      quayMinus,
+      teaLine.getByLabel("Ghi chú"),
+    ]) {
+      await expectTapTarget(el);
+    }
+    await teaPlus.click();
+    await teaPlus.click();
+    await quayMinus.click();
+    await teaLine.getByLabel("Ghi chú").fill(`Nhiều đá ${tag}`);
+    await expect(teaLine).toContainText(`4 × ${tea.name} — 5.000 đ`);
+    await expect(teaLine.getByTestId("edit-line-total")).toHaveText("20.000 đ");
+    await expect(quayLine.getByTestId("edit-line-total")).toHaveText("5.000 đ");
+    await expect(form.getByTestId("edit-total")).toHaveText("Tổng mới: 70.000 đ");
+    await expectNoHorizontalScroll(page);
+    await form.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page.getByTestId("order-change-notice")).toContainText(order.code);
+    await expect(card.getByTestId("lookup-total")).toContainText("70.000");
+    const items = card.getByTestId("lookup-item");
+    await expect(items.nth(1).getByTestId("lookup-item-retail")).toContainText(`4 × ${tea.name} — 5.000 đ`);
+    await expect(items.nth(1).getByTestId("lookup-item-note")).toHaveText(`Ghi chú: Nhiều đá ${tag}`);
+    await expect(items.nth(2).getByTestId("lookup-item-retail")).toContainText(`1 × ${quay.name} — 5.000 đ`);
+    await expectNoHorizontalScroll(page);
+
+    const saved = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
+    expect(saved.totalVnd).toBe(70000);
+    expect(saved.items.find((i) => i.dishId === tea.id)).toMatchObject({ quantity: 4, unitPriceVnd: 5000, note: `Nhiều đá ${tag}` });
+    expect(saved.items.find((i) => i.dishId === quay.id)).toMatchObject({ quantity: 1, unitPriceVnd: 5000 });
+    expect(saved.lastChangeSummary).toContain("2 → 4 món");
+    expect(saved.lastChangeSummary).toContain("2 → 1 món");
   });
 });

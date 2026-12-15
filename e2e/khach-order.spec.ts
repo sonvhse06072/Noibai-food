@@ -410,9 +410,24 @@ test.describe("khách đặt đơn (cần database)", () => {
     await expect(page.getByRole("heading", { name: "Món đã chọn" })).toBeVisible();
     await expect(page.getByTestId("order-portions")).toHaveText("6 món");
     await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    // Tóm tắt (bước nhập và bước xác nhận): "2 × Trà đá — 5.000 đ", tổng dòng bên phải.
+    const expectRetailSummary = async () => {
+      const summary = page.getByTestId("order-summary");
+      const teaLine = summary.locator(`li[data-order-line="item:${ids.traDa}"]`);
+      await expect(teaLine.getByTestId("order-line-retail")).toHaveText(`2 × Trà đá ${tag} — 5.000 đ`);
+      await expect(teaLine).toContainText("10.000 đ");
+      await expect(summary.locator(`li[data-order-line="item:${ids.bunCha}"]`).getByTestId("order-line-retail")).toHaveText(
+        `3 × Bún chả ${tag} — 45.000 đ`,
+      );
+      await expect(summary).not.toContainText("/món");
+      await expect(summary).not.toContainText(`Trà đá ${tag} × 2`);
+    };
+    await expectRetailSummary();
+    await expectNoHorizontalScroll(page);
     const phone = newPhone();
     await fillAndConfirm(page, phone, "Khách bún chả", ids.pointA);
     await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    await expectRetailSummary();
     await expectNoHorizontalScroll(page);
     const submit = page.getByRole("button", { name: "Đặt đơn" });
     await expectTouchHeight(submit);

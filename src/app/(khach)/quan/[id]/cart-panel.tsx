@@ -14,7 +14,7 @@ import {
   type CartLine,
   type CartSaleMode,
 } from "@/lib/khach/cart";
-import { formatPriceVnd } from "@/lib/quan/format";
+import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
 import { QuantityStepper } from "./quantity-stepper";
 import { useCart } from "./use-cart";
 
@@ -69,12 +69,18 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
                 data-quantity={line.quantity}
                 className="min-w-0 rounded-xl border border-stone-200 bg-white p-2"
               >
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <p className="min-w-0 break-words text-sm font-semibold text-stone-900">{name}</p>
-                  <p className="shrink-0 text-sm text-stone-700">
-                    {formatPriceVnd(line.unitPriceVnd)}/{u}
+                {line.kind === "item" ? (
+                  <p data-testid="cart-line-retail" className="min-w-0 break-words text-sm font-semibold text-stone-900">
+                    {formatRetailLine(line.quantity, name, line.unitPriceVnd)}
                   </p>
-                </div>
+                ) : (
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <p className="min-w-0 break-words text-sm font-semibold text-stone-900">{name}</p>
+                    <p className="shrink-0 text-sm text-stone-700">
+                      {formatPriceVnd(line.unitPriceVnd)}/{u}
+                    </p>
+                  </div>
+                )}
                 {line.note ? (
                   <p data-testid="cart-line-note" className="mt-0.5 break-words text-sm text-stone-700">
                     Ghi chú: {line.note}

@@ -945,6 +945,18 @@ describe("dòng món lẻ (kind RETAIL) khi sửa đơn", () => {
     }
   });
 
+  it("nội dung thay đổi: dòng món lẻ ghi 'món', dòng suất vẫn ghi 'suất'", async () => {
+    const state = seedRetail("COMBO");
+    const r = await amendOrder(
+      { ...base, items: [{ itemId: "i1", quantity: 3 }, { itemId: "i2", quantity: 2 }] },
+      deps(state),
+    );
+    expect(r).toMatchObject({ ok: true });
+    const summary = state.orders[0].lastChangeSummary ?? "";
+    expect(summary).toMatch(/Cá kho[^;]*: 2 → 3 món/);
+    expect(summary).toMatch(/Suất thịt kho[^;]*: 1 → 2 suất/);
+  });
+
   it("món lẻ hết, bị ẩn hoặc đã xóa: tăng bị từ chối kèm tên món", async () => {
     for (const change of [{ isAvailable: false }, { isHidden: true }]) {
       const state = seedRetail();

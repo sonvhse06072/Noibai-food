@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import type { LookupResult } from "@/lib/khach/lookup";
+import { formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
 import { lookupOrdersAction, type LookupFormState } from "./actions";
 import { OrderActions } from "./order-actions";
 
@@ -80,8 +81,22 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 <ul className="text-sm text-stone-800">
                   {o.items.map((i, idx) => (
                     <li key={idx} data-testid="lookup-item" className="break-words">
-                      {i.quantity} × {i.name}
-                      {i.ordererName ? <span className="text-stone-600"> — {i.ordererName}</span> : null}
+                      {i.retail ? (
+                        <span className="flex items-start justify-between gap-2">
+                          <span data-testid="lookup-item-retail" className="min-w-0">
+                            {formatRetailLine(i.quantity, i.name, i.unitPriceVnd)}
+                            {i.ordererName ? <span className="text-stone-600"> · {i.ordererName}</span> : null}
+                          </span>
+                          <span data-testid="lookup-item-total" className="shrink-0 font-semibold">
+                            {vnd(lineTotalVnd(i.quantity, i.unitPriceVnd))}
+                          </span>
+                        </span>
+                      ) : (
+                        <>
+                          {i.quantity} × {i.name}
+                          {i.ordererName ? <span className="text-stone-600"> — {i.ordererName}</span> : null}
+                        </>
+                      )}
                       {i.note ? (
                         <span data-testid="lookup-item-note" className="block text-xs text-stone-600">
                           Ghi chú: {i.note}

@@ -65,3 +65,26 @@ export function isRetiredLine(
 ): boolean {
   return saleMode === "ITEM" && !isRetailItem(item);
 }
+
+/** Đơn vị đếm của một dòng đơn: món lẻ đếm "món", còn lại đếm "suất". */
+export function itemUnit(item: Pick<OrderItemRef, "kind">): "món" | "suất" {
+  return isRetailItem(item) ? "món" : "suất";
+}
+
+/**
+ * Số lượng đặt theo đơn vị cho thông báo: chỉ suất "N suất", chỉ món lẻ "N món",
+ * có cả hai "A suất, B món".
+ */
+export function formatPortionsAndItems(
+  items: ReadonlyArray<{ kind?: "RETAIL" | null; quantity: number }>,
+): string {
+  let sets = 0;
+  let retail = 0;
+  for (const i of items) {
+    if (isRetailItem(i)) retail += i.quantity;
+    else sets += i.quantity;
+  }
+  if (retail === 0) return `${sets} suất`;
+  if (sets === 0) return `${retail} món`;
+  return `${sets} suất, ${retail} món`;
+}

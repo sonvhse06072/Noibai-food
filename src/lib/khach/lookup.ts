@@ -40,7 +40,15 @@ export interface LookupOrderItem {
    * so với giá đã chụp. Giảm/bỏ/sửa ghi chú vẫn được.
    */
   canIncrease: boolean;
+  /**
+   * Lý do không tăng được (null khi tăng được): SALE_MODE_RETIRED (dòng thuộc kiểu
+   * bán quán không còn dùng), RETAIL_PRICE_CHANGED (quán đổi/bỏ đơn giá món lẻ),
+   * LEGACY_CUSTOM (suất tự chọn kiểu cũ).
+   */
+  noIncreaseReason: LookupNoIncreaseReason | null;
 }
+
+export type LookupNoIncreaseReason = "SALE_MODE_RETIRED" | "RETAIL_PRICE_CHANGED" | "LEGACY_CUSTOM";
 
 export interface LookupPriceTier {
   id: string;
@@ -162,6 +170,13 @@ export async function lookupOrdersByPhone(
         const retail = isRetailItem(ref);
         const retailPriceChanged =
           retail && (i.dish?.unitPriceVnd ?? null) !== i.unitPriceVnd;
+        const noIncreaseReason: LookupNoIncreaseReason | null = isRetiredLine(r.shop.saleMode, ref)
+          ? "SALE_MODE_RETIRED"
+          : retailPriceChanged
+            ? "RETAIL_PRICE_CHANGED"
+            : isLegacyCustomItem(ref)
+              ? "LEGACY_CUSTOM"
+              : null;
         return {
           id: i.id,
           name: i.itemName,
@@ -171,10 +186,8 @@ export async function lookupOrdersByPhone(
           note: i.note ?? null,
           custom: isCustomItem(ref),
           retail,
-          canIncrease:
-            !isLegacyCustomItem(ref) &&
-            !isRetiredLine(r.shop.saleMode, ref) &&
-            !retailPriceChanged,
+          canIncrease: noIncreaseReason === null,
+          noIncreaseReason,
         };
       }),
       priceTiers: (r.shop.priceTiers ?? []).map((t) => ({ id: t.id, priceVnd: t.priceVnd })),

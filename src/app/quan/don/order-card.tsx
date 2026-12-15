@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { formatPriceVnd } from "@/lib/quan/format";
+import { formatPriceVnd, formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
 import { advanceOrderStatusAction, markOrderSeenAction } from "./actions";
 
 export interface OrderCardData {
@@ -23,7 +23,16 @@ export interface OrderCardData {
   updatedAt: string;
   portions: number;
   totalVnd: number;
-  items: { id: string; ordererName: string; itemName: string; quantity: number; note: string | null }[];
+  items: {
+    id: string;
+    ordererName: string;
+    itemName: string;
+    quantity: number;
+    /** Giá đã chụp lúc đặt; dùng cho dòng món lẻ. */
+    unitPriceVnd?: number;
+    retail?: boolean;
+    note: string | null;
+  }[];
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -182,9 +191,28 @@ export function OrderCard({ order }: { order: OrderCardData }) {
           </a>
           <ul className="space-y-1" data-testid="order-items">
             {order.items.map((item) => (
-              <li key={item.id} data-testid="order-item" className="break-words text-sm text-stone-800">
-                <span className="font-semibold">{item.quantity} ×</span> {item.itemName}
-                <span className="text-stone-600"> — {item.ordererName}</span>
+              <li
+                key={item.id}
+                data-testid="order-item"
+                data-retail={item.retail ? "true" : "false"}
+                className="break-words text-sm text-stone-800"
+              >
+                {item.retail && item.unitPriceVnd !== undefined ? (
+                  <span className="flex items-start justify-between gap-2">
+                    <span data-testid="order-item-retail" className="min-w-0">
+                      {formatRetailLine(item.quantity, item.itemName, item.unitPriceVnd)}
+                      <span className="text-stone-600"> · {item.ordererName}</span>
+                    </span>
+                    <span data-testid="order-item-total" className="shrink-0 font-semibold">
+                      {formatPriceVnd(lineTotalVnd(item.quantity, item.unitPriceVnd))}
+                    </span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="font-semibold">{item.quantity} ×</span> {item.itemName}
+                    <span className="text-stone-600"> — {item.ordererName}</span>
+                  </>
+                )}
                 {item.note ? (
                   <span
                     data-testid="order-item-note"

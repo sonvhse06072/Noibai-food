@@ -69,6 +69,7 @@ const prisma = hasDb ? new PrismaClient() : null;
 const tag = randomBytes(4).toString("hex");
 const phoneA = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
 const phoneB = phoneA.slice(0, 9) + ((Number(phoneA[9]) + 1) % 10);
+const phoneC = `08${String(randomInt(0, 100_000_000)).padStart(8, "0")}`;
 let shopId = "";
 let pointId = "";
 let todayShopMealId = "";
@@ -125,6 +126,28 @@ test.describe("khách tra cứu đơn (cần database)", () => {
         },
       },
     });
+    // Đơn có món lẻ; quán đổi giá quẩy 5.000 → 7.000 đ sau khi khách đặt.
+    const quay = await db.dish.create({
+      data: { shopId, name: `Quẩy ${tag}`, priceVnd: null, unitPriceVnd: 7000 },
+    });
+    await db.order.create({
+      data: {
+        code: `M${tag}`.toUpperCase().slice(0, 8).padEnd(8, "X"),
+        shopId,
+        shopMealId: todayShopMealId,
+        deliveryPointId: pointId,
+        phoneNormalized: phoneC,
+        status: "NEW",
+        totalVnd: 3 * 45000 + 2 * 5000 + 5000,
+        items: {
+          create: [
+            { ordererName: "Hà", itemName: `Bún chả ${tag}`, unitPriceVnd: 45000, quantity: 3, createdAt: new Date(now - 3000) },
+            { ordererName: "Hà", itemName: `Trà đá ${tag}`, unitPriceVnd: 5000, quantity: 2, kind: "RETAIL", note: `Ít đá ${tag}`, createdAt: new Date(now - 2000) },
+            { ordererName: "Hà", itemName: `Quẩy ${tag}`, unitPriceVnd: 5000, quantity: 1, kind: "RETAIL", dishId: quay.id, createdAt: new Date(now - 1000) },
+          ],
+        },
+      },
+    });
     await db.order.create({
       data: {
         code: `Y${tag}`.toUpperCase().slice(0, 8).padEnd(8, "Z"),
@@ -143,6 +166,7 @@ test.describe("khách tra cứu đơn (cần database)", () => {
     if (!prisma) return;
     await prisma.order.deleteMany({ where: { shopId } });
     await prisma.shopMeal.deleteMany({ where: { shopId } });
+    await prisma.dish.deleteMany({ where: { shopId } });
     await prisma.shop.deleteMany({ where: { id: shopId } });
     await prisma.deliveryPoint.deleteMany({ where: { id: pointId } });
     await prisma.$disconnect();
@@ -191,5 +215,38 @@ test.describe("khách tra cứu đơn (cần database)", () => {
     await expect(page.getByTestId("lookup-empty")).toBeVisible();
     await expect(page.getByTestId("lookup-order")).toHaveCount(0);
     assertNoPhoneInUrl(page.url(), phoneB);
+  });
+
+  test("dòng món lẻ hiện '2 × Trà đá — 5.000 đ' kèm tổng dòng; quán đổi giá thì vẫn hiện giá đã chụp; 360px", async ({
+    page,
+  }) => {
+    await page.goto("/tra-cuu");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Số điện thoại").fill(phoneC);
+    await page.getByRole("button", { name: "Tra cứu" }).click();
+    const order = page.getByTestId("lookup-order");
+    await expect(order).toHaveCount(1);
+    const items = order.getByTestId("lookup-item");
+    await expect(items).toHaveCount(3);
+    await expect(items.nth(0)).toContainText(`3 × Bún chả ${tag}`);
+    await expect(items.nth(0).getByTestId("lookup-item-retail")).toHaveCount(0);
+    await expect(items.nth(1).getByTestId("lookup-item-retail")).toContainText(`2 × Trà đá ${tag} — 5.000 đ`);
+    await expect(items.nth(1).getByTestId("lookup-item-total")).toHaveText("10.000 đ");
+    await expect(items.nth(1).getByTestId("lookup-item-note")).toHaveText(`Ghi chú: Ít đá ${tag}`);
+    // Quẩy: giá đã chụp 5.000 đ, không phải giá mới 7.000 đ.
+    await expect(items.nth(2).getByTestId("lookup-item-retail")).toContainText(`1 × Quẩy ${tag} — 5.000 đ`);
+    await expect(items.nth(2).getByTestId("lookup-item-total")).toHaveText("5.000 đ");
+    await expect(order).not.toContainText("7.000");
+    await expect(order).not.toContainText("đ/món");
+    await expect(page.getByTestId("lookup-total")).toHaveText(/^Tổng: 150\.000\s*đ$/);
+    const { sw, cw } = await page.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth,
+    }));
+    expect(sw).toBeLessThanOrEqual(cw);
+    for (const el of [order.getByRole("button", { name: "Sửa đơn" }), order.getByRole("button", { name: "Hủy đơn" })]) {
+      const box = await el.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
   });
 });

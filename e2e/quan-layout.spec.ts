@@ -9,6 +9,7 @@ const prisma = hasDb ? new PrismaClient() : null;
 let accountId = "";
 let shopId = "";
 let username = "";
+let dishId = "";
 
 test.describe("layout /quan (cần database)", () => {
   test.skip(!hasDb, "DATABASE_URL chưa được đặt");
@@ -31,10 +32,16 @@ test.describe("layout /quan (cần database)", () => {
       },
     });
     accountId = acc.id;
+    // Tên dài để kiểm tra card không đẩy trang cuộn ngang ở 360px.
+    const dish = await prisma.dish.create({
+      data: { shopId, name: `Cơm sườn nướng mật ong kèm trứng ốp la ${id}`, unitPriceVnd: 45000 },
+    });
+    dishId = dish.id;
   });
 
   test.afterAll(async () => {
     if (!prisma) return;
+    await prisma.dish.deleteMany({ where: { id: dishId } });
     await prisma.account.deleteMany({ where: { id: accountId } });
     await prisma.shop.deleteMany({ where: { id: shopId } });
     await prisma.loginAttempt.deleteMany({ where: { identifier: username } });
@@ -59,6 +66,22 @@ test.describe("layout /quan (cần database)", () => {
       const box = await el.boundingBox();
       expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
+
+    // Card món hàng ngang: 3 nút cùng một hàng, mỗi nút ≥44px cao.
+    const dishCard = page.locator(`li[data-dish-id="${dishId}"]`);
+    const buttons = [
+      dishCard.getByRole("button", { name: "Báo hết" }),
+      dishCard.getByRole("link", { name: "Sửa" }),
+      dishCard.getByRole("button", { name: "Ẩn món" }),
+    ];
+    const boxes = await Promise.all(buttons.map((el) => el.boundingBox()));
+    for (const box of boxes) {
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(Math.abs(box!.y - boxes[0]!.y)).toBeLessThanOrEqual(1);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+    }
+    expect((await dishCard.boundingBox())?.height ?? 999).toBeLessThanOrEqual(200);
 
     await donTab.click();
     await expect(page).toHaveURL(/\/quan\/don$/);

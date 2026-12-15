@@ -64,7 +64,7 @@ export default async function SellerMenuPage({
           </p>
         </div>
       ) : (
-        <ul aria-label="Danh sách món" className="grid grid-cols-2 gap-3">
+        <ul aria-label="Danh sách món" className="space-y-2">
           {dishes.map((dish) => (
             <DishCard
               key={dish.id}

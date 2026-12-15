@@ -441,6 +441,17 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(section).toBeVisible();
     await expect(section.getByText("Quán chưa chọn mức giá nào.")).toHaveCount(0);
 
+    // Thứ tự heading liên tục (không nhảy cấp), và nút "Bỏ loại …" ≥ 44×44.
+    const levels = await page.locator("main h1, main h2, main h3, main h4, main h5, main h6").evaluateAll(
+      (els) => els.map((el) => Number(el.tagName.slice(1))),
+    );
+    for (let i = 1; i < levels.length; i++) expect(levels[i] - levels[i - 1]).toBeLessThanOrEqual(1);
+    for (const btn of await page.getByRole("button", { name: /^Bỏ loại / }).all()) {
+      const box = await btn.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+
     for (const name of ["Mặn", "Rau"]) {
       await page.getByLabel("Tên nhóm mới").fill(name);
       await page.getByRole("button", { name: "Thêm nhóm" }).click();

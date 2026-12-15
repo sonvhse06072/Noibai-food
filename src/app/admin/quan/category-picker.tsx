@@ -128,7 +128,7 @@ export function CategoryPicker({ options, initial, error }: CategoryPickerProps)
                 type="button"
                 onClick={() => remove(name)}
                 aria-label={`Bỏ loại ${name}`}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-amber-800 hover:bg-amber-100"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-amber-800 hover:bg-amber-100"
               >
                 <span aria-hidden="true">×</span>
               </button>

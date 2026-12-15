@@ -104,6 +104,7 @@ test.describe("admin quản lý quán (cần database)", () => {
     await page.setViewportSize({ width: 360, height: 740 });
     const admin = await createAccount(Role.ADMIN);
     await login(page, admin.username);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
     await page.goto("/admin/muc-gia");
     const tabs = page.getByTestId("admin-nav-tabs");
     const box = await tabs.boundingBox();

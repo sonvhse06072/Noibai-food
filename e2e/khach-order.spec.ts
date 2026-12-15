@@ -439,6 +439,9 @@ test.describe("khách đặt đơn (cần database)", () => {
     const code = (await page.getByTestId("order-code").textContent())?.trim() ?? "";
     expect(code).toMatch(/^[A-Z0-9]{8}$/);
     await expect(page.getByTestId("order-done-total")).toHaveText(priceText(expected));
+    const lookup = page.getByTestId("order-done").getByRole("link", { name: "Tra cứu đơn" });
+    await expect(lookup).toHaveAttribute("href", "/tra-cuu");
+    await expectTouchHeight(lookup);
     await expectNoHorizontalScroll(page);
     // Thành công thì giỏ được xóa.
     expect(await storedCart(page, ids.shopOpen)).toBeNull();

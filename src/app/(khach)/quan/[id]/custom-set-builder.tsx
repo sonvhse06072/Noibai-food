@@ -39,7 +39,7 @@ export function CustomSetBuilder({
   dishes: BuilderDish[];
   priceTiers: BuilderPriceTier[];
 }) {
-  const { cart, add } = useCart(shopId);
+  const { cart, add } = useCart(shopId, "COMBO");
   const uid = useId();
   const noteId = `${uid}-note`;
   const [picked, setPicked] = useState<string[]>([]);

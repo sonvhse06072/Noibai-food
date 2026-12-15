@@ -41,6 +41,22 @@ describe("màn đặt đơn: phần thuần", () => {
     ]);
   });
 
+  it("món lẻ gửi dishId, số lượng và ghi chú (không gửi giá, tên)", () => {
+    let cart = emptyCart();
+    cart = addToCart(cart, { kind: "item", dishId: "bunCha", name: "Bún chả", unitPriceVnd: 45000 }, 3).cart;
+    cart = addToCart(
+      cart,
+      { kind: "item", dishId: "traDa", name: "Trà đá", unitPriceVnd: 5000, note: "Ít đá" },
+      2,
+    ).cart;
+    cart = addToCart(cart, { kind: "set", setMealId: "s1", name: "Suất 1", unitPriceVnd: 40000 }, 1).cart;
+    expect(cartToOrderLines(cart)).toEqual([
+      { dishId: "bunCha", quantity: 3 },
+      { dishId: "traDa", quantity: 2, note: "Ít đá" },
+      { setMealId: "s1", quantity: 1 },
+    ]);
+  });
+
   it("thông báo món hết kèm tên món", () => {
     expect(unavailableItemsMessage(["Gà luộc", "Suất canh"])).toContain("Gà luộc, Suất canh");
     expect(unavailableItemsMessage([])).toMatch(/hết/);

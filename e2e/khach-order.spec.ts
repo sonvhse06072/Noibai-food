@@ -29,6 +29,13 @@ const ids = {
   pointA: "",
   pointB: "",
   pointHidden: "",
+  shopItem: "",
+  bunCha: "",
+  traDa: "",
+  quay: "",
+  shopCombo: "",
+  comboSet: "",
+  comboTea: "",
 };
 const names = {
   egg: `Trứng rán ${tag}`,
@@ -218,6 +225,10 @@ test.describe("khách đặt đơn (cần database)", () => {
     ids.shopOpen = await shop("open", "Quán đặt");
     ids.shopNotOpened = await shop("not", "Quán chưa mở");
     ids.shopClosed = await shop("closed", "Quán đã đóng");
+    ids.shopItem = (
+      await db.shop.create({ data: { slug: `e2e-order-item-${tag}`, name: `Quán bún ${tag}`, saleMode: "ITEM" } })
+    ).id;
+    ids.shopCombo = await shop("combo", "Quán cơm gà");
 
     const now = Date.now();
     const serviceDate = new Date(`${getVnDate()}T00:00:00.000Z`);
@@ -233,6 +244,18 @@ test.describe("khách đặt đơn (cần database)", () => {
         },
       })
     ).id;
+    for (const shopId of [ids.shopItem, ids.shopCombo]) {
+      await db.shopMeal.create({
+        data: {
+          shopId,
+          serviceDate,
+          mealType: MealType.LUNCH,
+          openAt: new Date(now - 60_000),
+          closeAt: new Date(now + 2 * 60 * 60_000),
+          isOpen: true,
+        },
+      });
+    }
     await db.shopMeal.create({
       data: {
         shopId: ids.shopClosed,
@@ -265,6 +288,14 @@ test.describe("khách đặt đơn (cần database)", () => {
     const closedDish = await dish(ids.shopClosed, `Bún ${tag}`, 25000);
     ids.setClosed = await setMeal(ids.shopClosed, `Suất bún ${tag}`, 25000, [closedDish]);
     await dish(ids.shopNotOpened, `Phở ${tag}`, 35000);
+    const retail = async (shopId: string, name: string, unitPriceVnd: number | null) =>
+      (await db.dish.create({ data: { shopId, name, unitPriceVnd } })).id;
+    ids.bunCha = await retail(ids.shopItem, `Bún chả ${tag}`, 45000);
+    ids.traDa = await retail(ids.shopItem, `Trà đá ${tag}`, 5000);
+    ids.quay = await retail(ids.shopItem, `Quẩy ${tag}`, 5000);
+    const chicken = await retail(ids.shopCombo, `Cơm gà ${tag}`, null);
+    ids.comboTea = await retail(ids.shopCombo, `Trà đá ${tag}`, 5000);
+    ids.comboSet = await setMeal(ids.shopCombo, `Suất gà ${tag}`, 40000, [chicken]);
 
     const point = async (name: string, sortOrder: number, isHidden = false) =>
       (await db.deliveryPoint.create({ data: { name, sortOrder, isHidden } })).id;
@@ -275,7 +306,9 @@ test.describe("khách đặt đơn (cần database)", () => {
 
   test.afterAll(async () => {
     if (!prisma) return;
-    const shopIds = [ids.shopOpen, ids.shopNotOpened, ids.shopClosed].filter(Boolean);
+    const shopIds = [ids.shopOpen, ids.shopNotOpened, ids.shopClosed, ids.shopItem, ids.shopCombo].filter(
+      Boolean,
+    );
     await prisma.order.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
@@ -352,6 +385,73 @@ test.describe("khách đặt đơn (cần database)", () => {
     expect(order?.phoneNormalized).toBe(phone);
     expect(order?.items).toHaveLength(3);
     expect(order?.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0)).toBe(expected);
+  });
+
+  async function addRetail(page: Page, dishId: string, quantity: number) {
+    const card = page.locator(`li[data-retail-dish-id="${dishId}"]`);
+    for (let i = 0; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(card.getByText(`Đã thêm ${quantity} món vào giỏ.`)).toBeVisible();
+  }
+
+  test("quán món lẻ: 3 bún chả 45k + 2 trà đá 5k + 1 quẩy 5k, đặt đơn, tổng 150.000 đ; 360px", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopItem}`);
+    await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
+    await expect(page.getByTestId("custom-set")).toHaveCount(0);
+    await addRetail(page, ids.bunCha, 3);
+    await addRetail(page, ids.traDa, 2);
+    await addRetail(page, ids.quay, 1);
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(150000));
+
+    await page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" }).click();
+    await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopItem}/dat-don$`));
+    await expect(page.getByRole("heading", { name: "Món đã chọn" })).toBeVisible();
+    await expect(page.getByTestId("order-portions")).toHaveText("6 món");
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    const phone = newPhone();
+    await fillAndConfirm(page, phone, "Khách bún chả", ids.pointA);
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    await expectNoHorizontalScroll(page);
+    const submit = page.getByRole("button", { name: "Đặt đơn" });
+    await expectTouchHeight(submit);
+    await submit.click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(150000));
+    expect(await storedCart(page, ids.shopItem)).toBeNull();
+
+    const order = await prisma!.order.findFirst({ where: { phoneNormalized: phone }, include: { items: true } });
+    expect(order?.shopId).toBe(ids.shopItem);
+    expect(order?.totalVnd).toBe(150000);
+    expect(order?.items).toHaveLength(3);
+    expect(order?.items.every((i) => i.kind === "RETAIL")).toBe(true);
+    const qty = Object.fromEntries(order!.items.map((i) => [i.dishId, i.quantity]));
+    expect(qty).toEqual({ [ids.bunCha]: 3, [ids.traDa]: 2, [ids.quay]: 1 });
+  });
+
+  test("quán suất: 1 suất 40k + 2 trà đá (mục Món lẻ / đồ uống) đặt đơn, tổng 50.000 đ", async ({ page }) => {
+    await page.goto(`/quan/${ids.shopCombo}`);
+    await expect(page.getByRole("heading", { name: "Món lẻ / đồ uống" })).toBeVisible();
+    const card = page.locator(`li[data-set-meal-id="${ids.comboSet}"]`);
+    await card.getByRole("button", { name: "Thêm một suất" }).click();
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await addRetail(page, ids.comboTea, 2);
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(50000));
+
+    await page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(50000));
+    const phone = newPhone();
+    await fillAndConfirm(page, phone, "Khách cơm gà", ids.pointA);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(50000));
+
+    const order = await prisma!.order.findFirst({ where: { phoneNormalized: phone }, include: { items: true } });
+    expect(order?.totalVnd).toBe(50000);
+    const tea = order?.items.find((i) => i.dishId === ids.comboTea);
+    expect(tea).toMatchObject({ kind: "RETAIL", quantity: 2, unitPriceVnd: 5000 });
+    expect(order?.items.find((i) => i.setMealId === ids.comboSet)).toMatchObject({ quantity: 1, unitPriceVnd: 40000 });
   });
 
   test("màn xác nhận hiện ghi chú từng suất, không hiện giá món lẻ; ghi chú được lưu vào đơn", async ({

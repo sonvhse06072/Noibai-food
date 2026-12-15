@@ -7,6 +7,7 @@ export function QuantityStepper({
   max,
   onChange,
   label,
+  unit = "suất",
 }: {
   value: number;
   min: number;
@@ -14,6 +15,8 @@ export function QuantityStepper({
   onChange: (value: number) => void;
   /** Tên cho trình đọc màn hình, vd "Số suất Suất rang". */
   label: string;
+  /** Đơn vị cho nhãn nút, vd "suất" hoặc "món". */
+  unit?: string;
 }) {
   const btn =
     "inline-flex h-11 min-h-[44px] w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-white text-xl font-bold text-stone-900 hover:bg-stone-100 disabled:opacity-40";
@@ -22,7 +25,7 @@ export function QuantityStepper({
       <button
         type="button"
         className={btn}
-        aria-label="Bớt một suất"
+        aria-label={`Bớt một ${unit}`}
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
       >
@@ -38,7 +41,7 @@ export function QuantityStepper({
       <button
         type="button"
         className={btn}
-        aria-label="Thêm một suất"
+        aria-label={`Thêm một ${unit}`}
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
       >

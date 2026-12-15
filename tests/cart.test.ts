@@ -4,12 +4,16 @@ import {
   CART_STORAGE_VERSION,
   addToCart,
   cartPortions,
+  cartLineName,
   cartStorageKey,
   cartTotalVnd,
+  cartUnit,
   customSetPriceVnd,
   emptyCart,
+  isLineAllowed,
   lineKey,
   loadCart,
+  loadCartForMode,
   NOTE_MAX,
   parseCart,
   remainingPortions,
@@ -299,5 +303,118 @@ describe("localStorage", () => {
     const storage = memoryStorage();
     expect(saveCart("../evil", add(emptyCart(), setA, 1), storage)).toBe(false);
     expect(storage.data.size).toBe(0);
+  });
+});
+
+describe("món lẻ và kiểu bán", () => {
+  const bunCha: CartItem = { kind: "item", dishId: "bunCha", name: "Bún chả", unitPriceVnd: 45000 };
+  const traDa: CartItem = { kind: "item", dishId: "traDa", name: "Trà đá", unitPriceVnd: 5000 };
+  const quay: CartItem = { kind: "item", dishId: "quay", name: "Quẩy", unitPriceVnd: 5000 };
+
+  it("3 bún chả 45k + 2 trà đá 5k + 1 quẩy 5k = 150.000 đ; món giống hệt gộp dòng", () => {
+    let cart = add(emptyCart(), bunCha, 2);
+    cart = add(cart, traDa, 2);
+    cart = add(cart, quay, 1);
+    cart = add(cart, bunCha, 1);
+    expect(cart.lines.map(lineKey)).toEqual(["item:bunCha", "item:traDa", "item:quay"]);
+    expect(cart.lines.map((l) => l.quantity)).toEqual([3, 2, 1]);
+    expect(cartPortions(cart)).toBe(6);
+    expect(cartTotalVnd(cart)).toBe(150000);
+    expect(cartLineName(cart.lines[0])).toBe("Bún chả");
+  });
+
+  it("ghi chú từng món: khác ghi chú là dòng riêng", () => {
+    let cart = add(emptyCart(), { ...bunCha, note: " Ít bún " }, 1);
+    cart = add(cart, bunCha, 1);
+    expect(cart.lines.map(lineKey)).toEqual(["item:bunCha#Ít bún", "item:bunCha"]);
+  });
+
+  it("COMBO: 1 suất 40k + 2 trà đá = 50.000 đ; tên dòng tự chọn có tiền tố", () => {
+    let cart = add(emptyCart(), { ...setA, unitPriceVnd: 40000 }, 1);
+    cart = add(cart, traDa, 2);
+    expect(cartTotalVnd(cart)).toBe(50000);
+    expect(cartLineName(add(emptyCart(), custom, 1).lines[0])).toBe("Suất tự chọn: Cơm, Rau");
+  });
+
+  it("món lẻ sai dữ liệu bị bỏ khi đọc", () => {
+    const cart = parseCart({
+      lines: [
+        { ...bunCha, dishId: "../x", quantity: 1 },
+        { ...bunCha, name: "", quantity: 1 },
+        { ...bunCha, unitPriceVnd: -5, quantity: 1 },
+        { ...traDa, quantity: 2 },
+      ],
+    });
+    expect(cart.lines.map(lineKey)).toEqual(["item:traDa"]);
+  });
+
+  it("quán ITEM chỉ nhận dòng món lẻ; COMBO nhận mọi dòng; đơn vị đếm", () => {
+    expect(isLineAllowed({ kind: "item" }, "ITEM")).toBe(true);
+    expect(isLineAllowed({ kind: "set" }, "ITEM")).toBe(false);
+    expect(isLineAllowed({ kind: "custom" }, "ITEM")).toBe(false);
+    for (const kind of ["item", "set", "custom"] as const) {
+      expect(isLineAllowed({ kind }, "COMBO")).toBe(true);
+    }
+    expect(cartUnit("ITEM")).toBe("món");
+    expect(cartUnit("COMBO")).toBe("suất");
+  });
+
+  it("giỏ lưu kèm kiểu bán; đọc đúng kiểu bán thì giữ nguyên", () => {
+    const storage = memoryStorage();
+    const cart = add(emptyCart(), bunCha, 3);
+    saveCart("shop1", cart, storage, "ITEM");
+    expect(JSON.parse(storage.data.get("cart:shop1")!)).toMatchObject({ v: CART_STORAGE_VERSION, mode: "ITEM" });
+    expect(loadCartForMode("shop1", "ITEM", storage)).toEqual({ cart, cleared: false });
+    // Mặc định lưu là COMBO.
+    saveCart("shop2", cart, storage);
+    expect(JSON.parse(storage.data.get("cart:shop2")!).mode).toBe("COMBO");
+  });
+
+  it("đổi kiểu bán: giỏ cũ bị xóa khỏi storage và báo cleared", () => {
+    const storage = memoryStorage();
+    saveCart("shop1", add(emptyCart(), bunCha, 1), storage, "ITEM");
+    expect(loadCartForMode("shop1", "COMBO", storage)).toEqual({ cart: emptyCart(), cleared: true });
+    expect(storage.data.has("cart:shop1")).toBe(false);
+    // Đọc lại lần sau: không còn gì, không báo nữa.
+    expect(loadCartForMode("shop1", "COMBO", storage)).toEqual({ cart: emptyCart(), cleared: false });
+
+    saveCart("shop2", add(emptyCart(), setA, 2), storage, "COMBO");
+    expect(loadCartForMode("shop2", "ITEM", storage)).toEqual({ cart: emptyCart(), cleared: true });
+    expect(storage.data.has("cart:shop2")).toBe(false);
+  });
+
+  it("giỏ lưu trước khi có kiểu bán (không có mode) coi là COMBO", () => {
+    const old = JSON.stringify({ v: CART_STORAGE_VERSION, lines: [{ ...setA, quantity: 2 }] });
+    const combo = loadCartForMode("shop1", "COMBO", memoryStorage({ "cart:shop1": old }));
+    expect(combo.cleared).toBe(false);
+    expect(combo.cart.lines.map(lineKey)).toEqual(["set:setA"]);
+
+    const storage = memoryStorage({ "cart:shop1": old });
+    expect(loadCartForMode("shop1", "ITEM", storage)).toEqual({ cart: emptyCart(), cleared: true });
+    expect(storage.data.has("cart:shop1")).toBe(false);
+  });
+
+  it("giỏ ITEM bị sửa tay có dòng suất: xóa và báo", () => {
+    const storage = memoryStorage({
+      "cart:shop1": JSON.stringify({
+        v: CART_STORAGE_VERSION,
+        mode: "ITEM",
+        lines: [
+          { ...bunCha, quantity: 1 },
+          { ...setA, quantity: 1 },
+        ],
+      }),
+    });
+    expect(loadCartForMode("shop1", "ITEM", storage)).toEqual({ cart: emptyCart(), cleared: true });
+  });
+
+  it("giỏ rỗng, hỏng hoặc không có storage: không báo", () => {
+    expect(loadCartForMode("shop1", "ITEM", memoryStorage())).toEqual({ cart: emptyCart(), cleared: false });
+    expect(loadCartForMode("shop1", "ITEM", memoryStorage({ "cart:shop1": "{hỏng" }))).toEqual({
+      cart: emptyCart(),
+      cleared: false,
+    });
+    expect(loadCartForMode("shop1", "ITEM", null)).toEqual({ cart: emptyCart(), cleared: false });
+    expect(loadCartForMode("../x", "ITEM", memoryStorage())).toEqual({ cart: emptyCart(), cleared: false });
   });
 });

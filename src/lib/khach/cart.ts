@@ -14,9 +14,10 @@ const NAME_MAX = 200;
 export const NOTE_MAX = 200;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /**
- * Phiên bản định dạng lưu. 2: có mức giá (priceTierId) và ghi chú. Giỏ lưu với
- * phiên bản khác bị bỏ khi đọc (giỏ cũ có suất tự chọn không mức giá sẽ bị từ
- * chối lúc đặt đơn).
+ * Phiên bản định dạng lưu. 2: có mức giá (priceTierId) và ghi chú; trường `mode`
+ * (kiểu bán của quán lúc lưu) thêm sau, giỏ thiếu `mode` là giỏ COMBO (trước khi
+ * có món lẻ). Giỏ lưu với phiên bản khác bị bỏ khi đọc (giỏ cũ có suất tự chọn
+ * không mức giá sẽ bị từ chối lúc đặt đơn).
  */
 export const CART_STORAGE_VERSION = 2;
 
@@ -44,14 +45,39 @@ export interface CartCustomLine {
   note?: string;
 }
 
-export type CartLine = CartSetLine | CartCustomLine;
+/** Món lẻ (món có đơn giá); giá = đơn giá món (server tính lại). */
+export interface CartItemLine {
+  kind: "item";
+  dishId: string;
+  name: string;
+  unitPriceVnd: number;
+  quantity: number;
+  /** Ghi chú của món (đã trim, không rỗng). */
+  note?: string;
+}
+
+export type CartLine = CartSetLine | CartCustomLine | CartItemLine;
+
+/**
+ * Kiểu bán của quán (khớp enum SaleMode): ITEM chỉ bán món lẻ; COMBO bán suất
+ * mẫu, suất tự chọn và món lẻ có đơn giá.
+ */
+export type CartSaleMode = "ITEM" | "COMBO";
+
+/** Kiểu dòng giỏ được phép theo kiểu bán. */
+export function isLineAllowed(line: Pick<CartLine, "kind">, mode: CartSaleMode): boolean {
+  return mode === "COMBO" || line.kind === "item";
+}
 
 export interface Cart {
   lines: CartLine[];
 }
 
 /** Dòng chưa có số lượng, dùng khi thêm vào giỏ. */
-export type CartItem = Omit<CartSetLine, "quantity"> | Omit<CartCustomLine, "quantity">;
+export type CartItem =
+  | Omit<CartSetLine, "quantity">
+  | Omit<CartCustomLine, "quantity">
+  | Omit<CartItemLine, "quantity">;
 
 export type AddResult = { ok: true; cart: Cart } | { ok: false; cart: Cart; reason: "LIMIT" | "INVALID" };
 
@@ -75,9 +101,22 @@ export function lineKey(line: CartItem): string {
   let key =
     line.kind === "set"
       ? `set:${line.setMealId}`
-      : `custom:${line.dishIds.join(",")}${line.priceTierId ? `@${line.priceTierId}` : ""}`;
+      : line.kind === "item"
+        ? `item:${line.dishId}`
+        : `custom:${line.dishIds.join(",")}${line.priceTierId ? `@${line.priceTierId}` : ""}`;
   if (line.note) key += `#${line.note}`;
   return key;
+}
+
+/** Tên dòng để hiện trong giỏ và màn đặt đơn. */
+export function cartLineName(line: CartLine): string {
+  if (line.kind === "custom") return `Suất tự chọn: ${line.dishNames.join(", ")}`;
+  return line.name;
+}
+
+/** Đơn vị đếm của giỏ: quán món lẻ đếm "món", quán suất đếm "suất". */
+export function cartUnit(mode: CartSaleMode): string {
+  return mode === "ITEM" ? "món" : "suất";
 }
 
 export function cartPortions(cart: Cart): number {
@@ -146,6 +185,10 @@ export function normalizeItem(raw: unknown): CartItem | null {
       unitPriceVnd: r.unitPriceVnd,
       ...note,
     };
+  }
+  if (r.kind === "item") {
+    if (!isId(r.dishId) || !isName(r.name)) return null;
+    return { kind: "item", dishId: r.dishId, name: r.name, unitPriceVnd: r.unitPriceVnd, ...note };
   }
   if (r.kind === "custom") {
     const ids = r.dishIds;
@@ -235,6 +278,23 @@ function defaultStorage(): CartStorage | null {
   }
 }
 
+function readStored(
+  shopId: string,
+  storage: CartStorage,
+): { cart: Cart; mode: CartSaleMode } | null {
+  const key = cartStorageKey(shopId);
+  const text = storage.getItem(key);
+  if (!text) return null;
+  const data: unknown = JSON.parse(text);
+  if (!data || typeof data !== "object" || (data as { v?: unknown }).v !== CART_STORAGE_VERSION) {
+    storage.removeItem(key);
+    return null;
+  }
+  const rawMode = (data as { mode?: unknown }).mode;
+  const mode: CartSaleMode = rawMode === "ITEM" ? "ITEM" : "COMBO";
+  return { cart: parseCart(data), mode };
+}
+
 /**
  * Đọc giỏ của quán; dữ liệu hỏng hoặc không đọc được thì trả giỏ rỗng. Giỏ lưu
  * bằng phiên bản cũ (khác CART_STORAGE_VERSION) bị bỏ và xóa khỏi storage.
@@ -242,31 +302,58 @@ function defaultStorage(): CartStorage | null {
 export function loadCart(shopId: string, storage: CartStorage | null = defaultStorage()): Cart {
   if (!storage || !isValidShopId(shopId)) return emptyCart();
   try {
-    const key = cartStorageKey(shopId);
-    const text = storage.getItem(key);
-    if (!text) return emptyCart();
-    const data: unknown = JSON.parse(text);
-    if (!data || typeof data !== "object" || (data as { v?: unknown }).v !== CART_STORAGE_VERSION) {
-      storage.removeItem(key);
-      return emptyCart();
-    }
-    return parseCart(data);
+    return readStored(shopId, storage)?.cart ?? emptyCart();
   } catch {
     return emptyCart();
   }
 }
 
-/** Ghi giỏ; giỏ rỗng thì xóa khóa. Trả về false nếu không ghi được. */
+export interface ModeCartResult {
+  cart: Cart;
+  /** true khi giỏ cũ có món bị xóa vì quán đã đổi kiểu bán. */
+  cleared: boolean;
+}
+
+/**
+ * Đọc giỏ của quán đang bán theo `mode`. Giỏ lưu với kiểu bán khác (quán vừa đổi
+ * kiểu bán) bị xóa khỏi storage và báo `cleared` để trang hiện thông báo. Dòng
+ * không hợp kiểu bán (vd suất trong giỏ quán ITEM) cũng bị bỏ.
+ */
+export function loadCartForMode(
+  shopId: string,
+  mode: CartSaleMode,
+  storage: CartStorage | null = defaultStorage(),
+): ModeCartResult {
+  if (!storage || !isValidShopId(shopId)) return { cart: emptyCart(), cleared: false };
+  try {
+    const stored = readStored(shopId, storage);
+    if (!stored) return { cart: emptyCart(), cleared: false };
+    const lines = stored.cart.lines.filter((l) => isLineAllowed(l, mode));
+    if (stored.mode !== mode || lines.length !== stored.cart.lines.length) {
+      storage.removeItem(cartStorageKey(shopId));
+      return { cart: emptyCart(), cleared: stored.cart.lines.length > 0 };
+    }
+    return { cart: stored.cart, cleared: false };
+  } catch {
+    return { cart: emptyCart(), cleared: false };
+  }
+}
+
+/**
+ * Ghi giỏ kèm kiểu bán của quán (mặc định COMBO); giỏ rỗng thì xóa khóa. Trả về
+ * false nếu không ghi được.
+ */
 export function saveCart(
   shopId: string,
   cart: Cart,
   storage: CartStorage | null = defaultStorage(),
+  mode: CartSaleMode = "COMBO",
 ): boolean {
   if (!storage || !isValidShopId(shopId)) return false;
   try {
     const key = cartStorageKey(shopId);
     if (cart.lines.length === 0) storage.removeItem(key);
-    else storage.setItem(key, JSON.stringify({ v: CART_STORAGE_VERSION, lines: cart.lines }));
+    else storage.setItem(key, JSON.stringify({ v: CART_STORAGE_VERSION, mode, lines: cart.lines }));
     return true;
   } catch {
     return false;

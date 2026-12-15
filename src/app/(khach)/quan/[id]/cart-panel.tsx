@@ -3,25 +3,42 @@
 import Link from "next/link";
 import {
   CART_MAX_PORTIONS,
+  cartLineName,
   cartPortions,
   cartTotalVnd,
+  cartUnit,
   lineKey,
   lineTotalVnd,
   removeLine,
   setLineQuantity,
   type CartLine,
+  type CartSaleMode,
 } from "@/lib/khach/cart";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { QuantityStepper } from "./quantity-stepper";
 import { useCart } from "./use-cart";
 
-function lineName(line: CartLine): string {
-  return line.kind === "set" ? line.name : `Suất tự chọn: ${line.dishNames.join(", ")}`;
+/** Thông báo giỏ cũ bị xóa vì quán đổi kiểu bán (dùng cả ở màn đặt đơn). */
+export function CartClearedNotice() {
+  return (
+    <p
+      role="status"
+      data-testid="cart-cleared"
+      className="rounded-xl border border-amber-400 bg-amber-100 p-3 text-sm font-semibold text-stone-900"
+    >
+      Quán vừa đổi cách bán nên giỏ cũ đã được xóa. Vui lòng chọn lại món.
+    </p>
+  );
+}
+
+function lineUnit(line: CartLine): string {
+  return line.kind === "item" ? "món" : "suất";
 }
 
 /** Giỏ của quán đang xem, kèm tổng tiền. Giá chỉ để xem; server tính lại khi đặt. */
-export function CartPanel({ shopId }: { shopId: string }) {
-  const { cart, update } = useCart(shopId);
+export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode }) {
+  const { cart, cleared, update } = useCart(shopId, mode);
+  const unit = cartUnit(mode);
   const portions = cartPortions(cart);
   const total = cartTotalVnd(cart);
 
@@ -35,13 +52,15 @@ export function CartPanel({ shopId }: { shopId: string }) {
       <h2 id="khach-gio" className="text-lg font-bold text-stone-900">
         Giỏ hàng
       </h2>
+      {cleared ? <CartClearedNotice /> : null}
       {cart.lines.length === 0 ? (
         <p className="text-sm text-stone-600">Giỏ đang trống.</p>
       ) : (
         <ul aria-label="Giỏ hàng" className="space-y-2">
           {cart.lines.map((line) => {
             const key = lineKey(line);
-            const name = lineName(line);
+            const name = cartLineName(line);
+            const u = lineUnit(line);
             const othersMax = CART_MAX_PORTIONS - (portions - line.quantity);
             return (
               <li
@@ -53,7 +72,7 @@ export function CartPanel({ shopId }: { shopId: string }) {
                 <div className="flex min-w-0 items-start justify-between gap-2">
                   <p className="min-w-0 break-words text-sm font-semibold text-stone-900">{name}</p>
                   <p className="shrink-0 text-sm text-stone-700">
-                    {formatPriceVnd(line.unitPriceVnd)}/suất
+                    {formatPriceVnd(line.unitPriceVnd)}/{u}
                   </p>
                 </div>
                 {line.note ? (
@@ -67,7 +86,8 @@ export function CartPanel({ shopId }: { shopId: string }) {
                     min={1}
                     max={othersMax}
                     onChange={(v) => update((c) => setLineQuantity(c, key, v))}
-                    label={`Số suất ${name}`}
+                    label={`Số ${u} ${name}`}
+                    unit={u}
                   />
                   <p className="shrink-0 text-base font-semibold text-amber-800">
                     {formatPriceVnd(lineTotalVnd(line))}
@@ -87,7 +107,9 @@ export function CartPanel({ shopId }: { shopId: string }) {
         </ul>
       )}
       <p className="flex items-center justify-between gap-2 border-t border-amber-200 pt-2 text-base font-bold text-stone-900">
-        <span data-testid="cart-portions">{portions} suất</span>
+        <span data-testid="cart-portions">
+          {portions} {unit}
+        </span>
         <span>
           Tổng: <span data-testid="cart-total">{formatPriceVnd(total)}</span>
         </span>
@@ -101,7 +123,7 @@ export function CartPanel({ shopId }: { shopId: string }) {
         </Link>
       ) : null}
       <p className="text-xs text-stone-600">
-        Tối đa {CART_MAX_PORTIONS} suất mỗi lần đặt. Giá sẽ được tính lại khi gửi đơn.
+        Tối đa {CART_MAX_PORTIONS} {unit} mỗi lần đặt. Giá sẽ được tính lại khi gửi đơn.
       </p>
     </section>
   );

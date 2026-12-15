@@ -68,7 +68,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const db = requirePrisma();
     ids.shopOpen = (
       await db.shop.create({
-        data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`,
+        data: { slug: `e2e-kh-a-${tag}`, name: `Quán khách A ${tag}`, saleMode: "COMBO",
           address: `12 Phố Test ${tag}`,
           phone: "0901 234 567",
           dishCategories: {

@@ -325,6 +325,7 @@ describe("listKhachShops", () => {
     const db = fakeDb({
       shops: [
         shop("a", {
+          saleMode: "ITEM",
           address: "1 A",
           phone: "090",
           dishCategories: [{ category: { name: "Cơm" } }],
@@ -349,6 +350,7 @@ describe("listKhachShops", () => {
     expect(list[0]).toMatchObject({
       address: "1 A",
       phone: "090",
+      saleMode: "ITEM",
       categories: ["Cơm"],
       soldLast7Days: 2,
       isAcceptingOrders: true,

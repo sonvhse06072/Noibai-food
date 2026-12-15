@@ -157,4 +157,26 @@ describe("OrderCard unseen derivation", () => {
     expect(html).not.toContain("đ/suất");
     expect(html).not.toContain("đ/món");
   });
+  it("tóm tắt số lượng: chỉ món lẻ ghi 'món', trộn ghi 'suất, món', chỉ suất ghi 'suất'", () => {
+    const retail = (id: string, quantity: number) => ({
+      id, ordererName: "Lan", itemName: "Món", quantity, unitPriceVnd: 5000, retail: true, note: null,
+    });
+    const only = renderToStaticMarkup(
+      <OrderCard order={sampleCard({ items: [retail("a", 3), retail("b", 2), retail("c", 1)] })} />,
+    );
+    expect(only).toContain("6 món");
+    expect(only).not.toContain("suất");
+    const mixed = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          items: [
+            { id: "a", ordererName: "Lan", itemName: "Cơm gà", quantity: 2, note: null },
+            retail("b", 3),
+          ],
+        })}
+      />,
+    );
+    expect(mixed).toContain("2 suất, 3 món");
+    expect(renderToStaticMarkup(<OrderCard order={sampleCard()} />)).toContain("1 suất");
+  });
 });

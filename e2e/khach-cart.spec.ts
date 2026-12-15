@@ -19,6 +19,7 @@ const ids = {
   setA: "",
   setA2: "",
   setB: "",
+  soldOutB: "",
   tier35: "",
   // Quán món lẻ (ITEM).
   shopItem: "",
@@ -34,6 +35,9 @@ const ids = {
   comboTea: "",
   comboSet: "",
   comboTier: "",
+  // Quán giống dữ liệu seed "Bún Phở Sân Bay" (món lẻ).
+  shopBunPho: "",
+  bunPhoBunCha: "",
   // Quán dùng để đổi kiểu bán.
   shopSwitch: "",
   switchSet: "",
@@ -95,6 +99,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await db.setMeal.update({ where: { id: ids.setA }, data: { imageUrl: SET_IMAGE } });
     ids.setA2 = await setMeal(ids.shopA, "Suất canh", 20000, [ids.rice, ids.soup]);
     const dishB = await dish(ids.shopB, "Bún", 25000);
+    ids.soldOutB = await dish(ids.shopB, "Chả hết", 20000, false);
     ids.setB = await setMeal(ids.shopB, "Suất bún", 25000, [dishB]);
 
     const priced = async (shopId: string, name: string, unitPriceVnd: number | null, isAvailable = true) =>
@@ -122,6 +127,28 @@ test.describe("giỏ hàng của khách (cần database)", () => {
       })
     ).id;
 
+    // Giống quán seed "Bún Phở Sân Bay" (prisma/seed.ts): cùng tên, mô tả, món, đơn giá.
+    ids.shopBunPho = (
+      await db.shop.create({
+        data: {
+          slug: `e2e-cart-bunpho-${tag}`,
+          name: "Bún Phở Sân Bay",
+          description: "Bún bò, phở bò, bún chả nóng hổi phục vụ trưa và tối.",
+          saleMode: "ITEM",
+        },
+      })
+    ).id;
+    for (const [i, d] of [
+      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", unitPriceVnd: 50_000 },
+      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", unitPriceVnd: 45_000 },
+      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", unitPriceVnd: 45_000 },
+      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", unitPriceVnd: 5_000 },
+      { name: "Trà đá", description: "Một cốc trà đá.", unitPriceVnd: 5_000 },
+    ].entries()) {
+      const id = (await db.dish.create({ data: { shopId: ids.shopBunPho, sortOrder: i, ...d } })).id;
+      if (d.name === "Bún chả Hà Nội") ids.bunPhoBunCha = id;
+    }
+
     ids.shopSwitch = (await db.shop.create({ data: { slug: `e2e-cart-switch-${tag}`, name: `Quán đổi ${tag}`, saleMode: "COMBO" } })).id;
     ids.switchDish = await priced(ids.shopSwitch, "Phở bò", 50000);
     const switchRice = await priced(ids.shopSwitch, "Cơm rang", null);
@@ -131,7 +158,9 @@ test.describe("giỏ hàng của khách (cần database)", () => {
   test.afterAll(async () => {
     if (!prisma) return;
     await prisma.shop.deleteMany({
-      where: { id: { in: [ids.shopA, ids.shopB, ids.shopItem, ids.shopCombo, ids.shopSwitch].filter(Boolean) } },
+      where: {
+        id: { in: [ids.shopA, ids.shopB, ids.shopItem, ids.shopCombo, ids.shopBunPho, ids.shopSwitch].filter(Boolean) },
+      },
     });
     await prisma.$disconnect();
   });
@@ -144,6 +173,12 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(builder(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Thêm suất vào giỏ" })).toHaveCount(0);
     await expect(page.locator("[data-builder-dish-id]")).toHaveCount(0);
+    // Quán suất chưa có mức giá vẫn giữ mục "Món trong suất"; món hết bị mờ.
+    const setDishes = page.getByRole("list", { name: "Món trong suất", exact: true });
+    await expect(setDishes).toContainText(`Bún ${tag}`);
+    await expect(setDishes).not.toContainText(/\d\s*đ/);
+    await expect(setDishes.locator(`li[data-dish-id="${ids.soldOutB}"]`)).toHaveAttribute("data-orderable", "false");
+    await expect(setDishes.locator(`li[data-dish-id="${ids.soldOutB}"]`)).toContainText("Hết món");
 
     const cardB = setCard(page, ids.setB);
     // Số lượng mặc định 1: bấm "Thêm vào giỏ" ngay là thêm 1 suất.
@@ -168,7 +203,8 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     page,
   }) => {
     await page.goto(`/quan/${ids.shopA}`);
-    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    // Giỏ trống thì không hiện khối giỏ (trang ngắn hơn).
+    await expect(cart(page)).toHaveCount(0);
 
     const cardA = setCard(page, ids.setA);
     const plus = cardA.getByRole("button", { name: "Thêm một suất" });
@@ -224,7 +260,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
 
     // Quán khác có giỏ riêng.
     await page.goto(`/quan/${ids.shopB}`);
-    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    await expect(cart(page)).toHaveCount(0);
     const cardB = setCard(page, ids.setB);
     await cardB.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(25000));
@@ -258,10 +294,12 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     // Suất không có ảnh vẫn có ô thay thế (chữ cái đầu), không có thẻ img.
     await expect(setCard(page, ids.setA2).getByRole("img")).toHaveCount(0);
 
-    // Món chưa có đơn giá (chỉ dùng trong suất) không hiện giá.
-    const dishes = page.getByRole("list", { name: "Món trong suất", exact: true });
-    await expect(dishes).toContainText(`Cơm trắng ${tag}`);
-    await expect(dishes).not.toContainText(/\d\s*đ/);
+    // Quán có khối tự chọn suất: không có mục "Món trong suất" (món đã hiện trong khối tự chọn,
+    // không kèm giá).
+    await expect(page.getByRole("heading", { name: "Món trong suất" })).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Món trong suất", exact: true })).toHaveCount(0);
+    await expect(builder(page)).toContainText(`Cơm trắng ${tag}`);
+    await expect(builder(page).locator("fieldset")).not.toContainText(/\d\s*đ/);
 
     // Ghi chú thu gọn: chỉ có nút "+ Ghi chú"; bấm thì mở ô và có con trỏ. Tối đa 200 ký tự.
     await expect(page.locator("textarea")).toHaveCount(0);
@@ -309,7 +347,7 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await page.goto(`/quan/${ids.shopA}`);
     await page.evaluate((shopId) => localStorage.setItem(`cart:${shopId}`, "{hỏng"), ids.shopA);
     await page.reload();
-    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    await expect(cart(page)).toHaveCount(0);
 
     const cardA = setCard(page, ids.setA);
     const plus = cardA.getByRole("button", { name: "Thêm một suất" });
@@ -478,8 +516,52 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await page.goto(`/quan/${ids.shopSwitch}`);
     await expect(setCard(page, ids.switchSet)).toBeVisible();
     await expect(page.getByRole("heading", { name: "Món lẻ / đồ uống" })).toBeVisible();
-    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    await expect(cart(page)).toHaveCount(0);
     await expect(page.getByTestId("cart-cleared")).toHaveCount(0);
     await expectNoHorizontalScroll(page);
+  });
+
+  test("thanh giỏ dính đáy (quán như seed Bún Phở): ẩn khi giỏ trống, '1 món · 45.000 đ', 'Xem giỏ' cuộn tới giỏ; trang ≤ 1.344 px; 360px", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopBunPho}`);
+    await expect(page.locator("li[data-retail-dish-id]")).toHaveCount(5);
+    const bar = page.getByTestId("sticky-cart-bar");
+    // Giỏ trống: không có thanh, không có khối giỏ.
+    await expect(bar).toHaveCount(0);
+    await expect(cart(page)).toHaveCount(0);
+    // Chiều cao trang lúc tải giảm ≥ 30% so với 1.920 px.
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    expect(height).toBeLessThanOrEqual(1344);
+    // Nút "+ Ghi chú" (nằm cạnh ảnh món) vẫn ≥ 44 px.
+    const bunCard = page.locator(`li[data-retail-dish-id="${ids.bunPhoBunCha}"]`);
+    await expectTouchSize(bunCard.getByRole("button", { name: "+ Ghi chú" }));
+
+    await bunCard.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(bunCard.getByTestId("in-cart")).toHaveText("Trong giỏ: 1");
+    await expect(bar).toBeVisible();
+    await expect(bar.getByTestId("sticky-cart-summary")).toHaveText(/^1 món · 45\.000\s*đ$/);
+    // Dính đáy màn hình, không che giỏ (giỏ chưa nằm trong màn hình).
+    const barBox = (await bar.boundingBox())!;
+    expect(Math.abs(barBox.y + barBox.height - 740)).toBeLessThanOrEqual(1);
+    await expect(cart(page)).not.toBeInViewport();
+    const showCart = bar.getByRole("button", { name: "Xem giỏ" });
+    await expectTouchSize(showCart);
+    await expectNoHorizontalScroll(page);
+
+    // "Xem giỏ": khối giỏ nằm trong màn hình, thanh ẩn; "Đặt đơn" vẫn ở trong giỏ.
+    await showCart.click();
+    await expect(cart(page)).toBeInViewport();
+    await expect(bar).toHaveCount(0);
+    await expect(cart(page).getByRole("link", { name: "Đặt đơn" })).toBeVisible();
+
+    // Cuộn lên đầu: thanh hiện lại, cùng số món/tổng tiền.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(bar.getByTestId("sticky-cart-summary")).toHaveText(/^1 món · 45\.000\s*đ$/);
+
+    // Xóa hết món: giỏ trống thì thanh và khối giỏ đều ẩn.
+    await cart(page).getByRole("button", { name: `Xóa Bún chả Hà Nội` }).click();
+    await expect(cart(page)).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
   });
 });

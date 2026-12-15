@@ -218,7 +218,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     expect(onlyLocked.has(ids.shopOpen)).toBe(false);
   });
 
-  test("trang quán: món/suất hiện, món hết/ẩn và suất chứa chúng bị mờ; 360px", async ({ page }) => {
+  test("trang quán: suất hiện, suất chứa món hết/ẩn bị mờ, tự chọn chỉ có món còn bán; 360px", async ({ page }) => {
     await page.context().clearCookies();
     await page.goto(`/quan/${ids.shopOpen}`);
     await expect(page).toHaveURL(new RegExp(`/quan/${ids.shopOpen}$`));
@@ -228,20 +228,15 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const dishCard = (id: string) => page.locator(`li[data-dish-id="${id}"]`);
     const setCard = (id: string) => page.locator(`li[data-set-meal-id="${id}"]`);
 
-    await expect(dishCard(ids.dishOk).getByRole("heading", { name: `Cơm rang ${tag}` })).toBeVisible();
+    // Quán có khối tự chọn suất: không có mục "Món trong suất"; món còn bán hiện trong khối tự chọn,
+    // món hết/ẩn không hiện (xem cuối test). Mục "Món trong suất" (mờ món hết) được kiểm ở
+    // e2e/khach-cart.spec.ts với quán chưa có mức giá.
+    await expect(page.getByRole("heading", { name: "Món trong suất" })).toHaveCount(0);
+    await expect(dishCard(ids.dishOk)).toHaveCount(0);
+    const builderDish = page.locator(`[data-builder-dish-id="${ids.dishOk}"]`);
+    await expect(builderDish).toContainText(`Cơm rang ${tag}`);
     // Trang quán không hiện giá món lẻ (kể cả trong danh sách tự chọn).
-    await expect(dishCard(ids.dishOk)).not.toContainText(/30\.000\s*đ/);
-    await expect(page.locator(`[data-builder-dish-id="${ids.dishOk}"]`)).not.toContainText(/30\.000\s*đ/);
-    await expect(dishCard(ids.dishOk)).toHaveAttribute("data-orderable", "true");
-    expect(await opacity(dishCard(ids.dishOk))).toBe(1);
-
-    for (const id of [ids.dishSoldOut, ids.dishHidden]) {
-      await expect(dishCard(id)).toBeVisible();
-      await expect(dishCard(id)).toHaveAttribute("data-orderable", "false");
-      expect(await opacity(dishCard(id))).toBeLessThan(1);
-    }
-    await expect(dishCard(ids.dishSoldOut).getByText("Hết món")).toBeVisible();
-    await expect(dishCard(ids.dishHidden).getByText("Ngừng bán")).toBeVisible();
+    await expect(builderDish).not.toContainText(/30\.000\s*đ/);
 
     await expect(setCard(ids.setOk).getByRole("heading", { name: `Suất rang ${tag}` })).toBeVisible();
     await expect(setCard(ids.setOk).getByText(/45\.000\s*đ/)).toBeVisible();

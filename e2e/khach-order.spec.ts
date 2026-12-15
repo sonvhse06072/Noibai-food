@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MealType, PrismaClient } from "@prisma/client";
@@ -53,10 +53,18 @@ const names = {
   pointHidden: `Điểm ẩn ${tag}`,
 };
 const phones: string[] = [];
-const SEED_PASSWORD = "mat-khau-seed-e2e-1";
+// Mật khẩu sinh ngẫu nhiên mỗi lượt chạy, không ghi hằng số nào vào repo.
+const SEED_PASSWORD = randomBytes(18).toString("base64url");
 const seedAdmin = `e2eseed${tag}`;
 const SEED_SLUGS = ["com-nha-noi-bai", "bun-pho-san-bay", "bep-xanh-healthy"];
-let seeded = false;
+const SEED_SELLERS = ["comnha", "bunpho", "bepxanh"];
+const SEED_PRESENT_REASON = "database đã có dữ liệu mẫu, chạy trên database trống";
+/**
+ * "present": database đã có quán/tài khoản mẫu → bỏ qua, không ghi gì.
+ * "seeded": lượt này đã chạy seed (kể cả khi lỗi giữa chừng) → dọn đúng phần đã tạo.
+ */
+let seedState: "unknown" | "present" | "seeded" = "unknown";
+let seedUploadDir = "";
 let savedWindows: { mealType: MealType; startTime: string; endTime: string }[] = [];
 let snapshotted = false;
 
@@ -358,12 +366,19 @@ test.describe("khách đặt đơn (cần database)", () => {
     await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
     await prisma.knownPhone.deleteMany({ where: { phoneNormalized: { in: phones } } });
-    if (seeded) {
-      // Dữ liệu seed (quán, món) được giữ; chỉ dọn đơn thử và tài khoản quản trị tạm.
-      const seedShops = await prisma.shop.findMany({ where: { slug: { in: SEED_SLUGS } }, select: { id: true } });
-      await prisma.order.deleteMany({ where: { shopId: { in: seedShops.map((x) => x.id) } } });
-      await prisma.account.deleteMany({ where: { username: seedAdmin } });
-      await prisma.loginAttempt.deleteMany({ where: { identifier: seedAdmin } });
+    if (seedState === "seeded") {
+      // Trước khi seed đã kiểm: không có quán/tài khoản mẫu nào, nên mọi thứ dưới đây do lượt
+      // này tạo. Xóa quán kéo theo món, suất, nhóm, giới hạn, mức giá của quán, bữa.
+      // Điểm giao, loại món và mức giá chung do seed tạo được để lại.
+      const seedShopIds = (
+        await prisma.shop.findMany({ where: { slug: { in: SEED_SLUGS } }, select: { id: true } })
+      ).map((x) => x.id);
+      await prisma.order.deleteMany({ where: { shopId: { in: seedShopIds } } });
+      await prisma.shopMeal.deleteMany({ where: { shopId: { in: seedShopIds } } });
+      await prisma.account.deleteMany({ where: { username: { in: [...SEED_SELLERS, seedAdmin] } } });
+      await prisma.shop.deleteMany({ where: { id: { in: seedShopIds } } });
+      await prisma.loginAttempt.deleteMany({ where: { identifier: { in: [...SEED_SELLERS, seedAdmin] } } });
+      if (seedUploadDir) await rm(seedUploadDir, { recursive: true, force: true });
     }
     await prisma.deliveryPoint.deleteMany({
       where: { id: { in: [ids.pointA, ids.pointB, ids.pointHidden].filter(Boolean) } },
@@ -898,26 +913,39 @@ test.describe("khách đặt đơn (cần database)", () => {
     }
   });
 
-  /** Chạy seed demo hai lần (lần hai phải không lỗi) trên database e2e. */
+  /**
+   * Chạy seed demo hai lần (lần hai phải không lỗi), chỉ khi database chưa có quán hay tài
+   * khoản mẫu; nếu đã có thì bỏ qua test, không ghi gì (seed ghi đè mật khẩu, cấu hình quán).
+   */
   async function ensureSeed() {
-    if (seeded) return;
-    const uploadDir = await mkdtemp(path.join(tmpdir(), "e2e-seed-"));
-    // prisma/seed.ts dùng import.meta nên chạy bằng tsx như `npm run seed -- --demo`.
-    const run = () =>
-      execFileSync(path.resolve(__dirname, "..", "node_modules", ".bin", "tsx"), ["prisma/seed.ts", "--demo"], {
-        cwd: path.resolve(__dirname, ".."),
-        stdio: "pipe",
-        env: {
-          ...process.env,
-          ADMIN_USERNAME: seedAdmin,
-          ADMIN_PASSWORD: SEED_PASSWORD,
-          DEMO_SELLER_PASSWORD: SEED_PASSWORD,
-          UPLOAD_DIR: uploadDir,
-        },
-      });
-    seeded = true;
-    await run();
-    await run();
+    if (seedState === "unknown") {
+      const [shops, sellers] = await Promise.all([
+        prisma!.shop.count({ where: { slug: { in: SEED_SLUGS } } }),
+        prisma!.account.count({ where: { username: { in: SEED_SELLERS } } }),
+      ]);
+      if (shops > 0 || sellers > 0) {
+        seedState = "present";
+      } else {
+        seedState = "seeded";
+        seedUploadDir = await mkdtemp(path.join(tmpdir(), "e2e-seed-"));
+        // prisma/seed.ts dùng import.meta nên chạy bằng tsx như `npm run seed -- --demo`.
+        const run = () =>
+          execFileSync(path.resolve(__dirname, "..", "node_modules", ".bin", "tsx"), ["prisma/seed.ts", "--demo"], {
+            cwd: path.resolve(__dirname, ".."),
+            stdio: "pipe",
+            env: {
+              ...process.env,
+              ADMIN_USERNAME: seedAdmin,
+              ADMIN_PASSWORD: SEED_PASSWORD,
+              DEMO_SELLER_PASSWORD: SEED_PASSWORD,
+              UPLOAD_DIR: seedUploadDir,
+            },
+          });
+        run();
+        run();
+      }
+    }
+    test.skip(seedState === "present", SEED_PRESENT_REASON);
   }
 
   const seedShop = async (slug: string) => prisma!.shop.findUniqueOrThrow({ where: { slug } });

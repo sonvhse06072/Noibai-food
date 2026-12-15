@@ -32,6 +32,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     rice: `a-rice-${tag}`,
     set: `a-set-${tag}`,
     shop2: `a-shop2-${tag}`,
+    retail: `a-retail-${tag}`,
   };
   const phones: string[] = [];
   let now: Date;
@@ -78,6 +79,9 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     });
     await prisma.dish.create({
       data: { id: ids.rice, shopId: ids.shop, name: "Cơm", priceVnd: 10000 },
+    });
+    await prisma.dish.create({
+      data: { id: ids.retail, shopId: ids.shop, name: "Cá kho", priceVnd: 0, unitPriceVnd: 30000 },
     });
     await prisma.setMeal.create({
       data: {
@@ -562,6 +566,105 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
       deps,
     );
     expect(bump).toMatchObject({ ok: false, code: "TOO_MANY_PORTIONS" });
+  });
+
+  it("món lẻ: tăng được khi đúng giá; quán đổi giá thì tăng bị từ chối, giảm/xóa/ghi chú vẫn được, giữ giá đã chụp", async () => {
+    const phone = newPhone();
+    const placed = await placeOrder(
+      {
+        shopId: ids.shop,
+        customerName: "An",
+        phone,
+        deliveryPointId: ids.dp1,
+        lines: [
+          { dishId: ids.retail, quantity: 2 },
+          { setMealId: ids.set, quantity: 1 },
+        ],
+      },
+      { now: () => now },
+    );
+    if (!placed.ok) throw new Error(placed.code);
+    const items = async () =>
+      prisma.orderItem.findMany({
+        where: { orderId: placed.orderId },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+    const retailItem = (await items()).find((i) => i.kind === "RETAIL")!;
+    expect(retailItem).toMatchObject({ dishId: ids.retail, unitPriceVnd: 30000, quantity: 2 });
+    const amend = (change: { quantity: number; note?: string | null }) =>
+      amendOrder({ code: placed.code, phone, items: [{ itemId: retailItem.id, ...change }] }, deps);
+
+    expect(await amend({ quantity: 3 })).toMatchObject({ ok: true, totalVnd: 3 * 30000 + 30000 });
+
+    await prisma.dish.update({ where: { id: ids.retail }, data: { unitPriceVnd: 35000 } });
+    try {
+      expect(await amend({ quantity: 4 })).toEqual({
+        ok: false,
+        code: "RETAIL_PRICE_CHANGED",
+        message: "Giá món đã đổi, vui lòng đặt thêm đơn mới",
+      });
+      let row = await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } });
+      expect(row.totalVnd).toBe(120000);
+
+      expect(await amend({ quantity: 2, note: "ít cay" })).toMatchObject({
+        ok: true,
+        totalVnd: 2 * 30000 + 30000,
+      });
+      expect((await items()).find((i) => i.id === retailItem.id)).toMatchObject({
+        quantity: 2,
+        note: "ít cay",
+        unitPriceVnd: 30000,
+      });
+      expect(await amend({ quantity: 2, note: null })).toMatchObject({ ok: true });
+      expect(await amend({ quantity: 0 })).toMatchObject({ ok: true, totalVnd: 30000 });
+      expect((await items()).map((i) => i.kind)).toEqual([null]);
+      row = await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } });
+      expect(row.totalVnd).toBe(30000);
+    } finally {
+      await prisma.dish.update({ where: { id: ids.retail }, data: { unitPriceVnd: 30000 } });
+    }
+  });
+
+  it("quán chuyển sang bán món lẻ: dòng suất cũ không tăng được, giảm/ghi chú vẫn được; món lẻ vẫn tăng", async () => {
+    const phone = newPhone();
+    const placed = await placeOrder(
+      {
+        shopId: ids.shop,
+        customerName: "An",
+        phone,
+        deliveryPointId: ids.dp1,
+        lines: [
+          { setMealId: ids.set, quantity: 2 },
+          { dishId: ids.retail, quantity: 1 },
+        ],
+      },
+      { now: () => now },
+    );
+    if (!placed.ok) throw new Error(placed.code);
+    const rows = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+    const setItem = rows.find((i) => i.kind === null)!;
+    const retailItem = rows.find((i) => i.kind === "RETAIL")!;
+    await prisma.shop.update({ where: { id: ids.shop }, data: { saleMode: "ITEM" } });
+    try {
+      const amend = (itemId: string, change: { quantity: number; note?: string | null }) =>
+        amendOrder({ code: placed.code, phone, items: [{ itemId, ...change }] }, deps);
+      expect(await amend(setItem.id, { quantity: 3 })).toMatchObject({
+        ok: false,
+        code: "SALE_MODE_RETIRED",
+      });
+      expect(await amend(setItem.id, { quantity: 1, note: "không hành" })).toMatchObject({
+        ok: true,
+        totalVnd: 30000 + 30000,
+      });
+      expect(await amend(retailItem.id, { quantity: 2 })).toMatchObject({
+        ok: true,
+        totalVnd: 30000 + 2 * 30000,
+      });
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: setItem.id } });
+      expect(after).toMatchObject({ quantity: 1, note: "không hành", unitPriceVnd: 30000 });
+    } finally {
+      await prisma.shop.update({ where: { id: ids.shop }, data: { saleMode: "COMBO" } });
+    }
   });
 
   it("số điện thoại khác không hủy được; bỏ hết suất thì CANCELLED", async () => {

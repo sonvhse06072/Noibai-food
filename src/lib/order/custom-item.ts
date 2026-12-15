@@ -17,7 +17,7 @@ export interface OrderItemRef {
 }
 
 /** Dòng món lẻ (giá theo đơn giá món, không phải suất). */
-export function isRetailItem(item: OrderItemRef): boolean {
+export function isRetailItem(item: Pick<OrderItemRef, "kind">): boolean {
   return item.kind === "RETAIL";
 }
 
@@ -52,4 +52,16 @@ export function customDishIdsOf(item: OrderItemRef): string[] | null {
   if (item.customDishIds.length > 0) return item.customDishIds;
   if (item.dishId) return [item.dishId];
   return null;
+}
+
+/**
+ * Dòng thuộc kiểu bán quán không còn dùng: quán chỉ bán món lẻ (ITEM) mà dòng là
+ * suất mẫu/suất tự chọn. Quán COMBO vẫn bán món lẻ nên dòng món lẻ không bao giờ
+ * thuộc loại này. Dòng như vậy chỉ giảm, bỏ, sửa ghi chú được khi sửa đơn.
+ */
+export function isRetiredLine(
+  saleMode: "ITEM" | "COMBO" | null | undefined,
+  item: Pick<OrderItemRef, "kind">,
+): boolean {
+  return saleMode === "ITEM" && !isRetailItem(item);
 }

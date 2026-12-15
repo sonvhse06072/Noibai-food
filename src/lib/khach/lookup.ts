@@ -3,7 +3,12 @@ import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { MERGEABLE_STATUSES } from "@/lib/order/place";
-import { isCustomItem, isLegacyCustomItem } from "@/lib/order/custom-item";
+import {
+  isCustomItem,
+  isLegacyCustomItem,
+  isRetailItem,
+  isRetiredLine,
+} from "@/lib/order/custom-item";
 import { STATUS_LABELS } from "@/lib/order/status";
 import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
@@ -27,7 +32,13 @@ export interface LookupOrderItem {
   note: string | null;
   /** Suất tự chọn (đổi được mức giá khi sửa đơn). */
   custom: boolean;
-  /** false với suất tự chọn kiểu cũ không lưu id món: không tăng được khi sửa đơn. */
+  /** Dòng món lẻ (giá theo đơn giá món đã chụp). */
+  retail: boolean;
+  /**
+   * false khi không tăng được lúc sửa đơn: suất tự chọn kiểu cũ không lưu id món,
+   * dòng thuộc kiểu bán quán không còn dùng, hoặc món lẻ mà quán đã đổi/bỏ đơn giá
+   * so với giá đã chụp. Giảm/bỏ/sửa ghi chú vẫn được.
+   */
   canIncrease: boolean;
 }
 
@@ -99,6 +110,7 @@ export async function lookupOrdersByPhone(
       shop: {
         select: {
           name: true,
+          saleMode: true,
           priceTiers: {
             where: { deletedAt: null },
             orderBy: [{ sortOrder: "asc" }, { priceVnd: "asc" }],
@@ -111,6 +123,7 @@ export async function lookupOrdersByPhone(
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
+          kind: true,
           setMealId: true,
           dishId: true,
           customDishIds: true,
@@ -119,6 +132,7 @@ export async function lookupOrdersByPhone(
           unitPriceVnd: true,
           quantity: true,
           note: true,
+          dish: { select: { unitPriceVnd: true } },
         },
       },
     },
@@ -143,7 +157,11 @@ export async function lookupOrdersByPhone(
           dishId: i.dishId ?? null,
           customDishIds: i.customDishIds ?? [],
           itemName: i.itemName,
+          kind: i.kind ?? null,
         };
+        const retail = isRetailItem(ref);
+        const retailPriceChanged =
+          retail && (i.dish?.unitPriceVnd ?? null) !== i.unitPriceVnd;
         return {
           id: i.id,
           name: i.itemName,
@@ -152,7 +170,11 @@ export async function lookupOrdersByPhone(
           quantity: i.quantity,
           note: i.note ?? null,
           custom: isCustomItem(ref),
-          canIncrease: !isLegacyCustomItem(ref),
+          retail,
+          canIncrease:
+            !isLegacyCustomItem(ref) &&
+            !isRetiredLine(r.shop.saleMode, ref) &&
+            !retailPriceChanged,
         };
       }),
       priceTiers: (r.shop.priceTiers ?? []).map((t) => ({ id: t.id, priceVnd: t.priceVnd })),

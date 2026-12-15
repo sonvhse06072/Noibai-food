@@ -3,8 +3,25 @@
 export const DISH_NAME_MAX = 120;
 export const DISH_DESCRIPTION_MAX = 300;
 
+/** Khoảng trắng không ngắt (U+00A0): giá "45.000 đ" không bị tách dòng giữa số và "đ". */
+export const NBSP = "\u00A0";
+
 export function formatPriceVnd(value: number): string {
-  return `${value.toLocaleString("vi-VN")} đ`;
+  return `${value.toLocaleString("vi-VN")}${NBSP}đ`;
+}
+
+/**
+ * Tên người đặt hiện một lần ở đầu đơn khi mọi dòng cùng một tên (so khớp sau khi
+ * gộp khoảng trắng); trả về null khi đơn có nhiều tên hoặc dòng thiếu tên.
+ */
+export function sharedOrdererName(
+  items: ReadonlyArray<{ ordererName?: string | null }>,
+): string | null {
+  if (items.length === 0) return null;
+  const norm = (n: string | null | undefined) => (n ?? "").trim().replace(/\s+/g, " ");
+  const first = norm(items[0].ordererName);
+  if (!first) return null;
+  return items.every((i) => norm(i.ordererName) === first) ? first : null;
 }
 
 export const SET_MEAL_NAME_MAX = 120;

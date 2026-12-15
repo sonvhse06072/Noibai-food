@@ -76,7 +76,7 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
                 ) : (
                   <div className="flex min-w-0 items-start justify-between gap-2">
                     <p className="min-w-0 break-words text-sm font-semibold text-stone-900">{name}</p>
-                    <p className="shrink-0 text-sm text-stone-700">
+                    <p className="shrink-0 whitespace-nowrap text-sm text-stone-700 tabular-nums">
                       {formatPriceVnd(line.unitPriceVnd)}/{u}
                     </p>
                   </div>
@@ -95,7 +95,7 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
                     label={`Số ${u} ${name}`}
                     unit={u}
                   />
-                  <p className="shrink-0 text-base font-semibold text-amber-800">
+                  <p data-testid="cart-line-total" className="shrink-0 whitespace-nowrap text-base font-semibold text-amber-800 tabular-nums">
                     {formatPriceVnd(lineTotalVnd(line))}
                   </p>
                 </div>
@@ -117,7 +117,7 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
           {portions} {unit}
         </span>
         <span>
-          Tổng: <span data-testid="cart-total">{formatPriceVnd(total)}</span>
+          Tổng: <span data-testid="cart-total" className="whitespace-nowrap tabular-nums">{formatPriceVnd(total)}</span>
         </span>
       </p>
       {cart.lines.length > 0 ? (

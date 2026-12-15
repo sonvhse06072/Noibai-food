@@ -588,7 +588,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
       expect(bad).toEqual({
         ok: false,
         code: "PRICE_TIER_LIMIT",
-        message: "Suất 48.000 đ tối đa 2 món mặn.",
+        message: "Suất 48.000\u00A0đ tối đa 2 món mặn.",
       });
       expect(await prisma.orderItem.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
         unitPriceVnd: 38000,

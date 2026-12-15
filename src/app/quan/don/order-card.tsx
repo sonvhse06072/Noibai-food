@@ -6,6 +6,7 @@ import {
   formatPriceVnd,
   formatRetailLine,
   lineTotalVnd,
+  sharedOrdererName,
 } from "@/lib/quan/format";
 import { formatPortionsAndItems } from "@/lib/order/custom-item";
 import { advanceOrderStatusAction, markOrderSeenAction } from "./actions";
@@ -80,6 +81,7 @@ export function OrderCard({ order }: { order: OrderCardData }) {
   }, [seenVersion]);
 
   const unseen = isOrderUnseen(order, optimisticSeenFor);
+  const oneName = sharedOrdererName(order.items);
 
   function markSeen() {
     if (!unseen) return;
@@ -208,6 +210,11 @@ export function OrderCard({ order }: { order: OrderCardData }) {
           >
             Gọi {order.phone}
           </a>
+          {oneName ? (
+            <p data-testid="order-orderer" className="break-words text-sm text-stone-800">
+              Người đặt: <strong>{oneName}</strong>
+            </p>
+          ) : null}
           <ul className="space-y-1" data-testid="order-items">
             {order.items.map((item) => (
               <li
@@ -224,14 +231,16 @@ export function OrderCard({ order }: { order: OrderCardData }) {
                         item.itemName,
                         item.unitPriceVnd,
                       )}
-                      <span className="text-stone-600">
-                        {" "}
-                        · {item.ordererName}
-                      </span>
+                      {oneName ? null : (
+                        <span data-testid="order-item-orderer" className="text-stone-600">
+                          {" "}
+                          · {item.ordererName}
+                        </span>
+                      )}
                     </span>
                     <span
                       data-testid="order-item-total"
-                      className="shrink-0 font-semibold"
+                      className="shrink-0 whitespace-nowrap font-semibold tabular-nums"
                     >
                       {formatPriceVnd(
                         lineTotalVnd(item.quantity, item.unitPriceVnd),
@@ -242,10 +251,12 @@ export function OrderCard({ order }: { order: OrderCardData }) {
                   <>
                     <span className="font-semibold">{item.quantity} ×</span>{" "}
                     {item.itemName}
-                    <span className="text-stone-600">
-                      {" "}
-                      — {item.ordererName}
-                    </span>
+                    {oneName ? null : (
+                      <span data-testid="order-item-orderer" className="text-stone-600">
+                        {" "}
+                        — {item.ordererName}
+                      </span>
+                    )}
                   </>
                 )}
                 {item.note ? (
@@ -260,7 +271,10 @@ export function OrderCard({ order }: { order: OrderCardData }) {
             ))}
           </ul>
           <p className="text-sm text-stone-700">
-            Tổng: {formatPriceVnd(order.totalVnd)}
+            Tổng:{" "}
+            <span data-testid="order-card-total" className="whitespace-nowrap tabular-nums">
+              {formatPriceVnd(order.totalVnd)}
+            </span>
           </p>
         </div>
       </details>

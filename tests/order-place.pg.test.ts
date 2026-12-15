@@ -484,9 +484,9 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
       }
 
       const rejected: [string[], string][] = [
-        [[m[0].id, m[1].id, m[2].id, r[0].id, r[1].id], "Suất 42.000 đ tối đa 4 món (tính các món thuộc nhóm)."],
-        [[m[0].id, m[1].id, m[2].id, m[3].id], "Suất 42.000 đ tối đa 3 món mặn."],
-        [[r[0].id, r[1].id, r[2].id], "Suất 42.000 đ tối đa 2 món rau."],
+        [[m[0].id, m[1].id, m[2].id, r[0].id, r[1].id], "Suất 42.000\u00A0đ tối đa 4 món (tính các món thuộc nhóm)."],
+        [[m[0].id, m[1].id, m[2].id, m[3].id], "Suất 42.000\u00A0đ tối đa 3 món mặn."],
+        [[r[0].id, r[1].id, r[2].id], "Suất 42.000\u00A0đ tối đa 2 món rau."],
       ];
       for (const [dishIds, message] of rejected) {
         const phone = newPhone();

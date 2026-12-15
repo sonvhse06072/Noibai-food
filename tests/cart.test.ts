@@ -8,6 +8,7 @@ import {
   cartStorageKey,
   cartTotalVnd,
   cartUnit,
+  cartCountText,
   customSetPriceVnd,
   emptyCart,
   isLineAllowed,
@@ -373,6 +374,14 @@ describe("món lẻ và kiểu bán", () => {
     }
     expect(cartUnit("ITEM")).toBe("món");
     expect(cartUnit("COMBO")).toBe("suất");
+  });
+
+  it("cartCountText: suất / món / cả hai", () => {
+    const set = { kind: "set", setMealId: "s", name: "S", unitPriceVnd: 1000, quantity: 2 } as const;
+    const item = { kind: "item", dishId: "d", name: "Trà đá", unitPriceVnd: 5000, quantity: 1 } as const;
+    expect(cartCountText({ ...emptyCart(), lines: [set, item] } as never)).toBe("2 suất, 1 món");
+    expect(cartCountText({ ...emptyCart(), lines: [set] } as never)).toBe("2 suất");
+    expect(cartCountText({ ...emptyCart(), lines: [item] } as never)).toBe("1 món");
   });
 
   it("giỏ lưu kèm kiểu bán; đọc đúng kiểu bán thì giữ nguyên", () => {

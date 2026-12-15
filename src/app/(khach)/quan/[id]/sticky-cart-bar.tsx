@@ -2,9 +2,8 @@
 
 import { useEffect, useState } from "react";
 import {
-  cartPortions,
+  cartCountText,
   cartTotalVnd,
-  cartUnit,
   type CartSaleMode,
 } from "@/lib/khach/cart";
 import { formatPriceVnd } from "@/lib/quan/format";
@@ -24,7 +23,6 @@ const CUSTOM_SET_SELECTOR = '[data-testid="custom-set"]';
  */
 export function StickyCartBar({ shopId, mode }: { shopId: string; mode: CartSaleMode }) {
   const { cart } = useCart(shopId, mode);
-  const portions = cartPortions(cart);
   const hasLines = cart.lines.length > 0;
   const [cartInView, setCartInView] = useState(false);
   const [customSetInView, setCustomSetInView] = useState(false);
@@ -72,7 +70,7 @@ export function StickyCartBar({ shopId, mode }: { shopId: string; mode: CartSale
               data-testid="sticky-cart-summary"
               className="min-w-0 break-words text-base font-bold text-stone-900"
             >
-              {portions} {cartUnit(mode)} · {formatPriceVnd(cartTotalVnd(cart))}
+              {cartCountText(cart)} · {formatPriceVnd(cartTotalVnd(cart))}
             </p>
             <button
               type="button"

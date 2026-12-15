@@ -2,6 +2,8 @@
 // Hàm thuần, dùng được ở client component (không import prisma).
 // Giá trong giỏ chỉ để hiển thị: khi gửi đơn, server tính lại giá từ DB.
 
+import { formatPortionsAndItems } from "@/lib/order/custom-item";
+
 /** Tổng số suất tối đa một giỏ (khớp ORDER_MAX_PORTIONS của server). */
 export const CART_MAX_PORTIONS = 50;
 export const CART_MIN_PORTIONS = 1;
@@ -117,6 +119,13 @@ export function cartLineName(line: CartLine): string {
 /** Đơn vị đếm của giỏ: quán món lẻ đếm "món", quán suất đếm "suất". */
 export function cartUnit(mode: CartSaleMode): string {
   return mode === "ITEM" ? "món" : "suất";
+}
+
+/** Chữ số lượng của giỏ, cùng quy tắc với màn đặt đơn: "N suất", "N món", "A suất, B món". */
+export function cartCountText(cart: Cart): string {
+  return formatPortionsAndItems(
+    cart.lines.map((l) => ({ kind: l.kind === "item" ? ("RETAIL" as const) : null, quantity: l.quantity })),
+  );
 }
 
 export function cartPortions(cart: Cart): number {

@@ -17,6 +17,7 @@ const ids = {
   // Quán giống dữ liệu seed "Cơm Nhà Nội Bài" (suất, có mức giá).
   comNha: "",
   comNhaSet: "",
+  comNhaTea: "",
 };
 const dishName = (i: number) => `Món ${i + 1} ${tag}`;
 /** Giá món lẻ (không được hiện trên trang). */
@@ -93,6 +94,7 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
     ].entries()) {
       comNhaDish[d.name] = (await db.dish.create({ data: { shopId: ids.comNha, sortOrder: i, ...d } })).id;
     }
+    ids.comNhaTea = comNhaDish["Trà đá"];
     const comNhaSets = [
       { name: "Suất thịt kho", priceVnd: 45_000, dishes: ["Cơm trắng", "Thịt kho trứng", "Rau muống xào tỏi", "Canh bí nấu tôm"] },
       { name: "Suất cá sốt", priceVnd: 50_000, dishes: ["Cơm trắng", "Cá rô phi sốt cà chua", "Rau muống xào tỏi"] },
@@ -204,6 +206,21 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
     await expect(page.getByTestId("cart-total")).toHaveText(priceText(40000));
     await expectNoHorizontalScroll(page);
   });
+  test("quán Cơm Nhà: 1 suất mẫu + 1 trà đá, thanh giỏ dính và chân khối giỏ ghi '1 suất, 1 món'; 360px", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.comNha}`);
+    const card = page.locator(`li[data-set-meal-id="${ids.comNhaSet}"]`);
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    const tea = page.locator(`li[data-retail-dish-id="${ids.comNhaTea}"]`);
+    await tea.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(tea.getByText("Đã thêm 1 món vào giỏ.")).toBeVisible();
+    await expect(page.getByTestId("cart-portions")).toHaveText("1 suất, 1 món");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.getByTestId("sticky-cart-summary")).toHaveText(/^1 suất, 1 món · 50\.000\s*đ$/);
+    await expectNoHorizontalScroll(page);
+  });
+
   test("quán như seed Cơm Nhà: không có mục 'Món trong suất'; thanh giỏ dính ẩn khi khối tự chọn suất hiện; 360px", async ({
     page,
   }) => {

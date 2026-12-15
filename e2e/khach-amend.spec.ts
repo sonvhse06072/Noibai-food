@@ -4,6 +4,7 @@ import { expect, test, type Browser, type BrowserContext, type Locator, type Pag
 import { hashPassword } from "../src/lib/auth/password";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
 import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
+import { markLookupWindowStart, waitForLookupWindow } from "./lookup-window";
 
 /**
  * Khách sửa/hủy đơn ở trang Tra cứu; quán đang mở tab Đơn thấy Đã sửa / Đã hủy
@@ -11,7 +12,8 @@ import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
  *
  * Tra cứu, sửa và hủy dùng chung giới hạn theo IP (10 lần/phút, mọi request e2e
  * cùng một khóa), nên cả luồng chỉ tra cứu 2 lần và chạy trong project riêng,
- * sau các spec khác (playwright.config.ts). Test suất tự chọn thêm 1 lượt tra cứu
+ * sau các spec khác (playwright.config.ts), mỗi test chờ hết cửa sổ 60 s của lượt trước
+ * (e2e/lookup-window.ts). Test suất tự chọn thêm 1 lượt tra cứu
  * và 2 lần sửa, cộng lại vẫn dưới giới hạn.
  */
 
@@ -135,6 +137,16 @@ async function expectNoHorizontalScroll(page: Page) {
 test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", () => {
   test.skip(!hasDb, "DATABASE_URL chưa được đặt");
   test.describe.configure({ mode: "serial" });
+
+  // Mỗi test bắt đầu ở cửa sổ giới hạn tra cứu còn nguyên: chờ hết lượt của spec tra cứu
+  // (khach-lookup) hoặc của test trước, rồi đánh dấu lại khi xong.
+  test.beforeEach(async () => {
+    test.setTimeout(150_000);
+    await waitForLookupWindow();
+  });
+  test.afterEach(() => {
+    markLookupWindowStart();
+  });
 
   test.beforeAll(async () => {
     const { hour, minute } = getVnDateTimeParts(new Date());

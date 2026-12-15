@@ -47,6 +47,21 @@ const SET_IMAGE =
 
 const priceText = (vnd: number) => new RegExp(`^${vnd.toLocaleString("vi-VN").replace(/\./g, "\\.")}\\s*đ$`);
 
+/** Phần tử giá cao đúng một dòng: không tách dòng giữa số và "đ". */
+async function expectSingleLine(el: Locator) {
+  await expect(el).toBeVisible();
+  const { height, lineHeight } = await el.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const lh = parseFloat(style.lineHeight);
+    return {
+      height: node.getBoundingClientRect().height,
+      lineHeight: Number.isFinite(lh) ? lh : parseFloat(style.fontSize) * 1.5,
+    };
+  });
+  expect(height).toBeGreaterThan(0);
+  expect(height).toBeLessThan(lineHeight * 1.5);
+}
+
 async function expectNoHorizontalScroll(page: Page) {
   const { sw, cw } = await page.evaluate(() => ({
     sw: document.documentElement.scrollWidth,
@@ -397,12 +412,28 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(150000));
     await expectTouchSize(cartLine(page, `item:${ids.traDa}`).getByRole("button", { name: "Thêm một món" }));
     await expectNoHorizontalScroll(page);
+    // 360px: giá ở giỏ cao đúng một dòng.
+    expect(page.viewportSize()?.width).toBe(360);
+    for (const line of [noted, cartLine(page, `item:${ids.traDa}`), cartLine(page, `item:${ids.quay}`)]) {
+      await expectSingleLine(line.getByTestId("cart-line-total"));
+    }
+    await expectSingleLine(cart(page).getByTestId("cart-total"));
 
     // Tải lại vẫn còn; giỏ lưu kèm kiểu bán.
     await page.reload();
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(150000));
     const stored = await page.evaluate((id) => localStorage.getItem(`cart:${id}`), ids.shopItem);
     expect(JSON.parse(stored ?? "{}").mode).toBe("ITEM");
+
+    // Trang đặt đơn (tóm tắt trước khi xác nhận): giá từng dòng và tổng cao đúng một dòng.
+    await page.goto(`/quan/${ids.shopItem}/dat-don`);
+    const summary = page.getByTestId("order-summary");
+    await expect(summary.getByTestId("order-total")).toHaveText(priceText(150000));
+    const lineTotals = summary.getByTestId("order-line-total");
+    await expect(lineTotals).toHaveCount(3);
+    for (let i = 0; i < 3; i++) await expectSingleLine(lineTotals.nth(i));
+    await expectSingleLine(summary.getByTestId("order-total"));
+    await expectNoHorizontalScroll(page);
   });
 
   test("quán suất: có mục Món lẻ / đồ uống; món có đơn giá không có trong tự chọn; 1 suất 40k + 2 trà đá = 50.000 đ", async ({

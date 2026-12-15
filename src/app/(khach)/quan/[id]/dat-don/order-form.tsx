@@ -212,7 +212,7 @@ export function OrderForm({
         ) : null}
         <p className="text-base text-stone-900">
           Tổng tiền đơn:{" "}
-          <span data-testid="order-done-total" className="font-bold">
+          <span data-testid="order-done-total" className="whitespace-nowrap font-bold tabular-nums">
             {formatPriceVnd(done.totalVnd)}
           </span>
         </p>
@@ -280,7 +280,9 @@ export function OrderForm({
                 </span>
               ) : null}
             </span>
-            <span className="shrink-0 font-semibold">{formatPriceVnd(lineTotalVnd(line))}</span>
+            <span data-testid="order-line-total" className="shrink-0 whitespace-nowrap font-semibold tabular-nums">
+              {formatPriceVnd(lineTotalVnd(line))}
+            </span>
           </li>
         ))}
       </ul>
@@ -289,7 +291,7 @@ export function OrderForm({
           {portions} {unit}
         </span>
         <span>
-          Tổng: <span data-testid="order-total">{formatPriceVnd(total)}</span>
+          Tổng: <span data-testid="order-total" className="whitespace-nowrap tabular-nums">{formatPriceVnd(total)}</span>
         </span>
       </p>
     </section>

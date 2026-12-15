@@ -147,6 +147,21 @@ function card(page: Page, orderId: string): Locator {
   return page.locator(`li[data-testid="order-card"][data-order-id="${orderId}"]`);
 }
 
+/** Phần tử giá cao đúng một dòng: không tách dòng giữa số và "đ". */
+async function expectSingleLine(el: Locator) {
+  await expect(el).toBeVisible();
+  const { height, lineHeight } = await el.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const lh = parseFloat(style.lineHeight);
+    return {
+      height: node.getBoundingClientRect().height,
+      lineHeight: Number.isFinite(lh) ? lh : parseFloat(style.fontSize) * 1.5,
+    };
+  });
+  expect(height).toBeGreaterThan(0);
+  expect(height).toBeLessThan(lineHeight * 1.5);
+}
+
 async function expectNoHorizontalScroll(page: Page) {
   const { sw, cw } = await page.evaluate(() => ({
     sw: document.documentElement.scrollWidth,
@@ -266,7 +281,9 @@ test.describe("tab Đơn của quán (cần database)", () => {
     const newCard = card(page, ids.newA);
     await newCard.locator("summary").click();
     await expect(newCard.getByTestId("order-items")).toContainText(`Cơm gà ${tag}`);
-    await expect(newCard.getByTestId("order-items")).toContainText("Lan");
+    // Đơn một người đặt: tên hiện một lần ở đầu đơn, không lặp theo dòng.
+    await expect(newCard.getByTestId("order-orderer")).toHaveText("Người đặt: Lan");
+    await expect(newCard.getByTestId("order-item-orderer")).toHaveCount(0);
     // Ghi chú của suất hiện ngay dưới suất; đơn không ghi chú thì không có dòng ghi chú.
     await expect(newCard.getByTestId("order-item-note")).toBeVisible();
     await expect(newCard.getByTestId("order-item-note")).toHaveText(`Ghi chú: Không hành, thêm ớt ${tag}`);
@@ -316,6 +333,13 @@ test.describe("tab Đơn của quán (cần database)", () => {
     await expect(c.getByTestId("order-items")).not.toContainText("đ/món");
     await expect(c.getByTestId("order-items")).not.toContainText("đ/suất");
     await expect(c).toContainText("Tổng: 150.000 đ");
+    // 3 bún chả + 2 trà đá + 1 quẩy cùng tên "Hà": tên hiện đúng một lần ở đầu đơn.
+    await expect(c.getByTestId("order-orderer")).toHaveText("Người đặt: Hà");
+    await expect(c.getByTestId("order-item-orderer")).toHaveCount(0);
+    await expect(c.getByTestId("order-items")).not.toContainText("Hà");
+    // 360px: giá từng dòng và tổng cao đúng một dòng.
+    for (let i = 1; i < 3; i++) await expectSingleLine(rows.nth(i).getByTestId("order-item-total"));
+    await expectSingleLine(c.getByTestId("order-card-total"));
     // Tổng dòng nằm bên phải tên món.
     const nameBox = await rows.nth(1).getByTestId("order-item-retail").boundingBox();
     const totalBox = await rows.nth(1).getByTestId("order-item-total").boundingBox();

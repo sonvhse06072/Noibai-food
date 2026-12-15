@@ -636,7 +636,7 @@ describe("tab Món theo kiểu bán", () => {
     const priced = await html(
       Promise.resolve(React.createElement(DishCard, { dish: { ...base, unitPriceVnd: 45000 } })),
     );
-    expect(priced).toMatch(/45[.,]000 đ/);
+    expect(priced).toMatch(/45[.,]000\u00A0đ/);
     const missing = await html(
       Promise.resolve(
         React.createElement(DishCard, {

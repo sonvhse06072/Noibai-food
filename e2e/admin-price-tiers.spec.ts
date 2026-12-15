@@ -159,7 +159,7 @@ test.describe("quản trị mức giá chung (cần database)", () => {
       .sortOrder;
     await expect
       .poll(async () => {
-        const heads = await page.getByRole("heading", { level: 2 }).allTextContents();
+        const heads = (await page.getByRole("heading", { level: 2 }).allTextContents()).map((h) => h.replace(/\s+/g, " "));
         return heads.indexOf(label(P2)) < heads.indexOf(label(P1));
       })
       .toBe(p1SortOrder > 0);

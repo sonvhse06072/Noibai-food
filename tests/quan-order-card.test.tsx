@@ -132,7 +132,7 @@ describe("OrderCard unseen derivation", () => {
     );
     expect(html.match(/data-testid="order-item-note"/g)).toHaveLength(1);
     expect(html).toContain("Ghi chú: Ít cơm, nhiều rau");
-    expect(html).toContain("Tổng: " + "97.500");
+    expect(html).toContain('Tổng: <span data-testid="order-card-total" class="whitespace-nowrap tabular-nums">97.500\u00A0đ</span>');
     // Chỉ một con số tiền (tổng đơn), không có giá từng món/suất.
     expect(html.match(/\d[\d.]*\s*(đ|₫)/g)).toHaveLength(1);
   });
@@ -149,10 +149,12 @@ describe("OrderCard unseen derivation", () => {
       />,
     );
     expect(html.match(/data-testid="order-item"/g)).toHaveLength(3);
-    expect(html).toContain("3 × Trà đá — 5.000 đ");
-    expect(html).toContain("2 × Chả — 12.000 đ");
-    expect(html).toContain("15.000 đ");
-    expect(html).toContain("24.000 đ");
+    expect(html).toContain("3 × Trà đá — 5.000\u00A0đ");
+    expect(html).toContain("2 × Chả — 12.000\u00A0đ");
+    expect(html).toContain("15.000\u00A0đ");
+    expect(html).toContain("24.000\u00A0đ");
+    // Giá không bao giờ tách dòng giữa số và "đ".
+    expect(html).not.toMatch(/\d đ/);
     expect(html).toContain("Ghi chú: ít đá");
     expect(html).not.toContain("đ/suất");
     expect(html).not.toContain("đ/món");
@@ -178,5 +180,41 @@ describe("OrderCard unseen derivation", () => {
     );
     expect(mixed).toContain("2 suất, 3 món");
     expect(renderToStaticMarkup(<OrderCard order={sampleCard()} />)).toContain("1 suất");
+  });
+
+  it("đơn 3 bún chả + 2 trà đá + 1 quẩy cùng một tên: tên hiện đúng một lần ở đầu đơn", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          totalVnd: 150000,
+          items: [
+            { id: "a", ordererName: "Lan", itemName: "Bún chả", quantity: 3, unitPriceVnd: 45000, retail: true, note: null },
+            { id: "b", ordererName: " Lan ", itemName: "Trà đá", quantity: 2, unitPriceVnd: 5000, retail: true, note: null },
+            { id: "c", ordererName: "Lan", itemName: "Quẩy", quantity: 1, unitPriceVnd: 5000, retail: true, note: null },
+          ],
+        })}
+      />,
+    );
+    expect(html).toContain('data-testid="order-orderer"');
+    expect(html).toContain("Người đặt: <strong>Lan</strong>");
+    expect(html.match(/Lan/g)).toHaveLength(1);
+    expect(html).not.toContain('data-testid="order-item-orderer"');
+  });
+  it("đơn gộp nhiều tên giữ tên theo từng dòng, không có dòng Người đặt", () => {
+    const html = renderToStaticMarkup(
+      <OrderCard
+        order={sampleCard({
+          items: [
+            { id: "a", ordererName: "Lan", itemName: "Bún chả", quantity: 3, unitPriceVnd: 45000, retail: true, note: null },
+            { id: "b", ordererName: "Minh", itemName: "Trà đá", quantity: 2, unitPriceVnd: 5000, retail: true, note: null },
+            { id: "c", ordererName: "Lan", itemName: "Cơm gà", quantity: 1, note: null },
+          ],
+        })}
+      />,
+    );
+    expect(html).not.toContain('data-testid="order-orderer"');
+    expect(html.match(/data-testid="order-item-orderer"/g)).toHaveLength(3);
+    expect(html).toContain(" · Minh");
+    expect(html).toContain(" — Lan");
   });
 });

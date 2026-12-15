@@ -1,8 +1,23 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { MealType, PrismaClient } from "@prisma/client";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { getVnDate } from "../src/lib/time";
 import { markLookupWindowStart } from "./lookup-window";
+
+/** Phần tử giá cao đúng một dòng: không tách dòng giữa số và "đ". */
+async function expectSingleLine(el: Locator) {
+  await expect(el).toBeVisible();
+  const { height, lineHeight } = await el.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const lh = parseFloat(style.lineHeight);
+    return {
+      height: node.getBoundingClientRect().height,
+      lineHeight: Number.isFinite(lh) ? lh : parseFloat(style.fontSize) * 1.5,
+    };
+  });
+  expect(height).toBeGreaterThan(0);
+  expect(height).toBeLessThan(lineHeight * 1.5);
+}
 
 function assertNoPhoneInUrl(url: string, phone?: string) {
   const parsed = new URL(url);
@@ -198,6 +213,10 @@ test.describe("khách tra cứu đơn (cần database)", () => {
     await expect(items).toHaveCount(2);
     await expect(items.nth(0).getByTestId("lookup-item-note")).toHaveText(`Ghi chú: Không hành ${tag}`);
     await expect(items.nth(1).getByTestId("lookup-item-note")).toHaveCount(0);
+    // Đơn gộp nhiều tên: giữ tên theo từng dòng, không có dòng "Người đặt" chung.
+    await expect(order.getByTestId("lookup-orderer")).toHaveCount(0);
+    await expect(items.nth(0).getByTestId("lookup-item-orderer")).toHaveText("— Khách");
+    await expect(items.nth(1).getByTestId("lookup-item-orderer")).toHaveText("— Bạn");
     // Không hiện giá món lẻ / giá từng suất: chỉ có tổng đơn.
     await expect(order).not.toContainText("45.000");
     await expect(order).not.toContainText("32.500");
@@ -239,6 +258,14 @@ test.describe("khách tra cứu đơn (cần database)", () => {
     await expect(order).not.toContainText("7.000");
     await expect(order).not.toContainText("đ/món");
     await expect(page.getByTestId("lookup-total")).toHaveText(/^Tổng: 150\.000\s*đ$/);
+    // 3 bún chả + 2 trà đá + 1 quẩy cùng tên "Hà": tên hiện đúng một lần ở đầu đơn.
+    await expect(order.getByTestId("lookup-orderer")).toHaveText("Người đặt: Hà");
+    await expect(order.getByTestId("lookup-item-orderer")).toHaveCount(0);
+    await expect(order.getByRole("list").first()).not.toContainText("Hà");
+    // 360px: giá từng dòng và tổng cao đúng một dòng.
+    expect(page.viewportSize()?.width).toBe(360);
+    for (let i = 1; i < 3; i++) await expectSingleLine(items.nth(i).getByTestId("lookup-item-total"));
+    await expectSingleLine(order.getByTestId("lookup-total-amount"));
     const { sw, cw } = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       cw: document.documentElement.clientWidth,

@@ -9,7 +9,7 @@ import type {
   LookupResult,
 } from "@/lib/khach/lookup";
 import type { AmendItemChange } from "@/lib/order/amend";
-import { formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
+import { formatPriceVnd, formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
 import { CUSTOM_NOT_INCREASABLE_MESSAGE } from "@/lib/order/custom-item";
 import {
   amendFromLookupAction,
@@ -18,7 +18,7 @@ import {
   type LookupDeliveryPoint,
 } from "./actions";
 
-const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
+const vnd = formatPriceVnd;
 
 /** Cùng lời với server (`RETAIL_PRICE_CHANGED_MESSAGE`); không import amend.ts vào client. */
 export const RETAIL_PRICE_CHANGED_MESSAGE = "Giá món đã đổi, vui lòng đặt thêm đơn mới";

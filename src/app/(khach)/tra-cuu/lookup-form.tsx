@@ -2,13 +2,11 @@
 
 import { useActionState, useState } from "react";
 import type { LookupResult } from "@/lib/khach/lookup";
-import { formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
+import { formatPriceVnd, formatRetailLine, lineTotalVnd, sharedOrdererName } from "@/lib/quan/format";
 import { lookupOrdersAction, type LookupFormState } from "./actions";
 import { OrderActions } from "./order-actions";
 
 const initialState: LookupFormState = { phone: "", result: null, deliveryPoints: [] };
-
-const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
 
 export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; nameMax: number }) {
   const [state, formAction, pending] = useActionState(lookupOrdersAction, initialState);
@@ -64,7 +62,9 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
           </p>
         ) : (
           <ul aria-label="Đơn hôm nay" className="space-y-3">
-            {result.orders.map((o) => (
+            {result.orders.map((o) => {
+              const oneName = sharedOrdererName(o.items);
+              return (
               <li
                 key={o.code}
                 data-testid="lookup-order"
@@ -78,6 +78,11 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 <p data-testid="lookup-status" className="text-base font-semibold text-stone-900">
                   {o.statusLabel}
                 </p>
+                {oneName ? (
+                  <p data-testid="lookup-orderer" className="break-words text-sm text-stone-800">
+                    Người đặt: <strong>{oneName}</strong>
+                  </p>
+                ) : null}
                 <ul className="text-sm text-stone-800">
                   {o.items.map((i, idx) => (
                     <li key={idx} data-testid="lookup-item" className="break-words">
@@ -85,16 +90,20 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                         <span className="flex items-start justify-between gap-2">
                           <span data-testid="lookup-item-retail" className="min-w-0">
                             {formatRetailLine(i.quantity, i.name, i.unitPriceVnd)}
-                            {i.ordererName ? <span className="text-stone-600"> · {i.ordererName}</span> : null}
+                            {i.ordererName && !oneName ? (
+                              <span data-testid="lookup-item-orderer" className="text-stone-600"> · {i.ordererName}</span>
+                            ) : null}
                           </span>
-                          <span data-testid="lookup-item-total" className="shrink-0 font-semibold">
-                            {vnd(lineTotalVnd(i.quantity, i.unitPriceVnd))}
+                          <span data-testid="lookup-item-total" className="shrink-0 whitespace-nowrap font-semibold tabular-nums">
+                            {formatPriceVnd(lineTotalVnd(i.quantity, i.unitPriceVnd))}
                           </span>
                         </span>
                       ) : (
                         <>
                           {i.quantity} × {i.name}
-                          {i.ordererName ? <span className="text-stone-600"> — {i.ordererName}</span> : null}
+                          {i.ordererName && !oneName ? (
+                            <span data-testid="lookup-item-orderer" className="text-stone-600"> — {i.ordererName}</span>
+                          ) : null}
                         </>
                       )}
                       {i.note ? (
@@ -107,7 +116,10 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 </ul>
                 <p className="text-sm text-stone-700">Giao: {o.deliveryPointName}</p>
                 <p data-testid="lookup-total" className="text-base text-stone-900">
-                  Tổng: {vnd(o.totalVnd)}
+                  Tổng:{" "}
+                  <span data-testid="lookup-total-amount" className="whitespace-nowrap tabular-nums">
+                    {formatPriceVnd(o.totalVnd)}
+                  </span>
                 </p>
                 <OrderActions
                   key={`${o.code}:${o.status}:${o.totalVnd}:${o.deliveryPointId}:${o.items
@@ -121,7 +133,8 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                   onChanged={(lookup, notice) => setReloaded({ from: state, result: lookup, notice })}
                 />
               </li>
-            ))}
+              );
+            })}
           </ul>
         ))}
     </div>

@@ -67,17 +67,20 @@ export function checkTierLimits(
   return { ok: violations.length === 0, counts, total, violations };
 }
 
-function violationTail(
+/** Phần sau "Suất <giá>" của câu báo, ví dụ "tối đa 2 món mặn" (lý do ngắn trên nút mức giá). */
+export function tierLimitViolationTail(
   violation: TierLimitViolation,
   groupNames: Readonly<Record<string, string>>,
 ): string {
   if (violation.kind === "total") {
     return `tối đa ${violation.max} món (tính các món thuộc nhóm)`;
   }
-  const name = groupNames[violation.groupId];
-  return name
-    ? `tối đa ${violation.max} món ${name.toLocaleLowerCase("vi-VN")}`
-    : `tối đa ${violation.max} món của một nhóm`;
+  const name = groupNames[violation.groupId]?.trim();
+  if (!name) return `tối đa ${violation.max} món của một nhóm`;
+  // Nhóm tên "Món mặn" → "tối đa 2 món mặn" (không lặp chữ "món").
+  const lower = name.toLocaleLowerCase("vi-VN");
+  const label = /^món\s/u.test(lower) ? lower.replace(/^món\s+/u, "") : lower;
+  return `tối đa ${violation.max} món ${label}`;
 }
 
 /**
@@ -89,7 +92,7 @@ export function tierLimitViolationMessage(
   violation: TierLimitViolation,
   groupNames: Readonly<Record<string, string>>,
 ): string {
-  return `Suất ${formatPriceVnd(priceVnd)} ${violationTail(violation, groupNames)}`;
+  return `Suất ${formatPriceVnd(priceVnd)} ${tierLimitViolationTail(violation, groupNames)}`;
 }
 
 /**
@@ -102,6 +105,6 @@ export function tierLimitMessage(
   groupNames: Readonly<Record<string, string>>,
 ): string {
   if (violations.length === 0) return "";
-  const tails = violations.map((v) => violationTail(v, groupNames)).join(", ");
+  const tails = violations.map((v) => tierLimitViolationTail(v, groupNames)).join(", ");
   return `Suất ${formatPriceVnd(priceVnd)} ${tails}.`;
 }

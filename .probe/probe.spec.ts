@@ -1,0 +1,24 @@
+import { randomBytes } from "node:crypto";
+import { PrismaClient, Role } from "@prisma/client";
+import { test } from "@playwright/test";
+import bcrypt from "bcryptjs";
+const prisma = new PrismaClient();
+test("probe", async ({ page }) => {
+  test.setTimeout(120_000);
+  const t = randomBytes(3).toString("hex");
+  const shop = await prisma.shop.create({ data: { slug: `probe-${t}`, name: `Probe ${t}` } });
+  const username = `probe-${t}`;
+  await prisma.account.create({ data: { username, displayName: "x", passwordHash: await bcrypt.hash("mat-khau-thu-nghiem-1", 4), role: Role.SELLER, shopId: shop.id } });
+  await page.goto("/dang-nhap");
+  await page.waitForLoadState("networkidle");
+  await page.getByLabel("Tên đăng nhập").fill(username);
+  await page.getByLabel("Mật khẩu").fill("mat-khau-thu-nghiem-1");
+  const t0 = Date.now();
+  await page.getByRole("button", { name: "Đăng nhập" }).click();
+  await page.waitForURL(/\/quan\/mon$/, { timeout: 100_000 });
+  console.log("LOGIN->/quan/mon ms", Date.now() - t0);
+  const t1 = Date.now();
+  await page.goto(`/admin/quan/${shop.id}/sua`, { timeout: 100_000 });
+  await page.waitForURL(/\/quan\/mon$/);
+  console.log("SELLER admin->/quan/mon ms", Date.now() - t1);
+});

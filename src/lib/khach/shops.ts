@@ -1,4 +1,4 @@
-import { MealType as DbMealType, OrderStatus, Prisma, type PrismaClient } from "@prisma/client";
+import { MealType as DbMealType, OrderStatus, Prisma, type SaleMode, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { getCurrentMeal, getVnDate, type MealType } from "@/lib/time";
@@ -22,6 +22,8 @@ export interface KhachShopSummary {
   imageUrl: string | null;
   address: string | null;
   phone: string | null;
+  /** Kiểu bán: ITEM (món lẻ) hoặc COMBO (suất/combo). */
+  saleMode: SaleMode;
   /** Tên các loại món của quán. */
   categories: string[];
   /** Tổng số phần (quantity) đã bán trong 7 ngày VN gần nhất, không tính đơn hủy. */
@@ -126,6 +128,7 @@ export async function listKhachShops(deps?: KhachDeps): Promise<KhachShopSummary
     select: { id: true, name: true, description: true, imageUrl: true,
       address: true,
       phone: true,
+      saleMode: true,
       dishCategories: {
         select: { category: { select: { name: true } } },
         orderBy: { category: { name: "asc" } },

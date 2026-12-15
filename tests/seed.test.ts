@@ -139,6 +139,7 @@ function createFakeSeedDb() {
           imageUrl: create.imageUrl ?? null,
           theme: create.theme ?? "default",
           isLocked: create.isLocked ?? false,
+          saleMode: create.saleMode ?? "ITEM",
           phone: create.phone ?? null,
           address: create.address ?? null,
           createdAt: now,

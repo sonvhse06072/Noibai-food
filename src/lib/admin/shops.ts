@@ -1,5 +1,6 @@
-import { Prisma, type PrismaClient, type Shop } from "@prisma/client";
+import { Prisma, type SaleMode, type PrismaClient, type Shop } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { SALE_MODE_OPTIONS } from "./sale-mode";
 import { ensureCategories, type CategoryServiceDeps } from "./categories";
 import { parseCategoryNames } from "./category-match";
 
@@ -69,7 +70,15 @@ export function getShopTheme(value: string | null | undefined): ShopThemeOption 
   return SHOP_THEMES[0];
 }
 
+export { SALE_MODE_OPTIONS };
+
+export function isSaleMode(value: unknown): value is SaleMode {
+  return SALE_MODE_OPTIONS.some((option) => option.id === value);
+}
+
 export interface ShopInput {
+  /** Kiểu bán; bỏ trống = quán mới ITEM, khi sửa thì giữ nguyên. */
+  saleMode?: string | null;
   name: string;
   slug?: string | null;
   description?: string | null;
@@ -86,6 +95,7 @@ export interface ValidatedShopInput {
   description: string | null;
   imageUrl: string | null;
   categories: string[];
+  saleMode?: SaleMode;
   phone: string | null;
   address: string | null;
 }
@@ -96,6 +106,7 @@ export type ShopFieldName =
   | "description"
   | "imageUrl"
   | "categories"
+  | "saleMode"
   | "phone"
   | "address";
 
@@ -203,6 +214,16 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
     fieldErrors.categories = parsedCategories.message;
   }
 
+  const rawSaleMode = (raw.saleMode ?? "").trim();
+  let saleMode: SaleMode | undefined;
+  if (rawSaleMode) {
+    if (isSaleMode(rawSaleMode)) {
+      saleMode = rawSaleMode;
+    } else {
+      fieldErrors.saleMode = "Kiểu bán không hợp lệ.";
+    }
+  }
+
   const phone = normalizeOptionalText(raw.phone);
   if (phone && !isValidPhone(phone)) {
     fieldErrors.phone = "Số điện thoại không hợp lệ (cần từ 8 đến 15 chữ số).";
@@ -229,6 +250,7 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
       description,
       imageUrl,
       categories: parsedCategories.ok ? parsedCategories.names : [],
+      ...(saleMode ? { saleMode } : {}),
       phone,
       address,
     },

@@ -56,6 +56,7 @@ export default async function EditShopPage({
             description: shop.description ?? "",
             imageUrl: shop.imageUrl ?? "",
             categories: shopCategories.get(shop.id) ?? [],
+            saleMode: shop.saleMode,
             phone: shop.phone ?? "",
             address: shop.address ?? "",
           }}

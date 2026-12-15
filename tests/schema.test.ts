@@ -218,3 +218,17 @@ describe("Prisma client singleton (src/lib/db.ts)", () => {
     expect(globalForPrisma.prisma === prisma).toBe(true);
   });
 });
+
+describe("Shop.saleMode", () => {
+  it("is an enum defaulting to ITEM, with a migration that backfills existing shops to COMBO", () => {
+    const f = getField("Shop", "saleMode");
+    expect(f.type).toBe("SaleMode");
+    expect(f.isRequired).toBe(true);
+    expect(f.default).toBe("ITEM");
+    const dirs = fs.readdirSync(MIGRATIONS_DIR).filter((e) => /^\d{14}_shop_sale_mode$/.test(e));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toMatch(/ADD COLUMN\s+"saleMode" "SaleMode" NOT NULL DEFAULT 'COMBO'/);
+    expect(sql).toMatch(/ALTER COLUMN "saleMode" SET DEFAULT 'ITEM'/);
+  });
+});

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { MealType, OrderStatus, PrismaClient } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { countSoldLast7Days, soldWindowStart } from "../src/lib/khach/shops";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /* ---------- Không cần database ---------- */
 
@@ -140,7 +141,9 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
       db.dish.create({ data: { shopId: ids.shopOpen, name: `${name} ${tag}`, priceVnd: 30000, ...extra } });
     ids.dishOk = (await dish("Cơm rang")).id;
     // Có mức giá thì trang mới hiện phần tự chọn suất.
-    await db.shopPriceTier.create({ data: { shopId: ids.shopOpen, priceVnd: 35000 } });
+    await db.shopPriceTier.create({
+      data: { shopId: ids.shopOpen, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+    });
     ids.dishSoldOut = (await dish("Gà luộc", { isAvailable: false })).id;
     ids.dishHidden = (await dish("Canh cua", { isHidden: true })).id;
     const setMeal = (name: string, dishIds: string[], isHidden = false) =>

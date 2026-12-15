@@ -40,7 +40,7 @@ Mật khẩu là giá trị bạn tự đặt trong `.env`. Tài liệu này kh�
 
 Dữ liệu demo dùng trong các bước bên dưới:
 
-- **Mức giá**: mỗi quán có 4 mức giá 35.000 đ, 40.000 đ, 45.000 đ, 50.000 đ. Món lẻ không có giá; giá chỉ nằm ở suất mẫu (chọn từ mức giá) và suất tự chọn. Mỗi quán có địa chỉ, số điện thoại (giả) và loại món hiển thị ở trang chủ; mỗi suất mẫu có ảnh.
+- **Mức giá**: quản trị đặt danh sách mức giá chung ở "Mức giá" (/admin/muc-gia); mỗi quán tick 4 mức 35.000 đ, 40.000 đ, 45.000 đ, 50.000 đ ở tab Món → Mức giá (quán không tự nhập giá). Món lẻ không có giá; giá chỉ nằm ở suất mẫu (chọn từ mức giá) và suất tự chọn. Mỗi quán có địa chỉ, số điện thoại (giả) và loại món hiển thị ở trang chủ; mỗi suất mẫu có ảnh.
 - **Cơm Nhà Nội Bài** (loại món: Cơm văn phòng, Món mặn): món Cơm trắng, Thịt kho trứng, Cá rô phi sốt cà chua, Rau muống xào tỏi, Canh bí nấu tôm. Suất mẫu "Suất thịt kho" 45.000 đ (cơm, thịt kho, rau muống, canh bí) và "Suất cá sốt" 50.000 đ (cơm, cá sốt, rau muống).
 - **Bún Phở Sân Bay** (Bún phở, Món nước): Phở bò tái, Bún chả Hà Nội, Bún bò Huế, Quẩy, Trà đá; suất "Suất phở đầy đủ" 50.000 đ, "Suất bún chả" 45.000 đ.
 - **Bếp Xanh Healthy** (Healthy, Salad): Cơm gạo lứt, Ức gà áp chảo, Cá hồi nướng, Salad rau củ, Nước ép cam; suất "Suất ức gà" 40.000 đ, "Suất cá hồi" 50.000 đ.

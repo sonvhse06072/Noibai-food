@@ -284,19 +284,40 @@ model LoginAttempt {
   @@index([lockedUntil])
 }
 
+/// Mức giá chung do quản trị đặt; quán chỉ tick chọn trong danh sách này.
+model PriceTier {
+  id         String          @id @default(cuid())
+  priceVnd   Int
+  sortOrder  Int             @default(0)
+  /// Soft delete (ẩn): null = active. Hiding a tier also soft-deletes every ShopPriceTier
+  /// that points to it. A partial unique index (priceVnd) WHERE deletedAt IS NULL is created
+  /// in the migration SQL (Prisma cannot express it).
+  deletedAt  DateTime?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  shopTiers  ShopPriceTier[]
+
+  @@index([deletedAt, sortOrder])
+}
+
+/// A shop's tick on a shared PriceTier. `priceVnd`/`sortOrder` are copies of the shared
+/// tier, kept in sync when the admin edits it (orders read the price from here).
 model ShopPriceTier {
-  id        String    @id @default(cuid())
-  shopId    String
-  shop      Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  priceVnd  Int
-  sortOrder Int       @default(0)
-  /// Soft delete: null = active. A partial unique index (shopId, priceVnd) WHERE deletedAt IS NULL
-  /// is created in the migration SQL (Prisma cannot express it).
-  deletedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  priceTierId String
+  priceTier   PriceTier @relation(fields: [priceTierId], references: [id], onDelete: Restrict)
+  priceVnd    Int
+  sortOrder   Int       @default(0)
+  /// Soft delete: null = active. Partial unique indexes (shopId, priceVnd) and
+  /// (shopId, priceTierId) WHERE deletedAt IS NULL are created in the migration SQL.
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
   @@index([shopId, deletedAt])
+  @@index([priceTierId])
 }
 
 model DishCategory {

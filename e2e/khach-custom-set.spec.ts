@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /* Tự chọn suất: lưới card món + thanh dính đáy, màn hình 360 px (cần database). */
 
@@ -56,7 +57,9 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
       ids.dishes.push(dish.id);
     }
     for (const [i, priceVnd] of [35000, 40000, 50000].entries()) {
-      const tier = await db.shopPriceTier.create({ data: { shopId: ids.shop, priceVnd, sortOrder: i } });
+      const tier = await db.shopPriceTier.create({
+        data: { shopId: ids.shop, priceVnd, sortOrder: i, priceTierId: (await findOrCreatePriceTier(db, priceVnd)).id },
+      });
       ids.tiers[priceVnd] = tier.id;
     }
   });

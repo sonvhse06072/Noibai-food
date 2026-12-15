@@ -1,140 +1,100 @@
 "use client";
 
-import { useActionState, useRef, useState } from "react";
-import {
-  PRICE_TIER_MAX_COUNT,
-  PRICE_TIER_MAX_VND,
-  PRICE_TIER_MIN_VND,
-  PRICE_TIER_STEP_VND,
-} from "@/lib/quan/format";
+import { useActionState, useState } from "react";
+import { formatPriceVnd, PRICE_TIER_MAX_COUNT } from "@/lib/quan/format";
 import { savePriceTiersAction, type PriceTierFormState } from "./actions";
 
-const inputClass =
-  "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-200";
-
-const vnd = (n: number) => n.toLocaleString("vi-VN");
-
-interface Row {
-  key: number;
-  value: string;
+export interface PriceTierOption {
+  id: string;
+  priceVnd: number;
 }
 
-function PriceTierRows({
-  initial,
-  rowErrors,
+function PriceTierChecks({
+  options,
+  initialChecked,
   pending,
 }: {
-  initial: string[];
-  rowErrors: PriceTierFormState["rowErrors"];
+  options: PriceTierOption[];
+  initialChecked: string[];
   pending: boolean;
 }) {
-  const nextKey = useRef(initial.length);
-  const [rows, setRows] = useState<Row[]>(() =>
-    (initial.length > 0 ? initial : [""]).map((value, key) => ({ key, value })),
-  );
-  // Lỗi theo dòng chỉ đúng với danh sách vừa gửi; thêm/xóa dòng thì bỏ.
-  const [showRowErrors, setShowRowErrors] = useState(true);
+  const [checked, setChecked] = useState<Set<string>>(() => new Set(initialChecked));
+  const full = checked.size >= PRICE_TIER_MAX_COUNT;
 
-  function addRow() {
-    if (rows.length >= PRICE_TIER_MAX_COUNT) return;
-    setRows([...rows, { key: nextKey.current++, value: "" }]);
-    setShowRowErrors(false);
-  }
-
-  function removeRow(key: number) {
-    setRows(rows.filter((r) => r.key !== key));
-    setShowRowErrors(false);
-  }
-
-  function updateRow(key: number, value: string) {
-    setRows(rows.map((r) => (r.key === key ? { ...r, value } : r)));
+  function toggle(id: string, on: boolean) {
+    const next = new Set(checked);
+    if (on) next.add(id);
+    else next.delete(id);
+    setChecked(next);
   }
 
   return (
-    <>
-      {rows.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-stone-300 p-3 text-sm text-stone-600">
-          Chưa có mức giá nào. Nhấn &ldquo;Thêm mức&rdquo;.
-        </p>
-      ) : (
-        <ol aria-label="Danh sách mức giá" className="space-y-3">
-          {rows.map((row, index) => {
-            const id = `price-tier-${row.key}`;
-            const error = showRowErrors ? rowErrors[index] : undefined;
-            return (
-              <li key={row.key} data-price-tier-row>
-                <label htmlFor={id} className="text-sm font-medium text-stone-700">
-                  Mức {index + 1}
-                </label>
-                <div className="mt-1 flex items-center gap-2">
-                  <div className="relative min-w-0 flex-1">
-                    <input
-                      id={id}
-                      name="price"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      value={row.value}
-                      onChange={(e) => updateRow(row.key, e.target.value)}
-                      placeholder="Ví dụ: 35000"
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={error ? `${id}-error` : undefined}
-                      className={`${inputClass} pr-8`}
-                    />
-                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-stone-500">
-                      đ
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeRow(row.key)}
-                    disabled={pending}
-                    aria-label={`Xóa mức ${index + 1}`}
-                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
-                  >
-                    Xóa
-                  </button>
-                </div>
-                {error ? (
-                  <p id={`${id}-error`} className="mt-1 text-sm text-red-700">
-                    {error}
-                  </p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      <button
-        type="button"
-        onClick={addRow}
-        disabled={pending || rows.length >= PRICE_TIER_MAX_COUNT}
-        className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-amber-600 bg-white px-4 text-base font-semibold text-amber-800 hover:bg-amber-50 disabled:border-stone-300 disabled:text-stone-400"
-      >
-        {rows.length >= PRICE_TIER_MAX_COUNT
-          ? `Đã đủ ${PRICE_TIER_MAX_COUNT} mức`
-          : "Thêm mức"}
-      </button>
-    </>
+    <fieldset>
+      <legend className="text-sm font-medium text-stone-700">
+        Đã chọn {checked.size}/{PRICE_TIER_MAX_COUNT} mức
+      </legend>
+      <ul aria-label="Danh sách mức giá" className="mt-2 grid grid-cols-2 gap-2">
+        {options.map((option) => {
+          const id = `price-tier-${option.id}`;
+          const isChecked = checked.has(option.id);
+          return (
+            <li key={option.id} data-price-tier-option>
+              <label
+                htmlFor={id}
+                className={`flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-base font-semibold ${
+                  isChecked
+                    ? "border-amber-600 bg-amber-50 text-amber-900"
+                    : "border-stone-300 bg-white text-stone-800"
+                }`}
+              >
+                <input
+                  id={id}
+                  type="checkbox"
+                  name="priceTierId"
+                  value={option.id}
+                  checked={isChecked}
+                  disabled={pending || (!isChecked && full)}
+                  onChange={(e) => toggle(option.id, e.target.checked)}
+                  className="h-5 w-5 shrink-0 accent-amber-600"
+                />
+                <span>{formatPriceVnd(option.priceVnd)}</span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </fieldset>
   );
 }
 
-export function PriceTierForm({ initialValues }: { initialValues: string[] }) {
+export function PriceTierForm({
+  options,
+  initialChecked,
+}: {
+  options: PriceTierOption[];
+  initialChecked: string[];
+}) {
   const initialState: PriceTierFormState = {
     version: 0,
     error: null,
     success: null,
-    rowErrors: {},
-    values: initialValues,
+    checkedIds: initialChecked,
   };
   const [state, formAction, pending] = useActionState(savePriceTiersAction, initialState);
+
+  if (options.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed border-stone-300 p-3 text-sm text-stone-600">
+        Quản trị viên chưa đặt mức giá chung nào. Vui lòng liên hệ quản trị viên.
+      </p>
+    );
+  }
 
   return (
     <form action={formAction} className="space-y-4" noValidate>
       <p className="text-sm text-stone-600">
-        Tối đa {PRICE_TIER_MAX_COUNT} mức, mỗi mức từ {vnd(PRICE_TIER_MIN_VND)} đến{" "}
-        {vnd(PRICE_TIER_MAX_VND)} đ, là bội số của {vnd(PRICE_TIER_STEP_VND)} đ.
+        Tick các mức giá quán bán (tối đa {PRICE_TIER_MAX_COUNT} mức). Danh sách mức do quản trị
+        viên đặt.
       </p>
 
       {state.error ? (
@@ -154,10 +114,10 @@ export function PriceTierForm({ initialValues }: { initialValues: string[] }) {
         </div>
       ) : null}
 
-      <PriceTierRows
+      <PriceTierChecks
         key={state.version}
-        initial={state.values}
-        rowErrors={state.rowErrors}
+        options={options}
+        initialChecked={state.checkedIds}
         pending={pending}
       />
 

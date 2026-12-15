@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /* Giỏ hàng trên trang quán (cần database; bỏ qua nếu không có DATABASE_URL). */
 
@@ -61,7 +62,11 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     ids.soup = await dish(ids.shopA, "Canh rau", 7000);
     ids.soldOut = await dish(ids.shopA, "Gà hết", 40000, false);
     // Quán A có mức giá (có phần tự chọn suất); quán B chưa có.
-    ids.tier35 = (await db.shopPriceTier.create({ data: { shopId: ids.shopA, priceVnd: 35000 } })).id;
+    ids.tier35 = (
+      await db.shopPriceTier.create({
+        data: { shopId: ids.shopA, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+      })
+    ).id;
     const setMeal = async (shopId: string, name: string, priceVnd: number, dishIds: string[]) =>
       (
         await db.setMeal.create({

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, useTransition } from "react";
+import { formatPriceVnd } from "@/lib/quan/format";
 import { hideDishAction, setDishAvailabilityAction } from "./actions";
 
 export interface DishCardData {
@@ -10,6 +11,9 @@ export interface DishCardData {
   description: string | null;
   imageUrl: string | null;
   isAvailable: boolean;
+  unitPriceVnd: number | null;
+  /** Quán ITEM: món chưa có đơn giá được đánh dấu để người bán bổ sung. */
+  unitPriceRequired?: boolean;
 }
 
 const buttonBase =
@@ -67,6 +71,13 @@ export function DishCard({ dish }: { dish: DishCardData }) {
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-2">
         <h3 className="break-words text-sm font-bold text-stone-900">{dish.name}</h3>
+        {dish.unitPriceVnd !== null ? (
+          <p data-testid="dish-unit-price" className="text-sm font-semibold text-amber-800">
+            {formatPriceVnd(dish.unitPriceVnd)}
+          </p>
+        ) : dish.unitPriceRequired ? (
+          <p className="text-xs font-semibold text-red-700">Chưa có đơn giá</p>
+        ) : null}
         {dish.description ? (
           <p className="line-clamp-2 break-words text-xs text-stone-600">{dish.description}</p>
         ) : null}

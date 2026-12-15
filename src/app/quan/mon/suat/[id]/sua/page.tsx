@@ -3,6 +3,7 @@ import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopDishes } from "@/lib/quan/dishes";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
+import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { getShopSetMeal } from "@/lib/quan/set-meals";
 import { SetMealForm } from "../../set-meal-form";
 
@@ -16,6 +17,7 @@ export default async function EditSetMealPage({
   const session = await requireRolePage("SELLER");
   const shopId = session.user.shopId;
   const { id } = await params;
+  if (shopId) await redirectUnlessComboShop(shopId);
   // Chỉ tìm trong quán của phiên: suất của quán khác trả về 404.
   const setMeal = shopId ? await getShopSetMeal(shopId, id) : null;
   if (!shopId || !setMeal) notFound();

@@ -59,7 +59,8 @@ async function createSeller(label: string): Promise<Seller> {
   if (!prisma) throw new Error("no database");
   const username = `e2e-qs-${label}-${tag}`;
   const shop = await prisma.shop.create({
-    data: { slug: `e2e-qs-${label}-${tag}`, name: `Quán ${label} ${tag}` },
+    // Suất mẫu chỉ dành cho quán bán suất.
+    data: { slug: `e2e-qs-${label}-${tag}`, name: `Quán ${label} ${tag}`, saleMode: "COMBO" },
   });
   const account = await prisma.account.create({
     data: {

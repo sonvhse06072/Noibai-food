@@ -50,6 +50,8 @@ function addItem(setMealId: string, dishId: string) {
 }
 
 const fakeDb = {
+  // Suất mẫu chỉ dành cho quán bán suất (COMBO).
+  shop: { findUnique: vi.fn(async () => ({ saleMode: "COMBO" as const })) },
   dish: {
     findMany: vi.fn(async ({ where }: { where: Where }) =>
       state.dishes.filter((d) => matches(d, where)).map((d) => ({ ...d })),
@@ -243,6 +245,7 @@ function seedDish(shopId: string, extra: Partial<Dish> = {}): Dish {
     description: null,
     imageUrl: null,
     priceVnd: 30000,
+    unitPriceVnd: null,
     isAvailable: true,
     isHidden: false,
     sortOrder: 0,

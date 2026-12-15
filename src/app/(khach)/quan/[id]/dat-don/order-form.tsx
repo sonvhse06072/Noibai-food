@@ -217,6 +217,9 @@ export function OrderForm({
           </span>
         </p>
         <p className="text-sm text-stone-700">Thanh toán khi nhận hàng. Hãy giữ mã đơn để tra cứu.</p>
+        <Link href="/tra-cuu" className={secondaryBtn}>
+          Tra cứu đơn
+        </Link>
         <Link href={`/quan/${shopId}`} className={secondaryBtn}>
           Về trang quán
         </Link>

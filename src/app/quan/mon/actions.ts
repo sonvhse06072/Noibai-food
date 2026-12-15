@@ -15,11 +15,13 @@ import {
   type DishErrorCode,
   type DishFieldErrors,
 } from "@/lib/quan/dishes";
+import { getShopSaleMode } from "@/lib/quan/sale-mode";
 import { saveUploadedImage } from "@/lib/upload";
 
 export interface DishFormValues {
   name: string;
   description: string;
+  unitPrice: string;
 }
 
 export interface DishFormState {
@@ -52,6 +54,7 @@ function readValues(formData: FormData): DishFormValues {
   return {
     name: readString(formData, "name"),
     description: readString(formData, "description"),
+    unitPrice: readString(formData, "unitPrice"),
   };
 }
 
@@ -74,7 +77,11 @@ async function saveDish(
 ): Promise<DishFormState> {
   const shopId = await sellerShopIdOrRedirect();
   const values = readValues(formData);
-  const input = { name: values.name, description: values.description };
+  const input = {
+    name: values.name,
+    description: values.description,
+    unitPrice: values.unitPrice,
+  };
 
   if (mode.kind === "update") {
     // Kiểm tra món tồn tại, đang hiện và thuộc đúng quán trước khi lưu ảnh.
@@ -84,8 +91,14 @@ async function saveDish(
     }
   }
 
+  // Kiểu bán đọc từ DB (không tin client): quán ITEM bắt buộc có đơn giá.
+  const saleMode = await getShopSaleMode(shopId);
+  if (!saleMode) {
+    return { error: DISH_ERROR_MESSAGES["khong-tim-thay"], fieldErrors: {}, values };
+  }
+
   // Kiểm tra dữ liệu trước khi lưu ảnh để không để lại file thừa.
-  const checked = validateDishInput(input);
+  const checked = validateDishInput(input, saleMode);
   if (!checked.ok) {
     return { error: checked.message, fieldErrors: checked.fieldErrors, values };
   }

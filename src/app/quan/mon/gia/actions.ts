@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { AuthError, requireSeller } from "@/lib/auth/guards";
 import { LOGIN_PATH } from "@/lib/auth/routes";
+import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { saveShopPriceTiers, type PriceTierRowErrors } from "@/lib/quan/price-tiers";
 
 export interface PriceTierFormState {
@@ -17,13 +18,16 @@ export interface PriceTierFormState {
 
 /** shopId luôn lấy từ phiên, không bao giờ từ dữ liệu client gửi lên. */
 async function sellerShopIdOrRedirect(): Promise<string> {
+  let shopId: string;
   try {
-    const session = await requireSeller();
-    return session.user.shopId;
+    shopId = (await requireSeller()).user.shopId;
   } catch (err) {
     if (err instanceof AuthError) redirect(LOGIN_PATH);
     throw err;
   }
+  // Quán bán món lẻ không dùng suất mẫu / mức giá.
+  await redirectUnlessComboShop(shopId);
+  return shopId;
 }
 
 export async function savePriceTiersAction(

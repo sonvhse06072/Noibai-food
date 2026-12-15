@@ -88,18 +88,21 @@ model Session {
 }
 
 model Dish {
-  id          String   @id @default(cuid())
-  shopId      String
-  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  name        String
-  description String?
-  imageUrl    String?
-  priceVnd    Int?
-  isAvailable Boolean  @default(true)
-  isHidden    Boolean  @default(false)
-  sortOrder   Int      @default(0)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String   @id @default(cuid())
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name         String
+  description  String?
+  imageUrl     String?
+  /// Giá cũ (không còn đọc/ghi); xem `unitPriceVnd`.
+  priceVnd     Int?
+  /// Đơn giá món lẻ (VND, bội số 1.000). Bắt buộc khi quán bán kiểu ITEM.
+  unitPriceVnd Int?
+  isAvailable  Boolean  @default(true)
+  isHidden     Boolean  @default(false)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   setMealItems SetMealItem[]
   orderItems   OrderItem[]

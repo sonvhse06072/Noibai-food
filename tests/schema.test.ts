@@ -68,7 +68,8 @@ describe("Prisma schema & generated client", () => {
         if (field.kind === "scalar" && /(price|total|amount|fee|vnd)/i.test(field.name)) {
           moneyFieldsFound.push(`${model.name}.${field.name}`);
           expect(field.type).toBe("Int");
-          if (`${model.name}.${field.name}` !== "Dish.priceVnd") {
+          // Giá món có thể trống: giá cũ (không dùng) và đơn giá (chỉ bắt buộc với quán ITEM).
+          if (!["Dish.priceVnd", "Dish.unitPriceVnd"].includes(`${model.name}.${field.name}`)) {
             expect(field.isRequired).toBe(true);
           }
         }
@@ -230,5 +231,21 @@ describe("Shop.saleMode", () => {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
     expect(sql).toMatch(/ADD COLUMN\s+"saleMode" "SaleMode" NOT NULL DEFAULT 'COMBO'/);
     expect(sql).toMatch(/ALTER COLUMN "saleMode" SET DEFAULT 'ITEM'/);
+  });
+});
+
+describe("Dish.unitPriceVnd", () => {
+  it("is a new optional Int column added by its own migration, leaving the old priceVnd untouched", () => {
+    const f = getField("Dish", "unitPriceVnd");
+    expect(f.type).toBe("Int");
+    expect(f.isRequired).toBe(false);
+    expect(getField("Dish", "priceVnd").isRequired).toBe(false);
+    const dirs = fs.readdirSync(MIGRATIONS_DIR).filter((e) => /^\d{14}_dish_unit_price$/.test(e));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toMatch(/ALTER TABLE "Dish" ADD COLUMN\s+"unitPriceVnd" INTEGER;/);
+    const statements = sql.replace(/--.*$/gm, "");
+    expect(statements).not.toMatch(/"priceVnd"/);
+    expect(statements).not.toMatch(/UPDATE|DROP/i);
   });
 });

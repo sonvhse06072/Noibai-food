@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { DISH_ERROR_MESSAGES, listShopDishes, type DishErrorCode } from "@/lib/quan/dishes";
+import { getShopSaleMode } from "@/lib/quan/sale-mode";
 import { DishCard } from "./dish-card";
 import { MenuSubnav } from "./menu-subnav";
 
@@ -31,11 +32,11 @@ export default async function SellerMenuPage({
     );
   }
 
-  const dishes = await listShopDishes(shopId);
+  const [dishes, saleMode] = await Promise.all([listShopDishes(shopId), getShopSaleMode(shopId)]);
 
   return (
     <section className="space-y-4">
-      <MenuSubnav active="mon" />
+      <MenuSubnav active="mon" saleMode={saleMode} />
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-stone-900">Món ({dishes.length})</h2>
         <Link
@@ -73,6 +74,8 @@ export default async function SellerMenuPage({
                 description: dish.description,
                 imageUrl: dish.imageUrl,
                 isAvailable: dish.isAvailable,
+                unitPriceVnd: dish.unitPriceVnd,
+                unitPriceRequired: saleMode === "ITEM",
               }}
             />
           ))}

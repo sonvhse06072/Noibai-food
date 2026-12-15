@@ -1,6 +1,7 @@
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopDishes } from "@/lib/quan/dishes";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
+import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { SetMealForm } from "../set-meal-form";
 
 export const dynamic = "force-dynamic";
@@ -8,6 +9,7 @@ export const dynamic = "force-dynamic";
 export default async function CreateSetMealPage() {
   const session = await requireRolePage("SELLER");
   const shopId = session.user.shopId;
+  if (shopId) await redirectUnlessComboShop(shopId);
   // Chỉ món và mức giá của quán trong phiên mới được đưa ra để chọn.
   const [dishes, tiers] = shopId
     ? await Promise.all([listShopDishes(shopId), listShopPriceTiers(shopId)])

@@ -5,6 +5,7 @@ import { getShopCategoryNames, listCategoryNames } from "@/lib/admin/categories"
 import { getShopById } from "@/lib/admin/shops";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
+import { countDishesWithoutUnitPrice } from "@/lib/quan/dishes";
 import { toggleShopLockAction } from "../../actions";
 import { ShopForm } from "../../shop-form";
 
@@ -26,9 +27,10 @@ export default async function EditShopPage({
   if (!shop) {
     notFound();
   }
-  const [categoryOptions, shopCategories] = await Promise.all([
+  const [categoryOptions, shopCategories, dishesWithoutUnitPrice] = await Promise.all([
     listCategoryNames(),
     getShopCategoryNames([shop.id]),
+    countDishesWithoutUnitPrice(shop.id),
   ]);
 
   return (
@@ -50,6 +52,7 @@ export default async function EditShopPage({
           mode="edit"
           shopId={shop.id}
           categoryOptions={categoryOptions}
+          dishesWithoutUnitPrice={dishesWithoutUnitPrice}
           initialValues={{
             name: shop.name,
             slug: shop.slug,

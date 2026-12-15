@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import {
   createShopAction,
   updateShopAction,
@@ -23,9 +23,17 @@ export interface ShopFormProps {
   initialValues?: Partial<ShopFormValues>;
   /** Every saved dish category, used for suggestions. */
   categoryOptions: string[];
+  /** Sửa quán: số món đang hiện chưa có đơn giá (cảnh báo khi chọn "Món lẻ"). */
+  dishesWithoutUnitPrice?: number;
 }
 
-export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopFormProps) {
+export function ShopForm({
+  mode,
+  shopId,
+  initialValues,
+  categoryOptions,
+  dishesWithoutUnitPrice = 0,
+}: ShopFormProps) {
   const initialState: ShopFormState = {
     error: null,
     fieldErrors: {},
@@ -47,6 +55,15 @@ export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopF
       : createShopAction;
 
   const [state, formAction, pending] = useActionState(boundAction, initialState);
+  const [saleMode, setSaleMode] = useState(state.values.saleMode);
+  const [syncedValues, setSyncedValues] = useState(state.values);
+  if (syncedValues !== state.values) {
+    // Form nạp lại giá trị sau khi gửi lỗi: đồng bộ lựa chọn kiểu bán.
+    setSyncedValues(state.values);
+    setSaleMode(state.values.saleMode);
+  }
+  const showUnitPriceWarning =
+    mode === "edit" && saleMode === "ITEM" && dishesWithoutUnitPrice > 0;
 
   return (
     <form action={formAction} className="space-y-4" noValidate>
@@ -165,7 +182,9 @@ export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopF
         <select
           id="shop-sale-mode"
           name="saleMode"
-          defaultValue={state.values.saleMode}
+          value={saleMode}
+          onChange={(e) => setSaleMode(e.target.value)}
+          aria-describedby={showUnitPriceWarning ? "shop-sale-mode-warning" : undefined}
           className={inputClass}
         >
           {SALE_MODE_OPTIONS.map((option) => (
@@ -174,6 +193,17 @@ export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopF
             </option>
           ))}
         </select>
+        {showUnitPriceWarning ? (
+          <p
+            id="shop-sale-mode-warning"
+            role="status"
+            data-testid="sale-mode-unit-price-warning"
+            className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+          >
+            Quán có {dishesWithoutUnitPrice} món chưa có đơn giá. Bán kiểu &ldquo;Món lẻ&rdquo; cần
+            đơn giá cho từng món: người bán cần bổ sung đơn giá trong tab Món.
+          </p>
+        ) : null}
         {state.fieldErrors.saleMode ? (
           <p className="mt-1 text-sm text-red-700">{state.fieldErrors.saleMode}</p>
         ) : null}

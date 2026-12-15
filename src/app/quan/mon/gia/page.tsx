@@ -1,5 +1,6 @@
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
+import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { MenuSubnav } from "../menu-subnav";
 import { PriceTierForm } from "./price-tier-form";
 
@@ -12,7 +13,7 @@ export default async function SellerPriceTiersPage() {
   if (!shopId) {
     return (
       <section className="space-y-4">
-        <MenuSubnav active="gia" />
+        <MenuSubnav active="gia" saleMode={null} />
         <div className="rounded-2xl border border-stone-200 bg-white p-4">
           <h2 className="text-base font-bold text-stone-900">Mức giá suất</h2>
           <p className="mt-2 text-sm text-stone-600">
@@ -23,11 +24,12 @@ export default async function SellerPriceTiersPage() {
     );
   }
 
+  await redirectUnlessComboShop(shopId);
   const tiers = await listShopPriceTiers(shopId);
 
   return (
     <section className="space-y-4">
-      <MenuSubnav active="gia" />
+      <MenuSubnav active="gia" saleMode="COMBO" />
       <h2 className="text-lg font-bold text-stone-900">Mức giá suất</h2>
       <div className="rounded-2xl border border-stone-200 bg-white p-4">
         <PriceTierForm initialValues={tiers.map((t) => String(t.priceVnd))} />

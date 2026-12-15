@@ -18,15 +18,24 @@ export interface DishFormProps {
   dishId?: string;
   currentImageUrl?: string | null;
   initialValues?: Partial<DishFormValues>;
+  /** Quán bán món lẻ (ITEM) bắt buộc có đơn giá; quán bán suất được để trống. */
+  unitPriceRequired: boolean;
 }
 
-export function DishForm({ mode, dishId, currentImageUrl, initialValues }: DishFormProps) {
+export function DishForm({
+  mode,
+  dishId,
+  currentImageUrl,
+  initialValues,
+  unitPriceRequired,
+}: DishFormProps) {
   const initialState: DishFormState = {
     error: null,
     fieldErrors: {},
     values: {
       name: initialValues?.name ?? "",
       description: initialValues?.description ?? "",
+      unitPrice: initialValues?.unitPrice ?? "",
     },
   };
   const action =
@@ -78,6 +87,31 @@ export function DishForm({ mode, dishId, currentImageUrl, initialValues }: DishF
         />
         {state.fieldErrors.description ? (
           <p className="mt-1 text-sm text-red-700">{state.fieldErrors.description}</p>
+        ) : null}
+      </div>
+
+      <div>
+        <label htmlFor="dish-unit-price" className="text-sm font-medium text-stone-700">
+          Đơn giá (đ) {unitPriceRequired ? <span className="text-red-600">*</span> : null}
+        </label>
+        <input
+          id="dish-unit-price"
+          name="unitPrice"
+          type="text"
+          inputMode="numeric"
+          required={unitPriceRequired}
+          maxLength={12}
+          defaultValue={state.values.unitPrice}
+          placeholder="Ví dụ: 35000"
+          aria-describedby="dish-unit-price-hint"
+          className={inputClass}
+        />
+        <p id="dish-unit-price-hint" className="mt-1 text-xs text-stone-500">
+          Từ 1.000 đ đến 1.000.000 đ, là bội số của 1.000 đ.
+          {unitPriceRequired ? "" : " Có thể để trống."}
+        </p>
+        {state.fieldErrors.unitPrice ? (
+          <p className="mt-1 text-sm text-red-700">{state.fieldErrors.unitPrice}</p>
         ) : null}
       </div>
 

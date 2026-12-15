@@ -76,6 +76,8 @@ const tierTable = {
 
 const fakeDb = {
   shopPriceTier: tierTable,
+  // Mức giá chỉ dành cho quán bán suất (COMBO).
+  shop: { findUnique: async () => ({ saleMode: "COMBO" as const }) },
   async $transaction<T>(fn: (tx: { shopPriceTier: typeof tierTable }) => Promise<T>): Promise<T> {
     const snapshot = rows.map((r) => ({ ...r }));
     try {

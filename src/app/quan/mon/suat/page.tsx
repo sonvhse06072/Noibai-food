@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { formatPriceVnd } from "@/lib/quan/format";
+import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import {
   listShopSetMeals,
   SET_MEAL_ERROR_MESSAGES,
@@ -32,7 +33,7 @@ export default async function SellerSetMealsPage({
   if (!shopId) {
     return (
       <section className="space-y-4">
-        <MenuSubnav active="suat" />
+        <MenuSubnav active="suat" saleMode={null} />
         <div className="rounded-2xl border border-stone-200 bg-white p-4">
           <h2 className="text-base font-bold text-stone-900">Suất mẫu</h2>
           <p className="mt-2 text-sm text-stone-600">
@@ -43,11 +44,12 @@ export default async function SellerSetMealsPage({
     );
   }
 
+  await redirectUnlessComboShop(shopId);
   const setMeals = await listShopSetMeals(shopId);
 
   return (
     <section className="space-y-4">
-      <MenuSubnav active="suat" />
+      <MenuSubnav active="suat" saleMode="COMBO" />
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-stone-900">Suất mẫu ({setMeals.length})</h2>
         <Link

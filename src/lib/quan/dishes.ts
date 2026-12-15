@@ -1,4 +1,4 @@
-import type { Dish, PrismaClient } from "@prisma/client";
+import type { Dish, PrismaClient, SaleMode } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { UPLOAD_NAME_PATTERN } from "@/lib/upload";
 
@@ -8,8 +8,10 @@ import { UPLOAD_NAME_PATTERN } from "@/lib/upload";
  * của quán khác được xử lý như không tồn tại. Không có xóa cứng: "Ẩn món" chỉ
  * bật cờ `isHidden`, nên các đơn cũ vẫn giữ nguyên liên kết tới món.
  *
- * Món không có giá riêng: giá nằm ở suất (mức giá của quán). Cột `priceVnd`
- * của món vẫn còn trong DB nhưng không được đọc hay ghi ở đây.
+ * Đơn giá món nằm ở cột `unitPriceVnd` (1.000–1.000.000, bội số 1.000): bắt
+ * buộc với quán bán món lẻ (ITEM), không bắt buộc với quán bán suất (COMBO).
+ * Kiểu bán luôn đọc từ DB theo `shopId`. Cột `priceVnd` cũ vẫn còn trong DB
+ * nhưng không được đọc hay ghi ở đây.
  */
 
 import { DISH_DESCRIPTION_MAX, DISH_NAME_MAX } from "./format";
@@ -27,17 +29,29 @@ export const DISH_ERROR_MESSAGES: Readonly<Record<DishErrorCode, string>> = {
   "anh-khong-hop-le": "Ảnh món không hợp lệ.",
 };
 
-export type DishFieldName = "name" | "description" | "image";
+export const DISH_UNIT_PRICE_MIN = 1_000;
+export const DISH_UNIT_PRICE_MAX = 1_000_000;
+export const DISH_UNIT_PRICE_STEP = 1_000;
+
+export const DISH_UNIT_PRICE_MESSAGES = {
+  required: "Vui lòng nhập đơn giá món.",
+  invalid: "Đơn giá từ 1.000 đ đến 1.000.000 đ và là bội số của 1.000 đ.",
+} as const;
+
+export type DishFieldName = "name" | "description" | "unitPrice" | "image";
 export type DishFieldErrors = Partial<Record<DishFieldName, string>>;
 
 export interface DishInput {
   name: string;
   description?: string | null;
+  /** Đơn giá dạng chữ người bán nhập ("35.000", "35000"...); rỗng = không có. */
+  unitPrice?: string | null;
 }
 
 export interface ValidatedDishInput {
   name: string;
   description: string | null;
+  unitPriceVnd: number | null;
 }
 
 export type DishFailure = {
@@ -58,6 +72,7 @@ export interface DishDb {
     PrismaClient["dish"],
     "findMany" | "findFirst" | "create" | "updateMany"
   >;
+  shop: Pick<PrismaClient["shop"], "findUnique">;
 }
 
 export interface DishDeps {
@@ -90,7 +105,21 @@ export function imageUrlFromUploadName(name: string): string | null {
   return UPLOAD_NAME_PATTERN.test(name) ? `/uploads/${name}` : null;
 }
 
-export function validateDishInput(raw: DishInput): DishValidationResult {
+/** Đơn giá hợp lệ: số nguyên 1.000–1.000.000, bội số 1.000. */
+export function isValidDishUnitPrice(value: number): boolean {
+  return (
+    Number.isInteger(value) &&
+    value >= DISH_UNIT_PRICE_MIN &&
+    value <= DISH_UNIT_PRICE_MAX &&
+    value % DISH_UNIT_PRICE_STEP === 0
+  );
+}
+
+/**
+ * Kiểm tra dữ liệu món. `saleMode` là kiểu bán của quán (đọc từ DB): quán ITEM
+ * bắt buộc có đơn giá, quán COMBO được để trống.
+ */
+export function validateDishInput(raw: DishInput, saleMode: SaleMode): DishValidationResult {
   const fieldErrors: DishFieldErrors = {};
 
   const name = (raw.name ?? "").trim();
@@ -104,10 +133,39 @@ export function validateDishInput(raw: DishInput): DishValidationResult {
     fieldErrors.description = `Chú thích tối đa ${DISH_DESCRIPTION_MAX} ký tự.`;
   }
 
+  const unitPriceText = typeof raw.unitPrice === "string" ? raw.unitPrice.trim() : "";
+  let unitPriceVnd: number | null = null;
+  if (unitPriceText.length > 0) {
+    const parsed = parsePriceVnd(unitPriceText);
+    if (parsed === null || !isValidDishUnitPrice(parsed)) {
+      fieldErrors.unitPrice = DISH_UNIT_PRICE_MESSAGES.invalid;
+    } else {
+      unitPriceVnd = parsed;
+    }
+  } else if (saleMode === "ITEM") {
+    fieldErrors.unitPrice = DISH_UNIT_PRICE_MESSAGES.required;
+  }
+
   if (Object.keys(fieldErrors).length > 0) {
     return fail("du-lieu-khong-hop-le", fieldErrors);
   }
-  return { ok: true, data: { name, description } };
+  return { ok: true, data: { name, description, unitPriceVnd } };
+}
+
+/** Kiểu bán của quán; null nếu quán không tồn tại. */
+async function shopSaleMode(db: DishDb, shopId: string): Promise<SaleMode | null> {
+  const shop = await db.shop.findUnique({ where: { id: shopId }, select: { saleMode: true } });
+  return shop?.saleMode ?? null;
+}
+
+/** Số món đang hiện của quán chưa có đơn giá (để cảnh báo khi đổi sang ITEM). */
+export async function countDishesWithoutUnitPrice(
+  shopId: string,
+  db: { dish: Pick<PrismaClient["dish"], "count"> } = prisma,
+): Promise<number> {
+  const shop = cleanId(shopId);
+  if (!shop) return 0;
+  return db.dish.count({ where: { shopId: shop, isHidden: false, unitPriceVnd: null } });
 }
 
 /** Món đang hiện của quán (món đã ẩn không trả về). */
@@ -145,7 +203,10 @@ export async function createDish(
 ): Promise<DishResult> {
   const shop = cleanId(shopId);
   if (!shop) return fail("khong-tim-thay");
-  const validated = validateDishInput(raw);
+  const db = getDb(deps);
+  const saleMode = await shopSaleMode(db, shop);
+  if (!saleMode) return fail("khong-tim-thay");
+  const validated = validateDishInput(raw, saleMode);
   if (!validated.ok) return validated;
 
   let imageUrl: string | null = null;
@@ -154,9 +215,9 @@ export async function createDish(
     if (!imageUrl) return fail("anh-khong-hop-le", { image: DISH_ERROR_MESSAGES["anh-khong-hop-le"] });
   }
 
-  const { name, description } = validated.data;
-  const dish = await getDb(deps).dish.create({
-    data: { name, description, imageUrl, shopId: shop },
+  const { name, description, unitPriceVnd } = validated.data;
+  const dish = await db.dish.create({
+    data: { name, description, unitPriceVnd, imageUrl, shopId: shop },
   });
   return { ok: true, dish };
 }
@@ -165,7 +226,7 @@ export async function createDish(
 async function updateOwnDish(
   shopId: string,
   dishId: string,
-  data: Partial<Pick<Dish, "name" | "description" | "imageUrl" | "isAvailable" | "isHidden">>,
+  data: Partial<Pick<Dish, "name" | "description" | "unitPriceVnd" | "imageUrl" | "isAvailable" | "isHidden">>,
   deps?: DishDeps,
 ): Promise<DishResult> {
   const shop = cleanId(shopId);
@@ -189,12 +250,17 @@ export async function updateDish(
   options: { imageName?: string | null } = {},
   deps?: DishDeps,
 ): Promise<DishResult> {
-  const validated = validateDishInput(raw);
+  const shop = cleanId(shopId);
+  if (!shop) return fail("khong-tim-thay");
+  const saleMode = await shopSaleMode(getDb(deps), shop);
+  if (!saleMode) return fail("khong-tim-thay");
+  const validated = validateDishInput(raw, saleMode);
   if (!validated.ok) return validated;
 
   const data: Parameters<typeof updateOwnDish>[2] = {
     name: validated.data.name,
     description: validated.data.description,
+    unitPriceVnd: validated.data.unitPriceVnd,
   };
   if (options.imageName) {
     const imageUrl = imageUrlFromUploadName(options.imageName);

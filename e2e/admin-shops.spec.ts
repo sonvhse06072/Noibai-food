@@ -261,6 +261,36 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(page).toHaveURL(/\/admin\/quan$/);
     expect((await prisma!.shop.findUnique({ where: { slug } }))?.saleMode).toBe("COMBO");
 
+    // Đổi sang "Món lẻ": cảnh báo số món (đang hiện) chưa có đơn giá; giá cũ priceVnd không tính.
+    await prisma!.dish.createMany({
+      data: [
+        { shopId: created!.id, name: "Có đơn giá", unitPriceVnd: 30000 },
+        { shopId: created!.id, name: "Chỉ có giá cũ", priceVnd: 30000 },
+        { shopId: created!.id, name: "Chưa có giá" },
+        { shopId: created!.id, name: "Đã ẩn", isHidden: true },
+      ],
+    });
+    await page.goto(`/admin/quan/${created!.id}/sua`);
+    await page.waitForLoadState("networkidle");
+    const warning = page.getByTestId("sale-mode-unit-price-warning");
+    await expect(page.getByLabel("Kiểu bán")).toHaveValue("COMBO");
+    await expect(warning).toHaveCount(0);
+    await page.getByLabel("Kiểu bán").selectOption("ITEM");
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText("2 món chưa có đơn giá");
+    await page.getByLabel("Kiểu bán").selectOption("COMBO");
+    await expect(warning).toHaveCount(0);
+    await page.getByLabel("Kiểu bán").selectOption("ITEM");
+    // Chỉ cảnh báo, vẫn lưu được.
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+    expect((await prisma!.shop.findUnique({ where: { slug } }))?.saleMode).toBe("ITEM");
+    await page.goto(`/admin/quan/${created!.id}/sua`);
+    await expect(page.getByTestId("sale-mode-unit-price-warning")).toContainText("2 món");
+    await page.getByLabel("Kiểu bán").selectOption("COMBO");
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
     // Tài khoản quán bị chặn khỏi trang sửa.
     const seller = await createAccount(Role.SELLER);
     await page.context().clearCookies();

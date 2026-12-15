@@ -66,7 +66,8 @@ test.describe("mức giá suất của quán (cần database)", () => {
   test.beforeAll(async () => {
     if (!prisma) return;
     const shop = await prisma.shop.create({
-      data: { slug: `e2e-qg-${tag}`, name: `Quán giá ${tag}` },
+      // Mức giá chỉ dành cho quán bán suất.
+      data: { slug: `e2e-qg-${tag}`, name: `Quán giá ${tag}`, saleMode: "COMBO" },
     });
     shopId = shop.id;
     accountId = (

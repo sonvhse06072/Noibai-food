@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import { MealType, PrismaClient } from "@prisma/client";
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /**
  * Màn đặt đơn của khách (cần database; bỏ qua nếu không có DATABASE_URL).
@@ -248,7 +249,11 @@ test.describe("khách đặt đơn (cần database)", () => {
     ids.rice = await dish(ids.shopOpen, `Cơm trắng ${tag}`, 10000);
     ids.egg = await dish(ids.shopOpen, names.egg, 15000);
     ids.soup = await dish(ids.shopOpen, `Canh rau ${tag}`, 7000);
-    ids.tier35 = (await db.shopPriceTier.create({ data: { shopId: ids.shopOpen, priceVnd: 35000 } })).id;
+    ids.tier35 = (
+      await db.shopPriceTier.create({
+        data: { shopId: ids.shopOpen, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+      })
+    ).id;
     const setMeal = async (shopId: string, name: string, priceVnd: number, dishIds: string[]) =>
       (
         await db.setMeal.create({

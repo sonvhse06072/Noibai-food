@@ -6,6 +6,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -108,11 +109,19 @@ test.describe("suất mẫu của quán (cần database)", () => {
     if (!prisma) return;
     sellerA = await createSeller("a");
     sellerB = await createSeller("b");
+    const sharedId = async (priceVnd: number) => (await findOrCreatePriceTier(prisma, priceVnd)).id;
     await prisma.shopPriceTier.createMany({
       data: [
-        ...TIERS_A.map((priceVnd, sortOrder) => ({ shopId: sellerA.shopId, priceVnd, sortOrder })),
-        { shopId: sellerB.shopId, priceVnd: TIER_B_ONLY, sortOrder: 0 },
-        { shopId: sellerB.shopId, priceVnd: 70000, sortOrder: 1 },
+        ...(await Promise.all(
+          TIERS_A.map(async (priceVnd, sortOrder) => ({
+            shopId: sellerA.shopId,
+            priceVnd,
+            sortOrder,
+            priceTierId: await sharedId(priceVnd),
+          })),
+        )),
+        { shopId: sellerB.shopId, priceVnd: TIER_B_ONLY, sortOrder: 0, priceTierId: await sharedId(TIER_B_ONLY) },
+        { shopId: sellerB.shopId, priceVnd: 70000, sortOrder: 1, priceTierId: await sharedId(70000) },
       ],
     });
     dishA1 = (

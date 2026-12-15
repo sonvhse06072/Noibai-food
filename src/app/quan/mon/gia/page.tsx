@@ -1,5 +1,5 @@
 import { requireRolePage } from "@/lib/auth/page-guard";
-import { listShopPriceTiers } from "@/lib/quan/price-tiers";
+import { listShopPriceTierChoices } from "@/lib/quan/price-tiers";
 import { MenuSubnav } from "../menu-subnav";
 import { PriceTierForm } from "./price-tier-form";
 
@@ -23,14 +23,17 @@ export default async function SellerPriceTiersPage() {
     );
   }
 
-  const tiers = await listShopPriceTiers(shopId);
+  const choices = await listShopPriceTierChoices(shopId);
 
   return (
     <section className="space-y-4">
       <MenuSubnav active="gia" />
       <h2 className="text-lg font-bold text-stone-900">Mức giá suất</h2>
       <div className="rounded-2xl border border-stone-200 bg-white p-4">
-        <PriceTierForm initialValues={tiers.map((t) => String(t.priceVnd))} />
+        <PriceTierForm
+          options={choices.map((c) => ({ id: c.priceTierId, priceVnd: c.priceVnd }))}
+          initialChecked={choices.filter((c) => c.checked).map((c) => c.priceTierId)}
+        />
       </div>
     </section>
   );

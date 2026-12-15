@@ -223,6 +223,7 @@ function seedTier(shopId: string, priceVnd: number, extra: Partial<ShopPriceTier
   const row: ShopPriceTier = {
     id: `tier_${++seq}`,
     shopId,
+    priceTierId: `pt_${priceVnd}`,
     priceVnd,
     sortOrder: state.tiers.filter((t) => t.shopId === shopId).length,
     deletedAt: null,

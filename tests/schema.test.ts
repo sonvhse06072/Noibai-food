@@ -65,7 +65,11 @@ describe("Prisma schema & generated client", () => {
     for (const model of Prisma.dmmf.datamodel.models) {
       for (const field of model.fields) {
         expect(["Float", "Decimal"]).not.toContain(field.type);
-        if (field.kind === "scalar" && /(price|total|amount|fee|vnd)/i.test(field.name)) {
+        if (
+          field.kind === "scalar" &&
+          /(price|total|amount|fee|vnd)/i.test(field.name) &&
+          !/Id$/.test(field.name) // khóa ngoại (priceTierId) không phải tiền
+        ) {
           moneyFieldsFound.push(`${model.name}.${field.name}`);
           expect(field.type).toBe("Int");
           if (`${model.name}.${field.name}` !== "Dish.priceVnd") {
@@ -202,6 +206,30 @@ describe("Price tiers & dish categories", () => {
     expect(sql).toMatch(/UNIQUE INDEX "[^"]+" ON "ShopPriceTier"\("shopId", "priceVnd"\) WHERE "deletedAt" IS NULL/);
     expect(sql).toMatch(/UNIQUE INDEX "DishCategory_nameKey_key"/);
     expect(sql).not.toMatch(/DROP COLUMN|DROP TABLE/);
+  });
+
+  it("defines shared PriceTier and ShopPriceTier.priceTierId (required reference)", () => {
+    expect(getField("PriceTier", "priceVnd").type).toBe("Int");
+    expect(getField("PriceTier", "sortOrder").type).toBe("Int");
+    expect(getField("PriceTier", "deletedAt").isRequired).toBe(false);
+    expect(getField("ShopPriceTier", "priceTierId").isRequired).toBe(true);
+    expect(getField("ShopPriceTier", "priceTier").relationName).toBeTruthy();
+  });
+
+  it("shared price tier migration only adds, backfills and keeps every shop tick", () => {
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((entry) => /^\d{14}_shared_price_tiers$/.test(entry));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toContain('CREATE TABLE "PriceTier"');
+    expect(sql).toMatch(/UNIQUE INDEX "[^"]+" ON "PriceTier"\("priceVnd"\) WHERE "deletedAt" IS NULL/);
+    expect(sql).toMatch(
+      /UNIQUE INDEX "[^"]+" ON "ShopPriceTier"\("shopId", "priceTierId"\) WHERE "deletedAt" IS NULL/,
+    );
+    expect(sql).toContain('INSERT INTO "PriceTier"');
+    expect(sql).toContain('ALTER COLUMN "priceTierId" SET NOT NULL');
+    expect(sql).not.toMatch(/DROP COLUMN|DROP TABLE|DELETE FROM|"OrderItem"/);
   });
 });
 

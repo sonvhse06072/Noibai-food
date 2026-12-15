@@ -4,9 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
+import { findOrCreatePriceTier } from "@/lib/shared-price-tier";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { placeOrder, type PlaceOrderInput } from "@/lib/order/place";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
+
+const sharedTierId = async (priceVnd: number) => (await findOrCreatePriceTier(prisma, priceVnd)).id;
 
 /**
  * Chạy trên Postgres thật (tự chạy `prisma migrate deploy` trong beforeAll).
@@ -122,9 +125,15 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     created.shop2 = true;
     await prisma.shopPriceTier.createMany({
       data: [
-        { id: ids.tier35, shopId: ids.shop, priceVnd: 35000 },
-        { id: ids.tierDeleted, shopId: ids.shop, priceVnd: 30000, deletedAt: new Date() },
-        { id: ids.tierOther, shopId: ids.shop2, priceVnd: 40000 },
+        { id: ids.tier35, shopId: ids.shop, priceVnd: 35000, priceTierId: await sharedTierId(35000) },
+        {
+          id: ids.tierDeleted,
+          shopId: ids.shop,
+          priceVnd: 30000,
+          priceTierId: await sharedTierId(30000),
+          deletedAt: new Date(),
+        },
+        { id: ids.tierOther, shopId: ids.shop2, priceVnd: 40000, priceTierId: await sharedTierId(40000) },
       ],
     });
   }, MIGRATE_TIMEOUT_MS + 10_000);

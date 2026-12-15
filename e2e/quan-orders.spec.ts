@@ -5,6 +5,7 @@ import { getMealWindows } from "../src/lib/admin/meal-windows";
 import { hashPassword } from "../src/lib/auth/password";
 import { placeOrder } from "../src/lib/order/place";
 import { getVnDate, parseTimeToMinutes } from "../src/lib/time";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -369,7 +370,11 @@ test.describe("tab Đơn của quán (cần database)", () => {
       data: { shopId: sellerA.shopId, name: `Bún chả gộp ${tag}`, priceVnd: 40000 },
     });
     const tier = await prisma!.shopPriceTier.create({
-      data: { shopId: sellerA.shopId, priceVnd: 40000 },
+      data: {
+        shopId: sellerA.shopId,
+        priceVnd: 40000,
+        priceTierId: (await findOrCreatePriceTier(prisma!, 40000)).id,
+      },
     });
     mergeOrderId = await createOrder(sellerA, {
       code: code("M"),

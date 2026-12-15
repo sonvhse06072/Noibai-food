@@ -3,6 +3,7 @@ import { MealType, PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword } from "../src/lib/auth/password";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /**
  * Trang Đơn của quán nhận đơn trực tiếp qua SSE (/api/quan/events).
@@ -103,7 +104,9 @@ async function createSeller(label: string): Promise<Seller> {
   });
   const dishName = `Cơm live ${label} ${tag}`;
   const dish = await db.dish.create({ data: { shopId: shop.id, name: dishName, priceVnd: 35000 } });
-  const tier = await db.shopPriceTier.create({ data: { shopId: shop.id, priceVnd: 35000 } });
+  const tier = await db.shopPriceTier.create({
+    data: { shopId: shop.id, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+  });
   return { shopId: shop.id, username, dishId: dish.id, dishName, tierId: tier.id };
 }
 

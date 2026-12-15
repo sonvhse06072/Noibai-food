@@ -5,11 +5,14 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequestRateLimiter } from "@/lib/auth/ratelimit";
 import { prisma } from "@/lib/db";
+import { findOrCreatePriceTier } from "@/lib/shared-price-tier";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { amendOrder, cancelOrder, type AmendDeps } from "@/lib/order/amend";
 import { ORDER_MAX_PORTIONS, placeOrder } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
+
+const sharedTierId = async (priceVnd: number) => (await findOrCreatePriceTier(prisma, priceVnd)).id;
 
 /**
  * Tranh chấp trên Postgres thật (tự chạy `prisma migrate deploy` trong beforeAll).
@@ -289,17 +292,22 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
 
   it("mức giá và ghi chú: đổi mức giá tính lại giá suất; mức giá quán khác/đã xóa bị từ chối; đơn cũ giữ giá đã chụp", async () => {
     const t30 = await prisma.shopPriceTier.create({
-      data: { shopId: ids.shop, priceVnd: 30000 },
+      data: { shopId: ids.shop, priceVnd: 30000, priceTierId: await sharedTierId(30000) },
     });
     const t45 = await prisma.shopPriceTier.create({
-      data: { shopId: ids.shop, priceVnd: 45000, sortOrder: 1 },
+      data: { shopId: ids.shop, priceVnd: 45000, sortOrder: 1, priceTierId: await sharedTierId(45000) },
     });
     const removed = await prisma.shopPriceTier.create({
-      data: { shopId: ids.shop, priceVnd: 25000, deletedAt: new Date() },
+      data: {
+        shopId: ids.shop,
+        priceVnd: 25000,
+        priceTierId: await sharedTierId(25000),
+        deletedAt: new Date(),
+      },
     });
     await prisma.shop.create({ data: { id: ids.shop2, slug: ids.shop2, name: `Quán 2 ${tag}` } });
     const foreign = await prisma.shopPriceTier.create({
-      data: { shopId: ids.shop2, priceVnd: 20000 },
+      data: { shopId: ids.shop2, priceVnd: 20000, priceTierId: await sharedTierId(20000) },
     });
     try {
       // Đơn tạo trước khi có mức giá: suất tự chọn chụp giá món (12.000 đ).
@@ -379,9 +387,11 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
   });
 
   it("mức giá đã xóa: tăng suất tự chọn bị từ chối, giảm vẫn được; tăng kèm mức giá mới thì được", async () => {
-    const t35 = await prisma.shopPriceTier.create({ data: { shopId: ids.shop, priceVnd: 35000 } });
+    const t35 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 35000, priceTierId: await sharedTierId(35000) },
+    });
     const t40 = await prisma.shopPriceTier.create({
-      data: { shopId: ids.shop, priceVnd: 40000, sortOrder: 1 },
+      data: { shopId: ids.shop, priceVnd: 40000, sortOrder: 1, priceTierId: await sharedTierId(40000) },
     });
     try {
       const phone = newPhone();
@@ -438,7 +448,9 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
   });
 
   it("suất tự chọn nhiều món: lưu id món, tăng được và giữ giá; món Báo hết thì từ chối đúng tên; dòng cũ không có id thì mã lỗi riêng", async () => {
-    const t40 = await prisma.shopPriceTier.create({ data: { shopId: ids.shop, priceVnd: 40000 } });
+    const t40 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 40000, priceTierId: await sharedTierId(40000) },
+    });
     const meat = await prisma.dish.create({
       data: { shopId: ids.shop, name: `Thịt kho trứng ${tag}`, priceVnd: null },
     });

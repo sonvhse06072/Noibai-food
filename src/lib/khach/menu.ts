@@ -1,5 +1,6 @@
 import type { Dish, Prisma, PrismaClient, SaleMode } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import type { TierLimitRule } from "@/lib/order/tier-limits";
 import { isSetMealOrderable } from "@/lib/quan/format";
 import { findAcceptingShopIds, type KhachShopDb } from "./shops";
 
@@ -94,4 +95,60 @@ export async function getKhachShopMenu(
     dishes: dishes.map((d) => ({ ...d, isOrderable: isDishOrderable(d) })),
     setMeals: setMeals.map((s) => ({ ...s, isOrderable: isSetMealOrderable(s) })),
   };
+}
+
+/* ------------------------- Nhóm món + giới hạn theo mức ------------------------- */
+
+export type KhachTierLimitDb = Pick<PrismaClient, "shopDishGroup" | "shopTierLimit">;
+
+export interface KhachDishGroup {
+  id: string;
+  name: string;
+}
+
+export interface KhachCustomSetLimits {
+  /** Nhóm món của quán theo thứ tự hiển thị. */
+  groups: KhachDishGroup[];
+  /** Mức giá chung (PriceTier id) → giới hạn; mức không có = không giới hạn. */
+  rules: Record<string, TierLimitRule>;
+}
+
+/**
+ * Nhóm món và giới hạn chọn món của quán cho các mức giá chung đang dùng (để
+ * builder tự chọn suất đếm theo nhóm, làm mờ mức không hợp, chặn tick). Server
+ * vẫn kiểm lại khi đặt đơn.
+ */
+export async function getKhachCustomSetLimits(
+  shopId: string,
+  sharedTierIds: readonly (string | null)[],
+  deps?: { db?: KhachTierLimitDb },
+): Promise<KhachCustomSetLimits> {
+  if (typeof shopId !== "string" || !ID_PATTERN.test(shopId)) return { groups: [], rules: {} };
+  const db = deps?.db ?? prisma;
+  const tierIds = [...new Set(sharedTierIds.filter((id): id is string => Boolean(id)))];
+  const [groups, limits] = await Promise.all([
+    db.shopDishGroup.findMany({
+      where: { shopId },
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, name: true },
+    }),
+    tierIds.length === 0
+      ? Promise.resolve([])
+      : db.shopTierLimit.findMany({
+          where: { shopId, priceTierId: { in: tierIds } },
+          select: {
+            priceTierId: true,
+            maxDishes: true,
+            groups: { select: { groupId: true, maxCount: true } },
+          },
+        }),
+  ]);
+  const rules: Record<string, TierLimitRule> = {};
+  for (const l of limits) {
+    rules[l.priceTierId] = {
+      maxTotal: l.maxDishes,
+      groupMax: Object.fromEntries(l.groups.map((g) => [g.groupId, g.maxCount])),
+    };
+  }
+  return { groups: groups.map((g) => ({ id: g.id, name: g.name })), rules };
 }

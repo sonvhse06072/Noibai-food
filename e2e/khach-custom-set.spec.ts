@@ -148,3 +148,161 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
     await expectNoHorizontalScroll(page);
   });
 });
+
+/* Giới hạn món theo nhóm ở từng mức giá: 35k = mặn ≤ 2, rau ≤ 1; 40k = mặn ≤ 3, rau ≤ 2,
+ * tổng ≤ 4; 50k chưa cấu hình (không giới hạn). Nhóm tên "Món mặn" để kiểm câu báo không
+ * lặp chữ "món". */
+const lim = {
+  shop: "",
+  man: [] as string[],
+  rau: [] as string[],
+  free: "",
+  tiers: {} as Record<number, string>,
+};
+const manName = (i: number) => `Thịt ${i + 1} ${tag}`;
+const rauName = (i: number) => `Rau ${i + 1} ${tag}`;
+const freeName = `Cơm trắng ${tag}`;
+
+test.describe("tự chọn suất: nhóm món + giới hạn theo mức giá (cần database)", () => {
+  test.skip(!hasDb, "DATABASE_URL chưa được đặt");
+
+  test.beforeAll(async () => {
+    const db = prisma!;
+    lim.shop = (
+      await db.shop.create({
+        data: { slug: `e2e-custom-lim-${tag}`, name: `Quán giới hạn ${tag}`, saleMode: "COMBO" },
+      })
+    ).id;
+    const man = await db.shopDishGroup.create({
+      data: { shopId: lim.shop, name: "Món mặn", nameKey: `mon man ${tag}`, sortOrder: 0 },
+    });
+    const rau = await db.shopDishGroup.create({
+      data: { shopId: lim.shop, name: "Rau", nameKey: `rau ${tag}`, sortOrder: 1 },
+    });
+    let order = 0;
+    for (let i = 0; i < 4; i++) {
+      const d = await db.dish.create({
+        data: { shopId: lim.shop, name: manName(i), groupId: man.id, sortOrder: order++ },
+      });
+      lim.man.push(d.id);
+    }
+    for (let i = 0; i < 2; i++) {
+      const d = await db.dish.create({
+        data: { shopId: lim.shop, name: rauName(i), groupId: rau.id, sortOrder: order++ },
+      });
+      lim.rau.push(d.id);
+    }
+    lim.free = (
+      await db.dish.create({ data: { shopId: lim.shop, name: freeName, sortOrder: order++ } })
+    ).id;
+    for (const [i, priceVnd] of [35000, 40000, 50000].entries()) {
+      const shared = await findOrCreatePriceTier(db, priceVnd);
+      lim.tiers[priceVnd] = (
+        await db.shopPriceTier.create({
+          data: { shopId: lim.shop, priceVnd, sortOrder: i, priceTierId: shared.id },
+        })
+      ).id;
+      if (priceVnd === 50000) continue;
+      await db.shopTierLimit.create({
+        data: {
+          shopId: lim.shop,
+          priceTierId: shared.id,
+          maxDishes: priceVnd === 40000 ? 4 : null,
+          groups: {
+            create: [
+              { groupId: man.id, maxCount: priceVnd === 35000 ? 2 : 3 },
+              { groupId: rau.id, maxCount: priceVnd === 35000 ? 1 : 2 },
+            ],
+          },
+        },
+      });
+    }
+  });
+
+  test.afterAll(async () => {
+    if (!prisma || !lim.shop) return;
+    await prisma.shop.deleteMany({ where: { id: lim.shop } });
+  });
+
+  test("tên nhóm trên card, đếm theo nhóm, mức không hợp bị mờ, tick vượt bị chặn; 360px", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${lim.shop}`);
+    const b = page.getByTestId("custom-set");
+    const bar = b.getByTestId("custom-set-bar");
+    const counts = bar.getByTestId("custom-set-group-counts");
+    const tier = (vnd: number) =>
+      bar.getByRole("group", { name: "Mức giá suất" }).locator("button", {
+        hasText: new RegExp(`^${vnd.toLocaleString("vi-VN").replace(/\./g, "\\.")}`),
+      });
+    const card = (id: string) => b.locator(`[data-builder-dish-id="${id}"] label`);
+    const tick = (id: string) => card(id).click({ position: { x: 20, y: 20 } });
+    const box = (name: string) => b.getByLabel(name, { exact: true });
+
+    // Tên nhóm trên card; món "Không tính" không có nhãn nhóm.
+    await expect(card(lim.man[0]).getByTestId("builder-dish-group")).toHaveText("Món mặn");
+    await expect(card(lim.rau[0]).getByTestId("builder-dish-group")).toHaveText("Rau");
+    await expect(card(lim.free).getByTestId("builder-dish-group")).toHaveCount(0);
+    for (const vnd of [35000, 40000, 50000]) await expectTouchSize(tier(vnd));
+
+    // Chọn 35k trước: tick mặn thứ 3 bị chặn, có thông báo.
+    await tier(35000).click();
+    await expect(tier(35000)).toHaveAttribute("aria-pressed", "true");
+    await expect(counts).toHaveText("Món mặn 0/2 · Rau 0/1");
+    await tick(lim.man[0]);
+    await tick(lim.man[1]);
+    await expect(counts).toHaveText("Món mặn 2/2 · Rau 0/1");
+    await tick(lim.man[2]);
+    await expect(box(manName(2))).not.toBeChecked();
+    await expect(bar.getByRole("alert")).toHaveText("Suất 35.000 đ tối đa 2 món mặn");
+    await expect(counts).toHaveText("Món mặn 2/2 · Rau 0/1");
+    // Món "Không tính" vẫn tick được, không đếm.
+    await tick(lim.free);
+    await expect(box(freeName)).toBeChecked();
+    await expect(bar.getByTestId("custom-set-count")).toHaveText("Đã chọn 3 món");
+    await tick(lim.free);
+
+    // Đổi sang 40k: chọn được 3 mặn + 1 rau; 35k bị mờ kèm lý do.
+    await tier(40000).click();
+    await expect(tier(40000)).toHaveAttribute("aria-pressed", "true");
+    await expect(counts).toHaveText("Món mặn 2/3 · Rau 0/2 · Tổng 2/4");
+    await tick(lim.man[2]);
+    await tick(lim.rau[0]);
+    await expect(box(manName(2))).toBeChecked();
+    await expect(box(rauName(0))).toBeChecked();
+    await expect(counts).toHaveText("Món mặn 3/3 · Rau 1/2 · Tổng 4/4");
+    await expect(tier(35000)).toHaveAttribute("data-tier-fits", "false");
+    await expect(tier(35000)).toHaveAttribute("aria-disabled", "true");
+    await expect(tier(35000).getByTestId("tier-reason")).toHaveText("tối đa 2 món mặn");
+    await expect(tier(50000)).toHaveAttribute("data-tier-fits", "true");
+    // Chạm mức mờ (aria-disabled, vẫn nhận chạm): không đổi mức, báo lý do.
+    await tier(35000).click({ force: true });
+    await expect(tier(40000)).toHaveAttribute("aria-pressed", "true");
+    await expect(bar.getByRole("alert")).toHaveText("Suất 35.000 đ tối đa 2 món mặn.");
+    // Tick rau thứ 2 vượt tổng 4 → bị chặn.
+    await tick(lim.rau[1]);
+    await expect(box(rauName(1))).not.toBeChecked();
+    await expect(bar.getByRole("alert")).toContainText("Suất 40.000 đ tối đa 4 món");
+
+    // 2 mặn + 2 rau cũng được ở 40k.
+    await tick(lim.man[2]);
+    await tick(lim.rau[1]);
+    await expect(box(rauName(1))).toBeChecked();
+    await expect(counts).toHaveText("Món mặn 2/3 · Rau 2/2 · Tổng 4/4");
+    await expect(tier(35000).getByTestId("tier-reason")).toHaveText("tối đa 1 món rau");
+
+    // Mức chưa cấu hình (50k): giữ hành vi cũ, chọn bao nhiêu cũng được.
+    await tier(50000).click();
+    await expect(tier(50000)).toHaveAttribute("aria-pressed", "true");
+    for (const id of [lim.man[2], lim.man[3], lim.free]) await tick(id);
+    await expect(bar.getByTestId("custom-set-count")).toHaveText("Đã chọn 7 món");
+    await expect(counts).toHaveText("Món mặn 4 · Rau 2");
+    await expect(tier(40000)).toHaveAttribute("data-tier-fits", "false");
+    const add = bar.getByRole("button", { name: "Thêm suất vào giỏ" });
+    await expect(add).toBeEnabled();
+    await add.click();
+    await expect(bar.getByText("Đã thêm 1 suất vào giỏ.")).toBeVisible();
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(50000));
+    await expectNoHorizontalScroll(page);
+  });
+});

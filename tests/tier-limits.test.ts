@@ -71,6 +71,26 @@ describe("thông báo tiếng Việt", () => {
     );
   });
 
+  it('không lặp chữ "món" khi tên nhóm đã bắt đầu bằng "món "', () => {
+    const v = { kind: "group" as const, groupId: MAN, max: 2, count: 3 };
+    expect(tierLimitViolationMessage(35000, v, { [MAN]: "Mặn" })).toBe(
+      "Suất 35.000 đ tối đa 2 món mặn",
+    );
+    expect(tierLimitViolationMessage(35000, v, { [MAN]: "Món mặn" })).toBe(
+      "Suất 35.000 đ tối đa 2 món mặn",
+    );
+    expect(tierLimitViolationMessage(35000, v, { [MAN]: "MÓN MẶN" })).toBe(
+      "Suất 35.000 đ tối đa 2 món mặn",
+    );
+    // "Móng giò" không bắt đầu bằng "món " nên giữ nguyên.
+    expect(tierLimitViolationMessage(35000, v, { [MAN]: "Móng giò" })).toBe(
+      "Suất 35.000 đ tối đa 2 món móng giò",
+    );
+    expect(tierLimitMessage(35000, [v], { [MAN]: "Món mặn" })).toBe(
+      "Suất 35.000 đ tối đa 2 món mặn.",
+    );
+  });
+
   it("gộp nhiều vi phạm thành một câu", () => {
     const r = checkTierLimits(pick(4, 3), rule40);
     expect(tierLimitMessage(40000, r.violations, names)).toBe(

@@ -3,7 +3,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { APP_NAME } from "@/lib/app-info";
-import { getKhachShopMenu, isRetailDish, type KhachDish } from "@/lib/khach/menu";
+import {
+  getKhachCustomSetLimits,
+  getKhachShopMenu,
+  isRetailDish,
+  type KhachDish,
+} from "@/lib/khach/menu";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import { ShopImage } from "../../shop-image";
@@ -117,6 +122,14 @@ export default async function KhachShopPage({ params }: Params) {
   const setDishes = dishes.filter((d) => !isRetailDish(d));
   // Quán món lẻ không có suất tự chọn nên không cần mức giá.
   const priceTiers = mode === "COMBO" ? await listShopPriceTiers(shop.id) : [];
+  // Nhóm món + giới hạn theo mức giá cho suất tự chọn (mức chưa cấu hình = không giới hạn).
+  const limits =
+    priceTiers.length > 0
+      ? await getKhachCustomSetLimits(
+          shop.id,
+          priceTiers.map((t) => t.priceTierId),
+        )
+      : { groups: [], rules: {} };
 
   return (
     <article className="space-y-5" data-shop-id={shop.id}>
@@ -245,8 +258,18 @@ export default async function KhachShopPage({ params }: Params) {
               shopId={shop.id}
               dishes={setDishes
                 .filter((d) => d.isOrderable)
-                .map((d) => ({ id: d.id, name: d.name, imageUrl: d.imageUrl }))}
-              priceTiers={priceTiers.map((t) => ({ id: t.id, priceVnd: t.priceVnd }))}
+                .map((d) => ({
+                  id: d.id,
+                  name: d.name,
+                  imageUrl: d.imageUrl,
+                  groupId: d.groupId ?? null,
+                }))}
+              groups={limits.groups}
+              priceTiers={priceTiers.map((t) => ({
+                id: t.id,
+                priceVnd: t.priceVnd,
+                limit: limits.rules[t.priceTierId] ?? null,
+              }))}
             />
           )}
         </section>

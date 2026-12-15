@@ -16,6 +16,7 @@ import {
 } from "@/lib/khach/cart";
 import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
 import { QuantityStepper } from "./quantity-stepper";
+import { CART_SECTION_ID } from "./sticky-cart-bar";
 import { useCart } from "./use-cart";
 
 /** Thông báo giỏ cũ bị xóa vì quán đổi kiểu bán (dùng cả ở màn đặt đơn). */
@@ -35,19 +36,26 @@ function lineUnit(line: CartLine): string {
   return line.kind === "item" ? "món" : "suất";
 }
 
-/** Giỏ của quán đang xem, kèm tổng tiền. Giá chỉ để xem; server tính lại khi đặt. */
+/**
+ * Giỏ của quán đang xem, kèm tổng tiền. Giá chỉ để xem; server tính lại khi đặt.
+ * Giỏ trống thì không hiện khối (trang ngắn hơn); thanh giỏ dính đáy hiện khi
+ * đã có món. Giỏ cũ vừa bị xóa thì vẫn hiện khối để báo cho khách.
+ */
 export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode }) {
   const { cart, cleared, update } = useCart(shopId, mode);
   const unit = cartUnit(mode);
   const portions = cartPortions(cart);
   const total = cartTotalVnd(cart);
 
+  if (cart.lines.length === 0 && !cleared) return null;
+
   return (
     <section
+      id={CART_SECTION_ID}
       aria-labelledby="khach-gio"
       data-testid="cart"
       data-portions={portions}
-      className="min-w-0 space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3"
+      className="min-w-0 scroll-mt-4 space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3"
     >
       <h2 id="khach-gio" className="text-lg font-bold text-stone-900">
         Giỏ hàng

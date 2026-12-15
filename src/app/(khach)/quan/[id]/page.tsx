@@ -15,6 +15,7 @@ import { ShopImage } from "../../shop-image";
 import { AddToCart } from "./add-to-cart";
 import { CartPanel } from "./cart-panel";
 import { CustomSetBuilder } from "./custom-set-builder";
+import { StickyCartBar } from "./sticky-cart-bar";
 
 export const dynamic = "force-dynamic";
 
@@ -57,37 +58,35 @@ function RetailDishList({
           data-retail-dish-id={dish.id}
           data-orderable={dish.isOrderable ? "true" : "false"}
           aria-disabled={dish.isOrderable ? undefined : true}
-          className={`min-w-0 rounded-2xl border border-stone-200 bg-white p-3 ${
+          className={`grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] gap-x-3 rounded-2xl border border-stone-200 bg-white p-3 ${
             dish.isOrderable ? "" : dimmed
           }`}
         >
-          <div className="flex min-w-0 gap-3">
-            <ShopImage
-              src={dish.imageUrl}
-              name={dish.name}
-              className="h-16 w-16 shrink-0 rounded-lg"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-start justify-between gap-2">
-                <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
-                  {dish.name}
-                </h3>
-                <p
-                  data-testid="dish-unit-price"
-                  className="shrink-0 text-base font-semibold text-amber-800"
-                >
-                  {formatPriceVnd(dish.unitPriceVnd)}
-                </p>
-              </div>
-              {dish.description ? (
-                <p className="mt-0.5 break-words text-sm text-stone-600">{dish.description}</p>
-              ) : null}
-              {dish.isOrderable ? null : (
-                <p className="mt-1 text-xs font-semibold text-stone-600">
-                  {unavailableLabel(dish)}
-                </p>
-              )}
+          <ShopImage
+            src={dish.imageUrl}
+            name={dish.name}
+            className="row-span-2 h-16 w-16 shrink-0 rounded-lg"
+          />
+          <div className="min-w-0">
+            <div className="flex min-w-0 items-start justify-between gap-2">
+              <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
+                {dish.name}
+              </h3>
+              <p
+                data-testid="dish-unit-price"
+                className="shrink-0 text-base font-semibold text-amber-800"
+              >
+                {formatPriceVnd(dish.unitPriceVnd)}
+              </p>
             </div>
+            {dish.description ? (
+              <p className="mt-0.5 break-words text-sm text-stone-600">{dish.description}</p>
+            ) : null}
+            {dish.isOrderable ? null : (
+              <p className="mt-1 text-xs font-semibold text-stone-600">
+                {unavailableLabel(dish)}
+              </p>
+            )}
           </div>
           {dish.isOrderable ? (
             <AddToCart
@@ -95,6 +94,7 @@ function RetailDishList({
               mode={mode}
               unit="món"
               label={dish.name}
+              compact
               withNote
               notePlaceholder="Vd: ít cay, không hành"
               item={{
@@ -290,51 +290,55 @@ export default async function KhachShopPage({ params }: Params) {
           )}
         </section>
 
-        <section aria-labelledby="khach-mon-suat" className="space-y-2">
-          <h2 id="khach-mon-suat" className="text-lg font-bold text-stone-900">
-            Món trong suất
-          </h2>
-          {setDishes.length === 0 ? (
-            <p className="text-sm text-stone-600">Quán chưa có món.</p>
-          ) : (
-            <ul aria-label="Món trong suất" className="space-y-2">
-              {setDishes.map((dish) => (
-                <li
-                  key={dish.id}
-                  data-dish-id={dish.id}
-                  data-orderable={dish.isOrderable ? "true" : "false"}
-                  aria-disabled={dish.isOrderable ? undefined : true}
-                  className={`flex min-w-0 gap-3 rounded-2xl border border-stone-200 bg-white p-3 ${
-                    dish.isOrderable ? "" : dimmed
-                  }`}
-                >
-                  <ShopImage
-                    src={dish.imageUrl}
-                    name={dish.name}
-                    className="h-16 w-16 shrink-0 rounded-lg"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
-                      {dish.name}
-                    </h3>
-                    {dish.description ? (
-                      <p className="mt-0.5 break-words text-sm text-stone-600">{dish.description}</p>
-                    ) : null}
-                    {dish.isOrderable ? null : (
-                      <p className="mt-1 text-xs font-semibold text-stone-600">
-                        {unavailableLabel(dish)}
-                      </p>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        {/* Có khối tự chọn suất thì món trong suất đã hiện ở đó; chỉ quán chưa có mức giá giữ mục này. */}
+        {priceTiers.length > 0 ? null : (
+          <section aria-labelledby="khach-mon-suat" className="space-y-2">
+            <h2 id="khach-mon-suat" className="text-lg font-bold text-stone-900">
+              Món trong suất
+            </h2>
+            {setDishes.length === 0 ? (
+              <p className="text-sm text-stone-600">Quán chưa có món.</p>
+            ) : (
+              <ul aria-label="Món trong suất" className="space-y-2">
+                {setDishes.map((dish) => (
+                  <li
+                    key={dish.id}
+                    data-dish-id={dish.id}
+                    data-orderable={dish.isOrderable ? "true" : "false"}
+                    aria-disabled={dish.isOrderable ? undefined : true}
+                    className={`flex min-w-0 gap-3 rounded-2xl border border-stone-200 bg-white p-3 ${
+                      dish.isOrderable ? "" : dimmed
+                    }`}
+                  >
+                    <ShopImage
+                      src={dish.imageUrl}
+                      name={dish.name}
+                      className="h-16 w-16 shrink-0 rounded-lg"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h3 className="min-w-0 break-words text-base font-bold text-stone-900">
+                        {dish.name}
+                      </h3>
+                      {dish.description ? (
+                        <p className="mt-0.5 break-words text-sm text-stone-600">{dish.description}</p>
+                      ) : null}
+                      {dish.isOrderable ? null : (
+                        <p className="mt-1 text-xs font-semibold text-stone-600">
+                          {unavailableLabel(dish)}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
         </>
       )}
 
       <CartPanel shopId={shop.id} mode={mode} />
+      <StickyCartBar shopId={shop.id} mode={mode} />
     </article>
   );
 }

@@ -18,6 +18,8 @@ import { useCart } from "./use-cart";
  * Chọn số suất/món (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 1: bấm ngay
  * "Thêm vào giỏ" là thêm 1; thêm xong số lượng về 1 và card hiện "Trong giỏ: N".
  * `item` null thì chưa thêm được. `withNote` thì có nút "+ Ghi chú" (≤200 ký tự).
+ * `compact`: dùng trong card dạng lưới 2 cột (ảnh | thông tin) — ghi chú nằm ở
+ * cột thông tin dưới mô tả, hàng −/+ và "Thêm vào giỏ" trải hết chiều ngang.
  */
 export function AddToCart({
   shopId,
@@ -28,6 +30,7 @@ export function AddToCart({
   label,
   onAdded,
   withNote = false,
+  compact = false,
 }: {
   shopId: string;
   /** Kiểu bán của quán (giỏ lưu kèm kiểu bán). */
@@ -41,6 +44,8 @@ export function AddToCart({
   onAdded?: () => void;
   /** Hiện ô ghi chú; ghi chú được gắn vào suất khi thêm vào giỏ. */
   withNote?: boolean;
+  /** Card lưới 2 cột: các phần con xếp thẳng vào lưới của card (xem mô tả). */
+  compact?: boolean;
 }) {
   const { cart, add } = useCart(shopId, mode);
   const [quantity, setQuantity] = useState(1);
@@ -74,10 +79,11 @@ export function AddToCart({
     }
   }
 
+  const full = compact ? "col-span-2" : "";
   return (
-    <div className="mt-2 min-w-0">
+    <div className={compact ? "contents" : "mt-2 min-w-0"}>
       {withNote ? (
-        <div className="mb-1 min-w-0">
+        <div className={compact ? "col-start-2 min-w-0" : "mb-1 min-w-0"}>
           <CollapsibleNote
             key={noteKey}
             value={note}
@@ -89,7 +95,7 @@ export function AddToCart({
           />
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className={`flex min-w-0 flex-wrap items-center gap-2 ${compact ? "col-span-2 mt-2" : ""}`}>
         <QuantityStepper
           value={shown}
           min={max > 0 ? 1 : 0}
@@ -111,19 +117,19 @@ export function AddToCart({
         </button>
       </div>
       {inCart > 0 ? (
-        <p data-testid="in-cart" className="mt-1 text-sm font-semibold text-emerald-800">
+        <p data-testid="in-cart" className={`mt-1 text-sm font-semibold text-emerald-800 ${full}`}>
           Trong giỏ: {inCart}
         </p>
       ) : null}
       {room === 0 ? (
-        <p className="mt-1 text-xs font-semibold text-stone-600">
+        <p className={`mt-1 text-xs font-semibold text-stone-600 ${full}`}>
           Giỏ đã đủ {CART_MAX_PORTIONS} {unit}.
         </p>
       ) : null}
       {message ? (
         <p
           role={message.error ? "alert" : "status"}
-          className={`mt-1 break-words text-sm ${message.error ? "text-red-700" : "text-emerald-700"}`}
+          className={`mt-1 break-words text-sm ${full} ${message.error ? "text-red-700" : "text-emerald-700"}`}
         >
           {message.text}
         </p>

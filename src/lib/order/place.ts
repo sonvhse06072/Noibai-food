@@ -14,6 +14,7 @@ import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
 import { publishShopEvent } from "./events";
 import { CUSTOM_PREFIX, formatPortionsAndItems } from "./custom-item";
+import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-limits";
 
 /**
  * Đặt đơn của khách. Mọi kiểm tra và mọi lần ghi nằm trong một transaction,
@@ -27,7 +28,8 @@ export const ORDER_MAX_PORTIONS = 50;
 export const CUSTOMER_NAME_MAX = 60;
 /** Ghi chú tối đa cho mỗi suất (khớp NOTE_MAX của giỏ). */
 export const ORDER_NOTE_MAX = 200;
-const MAX_CUSTOM_DISHES = 20;
+/** Số món tối đa của một suất tự chọn (áp dụng cả khi mức giá có giới hạn riêng). */
+export const MAX_CUSTOM_DISHES = 20;
 
 /** Đơn còn gộp được: quán chưa nấu xong. READY/SHIPPED/CANCELLED thì tạo đơn mới. */
 export const MERGEABLE_STATUSES: readonly OrderStatus[] = [OrderStatus.NEW, OrderStatus.COOKING];
@@ -51,7 +53,8 @@ export type PlaceOrderErrorCode =
   | "PRICE_TIER_NOT_FOUND"
   | "RETAIL_ONLY"
   | "DISH_NOT_PRICED"
-  | "PRICED_DISH_IN_CUSTOM";
+  | "PRICED_DISH_IN_CUSTOM"
+  | "PRICE_TIER_LIMIT";
 
 export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   INVALID_INPUT: "Đơn hàng không hợp lệ.",
@@ -69,6 +72,7 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   RETAIL_ONLY: "Quán này chỉ bán món lẻ, không nhận suất. Vui lòng chọn món lẻ.",
   DISH_NOT_PRICED: "Có món chưa có giá bán lẻ nên chưa đặt lẻ được.",
   PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
+  PRICE_TIER_LIMIT: "Suất tự chọn có nhiều món hơn mức giá cho phép. Vui lòng bỏ bớt món.",
 };
 
 /**
@@ -122,6 +126,8 @@ export interface PlaceOrderTx {
   setMeal: Pick<PrismaClient["setMeal"], "findMany">;
   dish: Pick<PrismaClient["dish"], "findMany">;
   shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
+  shopTierLimit: Pick<PrismaClient["shopTierLimit"], "findMany">;
+  shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findMany">;
   order: Pick<PrismaClient["order"], "findFirst" | "create" | "update">;
   orderItem: Pick<PrismaClient["orderItem"], "createMany">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
@@ -155,8 +161,12 @@ export function generateOrderCode(): string {
   return code;
 }
 
-function fail(code: PlaceOrderErrorCode, itemNames: string[] = []): PlaceOrderFailure {
-  return { ok: false, code, message: PLACE_ORDER_ERROR_MESSAGES[code], itemNames };
+function fail(
+  code: PlaceOrderErrorCode,
+  itemNames: string[] = [],
+  message: string = PLACE_ORDER_ERROR_MESSAGES[code],
+): PlaceOrderFailure {
+  return { ok: false, code, message, itemNames };
 }
 
 /** Hủy transaction (rollback) và trả lỗi cố định. */
@@ -338,7 +348,14 @@ async function loadCatalog(tx: AvailabilityTx, shopId: string, lines: Availabili
   const dishes = dishIds.length
     ? await tx.dish.findMany({
         where: { id: { in: dishIds }, shopId },
-        select: { id: true, name: true, isAvailable: true, isHidden: true, unitPriceVnd: true },
+        select: {
+          id: true,
+          name: true,
+          isAvailable: true,
+          isHidden: true,
+          unitPriceVnd: true,
+          groupId: true,
+        },
       })
     : [];
   return {
@@ -395,21 +412,84 @@ export async function checkLinesAvailability(
   });
 }
 
+interface ActiveTier {
+  priceVnd: number;
+  /** Mức giá chung (PriceTier) mà giới hạn món gắn theo. */
+  priceTierId: string | null;
+}
+
 /** Mức giá còn hiệu lực (chưa xóa mềm) của quán, theo id. */
 async function loadPriceTiers(
   tx: Pick<PlaceOrderTx, "shopPriceTier">,
   shopId: string,
   lines: ValidLine[],
-): Promise<Map<string, number>> {
+): Promise<Map<string, ActiveTier>> {
   const ids = [
     ...new Set(lines.flatMap((l) => (l.kind === "custom" ? [l.priceTierId] : []))),
   ];
   if (ids.length === 0) return new Map();
   const tiers = await tx.shopPriceTier.findMany({
     where: { id: { in: ids }, shopId, deletedAt: null },
-    select: { id: true, priceVnd: true },
+    select: { id: true, priceVnd: true, priceTierId: true },
   });
-  return new Map(tiers.map((t) => [t.id, t.priceVnd]));
+  return new Map(
+    tiers.map((t) => [t.id, { priceVnd: t.priceVnd, priceTierId: t.priceTierId ?? null }]),
+  );
+}
+
+export interface TierLimitTx {
+  shopTierLimit: Pick<PrismaClient["shopTierLimit"], "findMany">;
+  shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findMany">;
+}
+
+/** Giới hạn món đang lưu của quán theo mức giá chung (PriceTier id). Mức không có = không giới hạn. */
+export async function loadTierLimitRules(
+  tx: TierLimitTx,
+  shopId: string,
+  sharedTierIds: (string | null)[],
+): Promise<Map<string, TierLimitRule>> {
+  const ids = [...new Set(sharedTierIds.filter((id): id is string => Boolean(id)))];
+  if (ids.length === 0) return new Map();
+  const limits = await tx.shopTierLimit.findMany({
+    where: { shopId, priceTierId: { in: ids } },
+    select: { priceTierId: true, maxDishes: true, groups: { select: { groupId: true, maxCount: true } } },
+  });
+  return new Map(
+    limits.map((l) => [
+      l.priceTierId,
+      {
+        maxTotal: l.maxDishes,
+        groupMax: Object.fromEntries(l.groups.map((g) => [g.groupId, g.maxCount])),
+      },
+    ]),
+  );
+}
+
+/**
+ * Kiểm một suất tự chọn với giới hạn của mức giá. Trả câu báo lỗi tiếng Việt nêu
+ * nhóm bị vượt (đọc tên nhóm trong cùng transaction), hoặc `null` nếu hợp lệ.
+ */
+export async function tierLimitError(
+  tx: TierLimitTx,
+  shopId: string,
+  priceVnd: number,
+  dishes: { groupId: string | null }[],
+  rule: TierLimitRule | undefined,
+): Promise<string | null> {
+  const check = checkTierLimits(dishes, rule);
+  if (check.ok) return null;
+  const groupIds = check.violations.flatMap((v) => (v.kind === "group" ? [v.groupId] : []));
+  const groups = groupIds.length
+    ? await tx.shopDishGroup.findMany({
+        where: { shopId, id: { in: groupIds } },
+        select: { id: true, name: true },
+      })
+    : [];
+  return tierLimitMessage(
+    priceVnd,
+    check.violations,
+    Object.fromEntries(groups.map((g) => [g.id, g.name])),
+  );
 }
 
 /**
@@ -446,8 +526,8 @@ async function priceLines(
   if (unpriced.length > 0) return fail("DISH_NOT_PRICED", unpriced);
   if (pricedInCustom.length > 0) return fail("PRICED_DISH_IN_CUSTOM", pricedInCustom);
 
-  const tierPrice = await loadPriceTiers(tx, shopId, lines);
-  if (lines.some((l) => l.kind === "custom" && !tierPrice.has(l.priceTierId))) {
+  const tiers = await loadPriceTiers(tx, shopId, lines);
+  if (lines.some((l) => l.kind === "custom" && !tiers.has(l.priceTierId))) {
     return fail("PRICE_TIER_NOT_FOUND");
   }
 
@@ -484,7 +564,7 @@ async function priceLines(
       });
     } else {
       const picked = line.dishIds.map((id) => catalog.dishById.get(id)!);
-      const unitPriceVnd = tierPrice.get(line.priceTierId)!;
+      const unitPriceVnd = tiers.get(line.priceTierId)!.priceVnd;
       items.push({
         kind: null,
         setMealId: null,
@@ -502,6 +582,30 @@ async function priceLines(
   }
 
   if (unavailable.length > 0) return fail("ITEM_UNAVAILABLE", unavailable);
+
+  // Giới hạn số món theo nhóm của mức giá (đọc trong transaction, nên đúng với
+  // giới hạn lúc đặt). Chỉ món thuộc nhóm được đếm; MAX_CUSTOM_DISHES đã kiểm ở trên.
+  const customLines = lines.filter((l) => l.kind === "custom");
+  if (customLines.length > 0) {
+    const rules = await loadTierLimitRules(
+      tx,
+      shopId,
+      customLines.map((l) => tiers.get(l.priceTierId)!.priceTierId),
+    );
+    for (const line of customLines) {
+      const tier = tiers.get(line.priceTierId)!;
+      const rule = tier.priceTierId ? rules.get(tier.priceTierId) : undefined;
+      if (!rule) continue;
+      const message = await tierLimitError(
+        tx,
+        shopId,
+        tier.priceVnd,
+        line.dishIds.map((id) => ({ groupId: catalog.dishById.get(id)!.groupId ?? null })),
+        rule,
+      );
+      if (message) return fail("PRICE_TIER_LIMIT", [], message);
+    }
+  }
   return { ok: true, items };
 }
 

@@ -42,7 +42,9 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
     const message =
       result.code === "ITEM_UNAVAILABLE"
         ? unavailableItemsMessage(result.itemNames)
-        : withItemNames(PLACE_ORDER_ERROR_MESSAGES[result.code], result.itemNames);
+        : result.code === "PRICE_TIER_LIMIT"
+          ? result.message
+          : withItemNames(PLACE_ORDER_ERROR_MESSAGES[result.code], result.itemNames);
     return { ok: false, code: result.code, message, itemNames: result.itemNames };
   } catch (err) {
     console.error("placeOrderAction failed", err);

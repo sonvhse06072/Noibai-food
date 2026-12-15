@@ -53,7 +53,7 @@ export default async function SellerOrdersPage({
                 aria-current={active ? "page" : undefined}
                 className={`flex min-h-[44px] items-center rounded-lg px-3 text-sm font-semibold ${
                   active
-                    ? "bg-amber-600 text-white"
+                    ? "bg-amber-700 text-white"
                     : "border border-stone-300 bg-white text-stone-700 hover:bg-stone-100"
                 }`}
               >

@@ -84,7 +84,7 @@ function CreateGroupForm({ shopId }: { shopId: string }) {
         <button
           type="submit"
           disabled={pending}
-          className="min-h-[44px] rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+          className="min-h-[44px] rounded-lg bg-amber-700 px-4 text-sm font-semibold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-60"
         >
           {pending ? "Đang thêm…" : "Thêm nhóm"}
         </button>
@@ -288,7 +288,7 @@ function TierLimitForm({
         type="submit"
         disabled={pending}
         aria-label={`Lưu giới hạn mức ${label}`}
-        className="min-h-[44px] w-full rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+        className="min-h-[44px] w-full rounded-lg bg-amber-700 px-4 text-sm font-semibold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-60"
       >
         {pending ? "Đang lưu…" : "Lưu giới hạn"}
       </button>

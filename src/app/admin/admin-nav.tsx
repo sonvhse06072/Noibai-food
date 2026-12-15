@@ -32,7 +32,7 @@ export function AdminNav() {
                 aria-current={isActive ? "page" : undefined}
                 className={`flex min-h-[44px] w-full items-center justify-center rounded-lg px-3 py-2 text-center text-sm font-semibold transition-colors ${
                   isActive
-                    ? "bg-amber-600 text-white shadow-sm"
+                    ? "bg-amber-700 text-white shadow-sm"
                     : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-100"
                 }`}
               >

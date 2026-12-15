@@ -261,7 +261,7 @@ export function CustomSetBuilder({
                 onClick={() => chooseTier(t, reason)}
                 className={`flex min-h-[44px] min-w-[44px] flex-col items-center justify-center rounded-lg border-2 px-3 font-semibold ${
                   active
-                    ? "border-amber-600 bg-amber-600 text-white"
+                    ? "border-amber-700 bg-amber-700 text-white"
                     : reason
                       ? "border-stone-200 bg-stone-100 text-stone-500 opacity-60"
                       : "border-stone-300 bg-white text-stone-900 hover:bg-stone-100"
@@ -298,7 +298,7 @@ export function CustomSetBuilder({
           type="button"
           disabled={!item || room < 1}
           onClick={handleAdd}
-          className="min-h-[44px] w-full rounded-xl bg-amber-600 px-3 text-base font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+          className="min-h-[44px] w-full rounded-xl bg-amber-700 px-3 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50"
         >
           Thêm suất vào giỏ
         </button>

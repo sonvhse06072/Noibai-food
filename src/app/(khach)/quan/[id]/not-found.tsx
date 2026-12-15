@@ -7,7 +7,7 @@ export default function KhachShopNotFound() {
       <p className="mt-2 text-sm text-stone-600">Quán không tồn tại hoặc đang tạm ngừng.</p>
       <Link
         href="/"
-        className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white hover:bg-amber-700"
+        className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-700 px-4 text-sm font-semibold text-white hover:bg-amber-800 active:bg-amber-900"
       >
         Về danh sách quán
       </Link>

@@ -123,7 +123,7 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
       {cart.lines.length > 0 ? (
         <Link
           href={`/quan/${shopId}/dat-don`}
-          className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-600 px-4 text-base font-bold text-white hover:bg-amber-700"
+          className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-700 px-4 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900"
         >
           Đặt đơn
         </Link>

@@ -137,7 +137,7 @@ export function DeliveryPointForm({
         <button
           type="submit"
           disabled={pending}
-          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-amber-600 px-4 text-base font-semibold text-white hover:bg-amber-700 disabled:opacity-60 sm:w-auto"
+          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-amber-700 px-4 text-base font-semibold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-60 sm:w-auto"
         >
           {pending
             ? "Đang lưu..."

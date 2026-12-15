@@ -37,7 +37,7 @@ const SUGGEST_DELAY_MS = 250;
 const input =
   "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900";
 const primaryBtn =
-  "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-600 px-4 text-base font-bold text-white hover:bg-amber-700 disabled:opacity-50";
+  "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-700 px-4 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50";
 const secondaryBtn =
   "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-stone-300 bg-white px-4 text-base font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50";
 

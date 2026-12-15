@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   CART_MAX_PORTIONS,
   cartLineName,
+  cartCountText,
   cartPortions,
   cartTotalVnd,
   cartUnit,
@@ -122,7 +123,7 @@ export function CartPanel({ shopId, mode }: { shopId: string; mode: CartSaleMode
       )}
       <p className="flex items-center justify-between gap-2 border-t border-amber-200 pt-2 text-base font-bold text-stone-900">
         <span data-testid="cart-portions">
-          {portions} {unit}
+          {cartCountText(cart)}
         </span>
         <span>
           Tổng: <span data-testid="cart-total" className="whitespace-nowrap tabular-nums">{formatPriceVnd(total)}</span>

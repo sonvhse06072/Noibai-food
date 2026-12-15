@@ -1,21 +1,23 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useState } from "react";
 import {
   CART_MAX_PORTIONS,
   NOTE_MAX,
+  itemPortionsInCart,
   normalizeNote,
   remainingPortions,
   type CartItem,
   type CartSaleMode,
 } from "@/lib/khach/cart";
+import { CollapsibleNote } from "./collapsible-note";
 import { QuantityStepper } from "./quantity-stepper";
 import { useCart } from "./use-cart";
 
 /**
- * Chọn số suất/món (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 0: bấm + n lần
- * thì thêm đúng n suất giống nhau. `item` null thì chưa thêm được (vd suất tự
- * chọn chưa tick món). `withNote` thì có ô ghi chú (≤200 ký tự) cho suất.
+ * Chọn số suất/món (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 1: bấm ngay
+ * "Thêm vào giỏ" là thêm 1; thêm xong số lượng về 1 và card hiện "Trong giỏ: N".
+ * `item` null thì chưa thêm được. `withNote` thì có nút "+ Ghi chú" (≤200 ký tự).
  */
 export function AddToCart({
   shopId,
@@ -41,13 +43,15 @@ export function AddToCart({
   withNote?: boolean;
 }) {
   const { cart, add } = useCart(shopId, mode);
-  const noteId = useId();
-  const [quantity, setQuantity] = useState(0);
+  const [quantity, setQuantity] = useState(1);
   const [note, setNote] = useState("");
+  // Đổi key sau mỗi lần thêm để ô ghi chú thu gọn lại.
+  const [noteKey, setNoteKey] = useState(0);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const room = remainingPortions(cart);
   const max = Math.max(0, Math.min(CART_MAX_PORTIONS, room));
   const shown = Math.min(quantity, max);
+  const inCart = item ? itemPortionsInCart(cart, item) : 0;
 
   function handleAdd() {
     if (!item || shown < 1) return;
@@ -59,8 +63,9 @@ export function AddToCart({
     const result = add(withNote ? { ...item, note: normalized.note } : item, shown);
     if (result.ok) {
       setMessage({ text: `Đã thêm ${shown} ${unit} vào giỏ.`, error: false });
-      setQuantity(0);
+      setQuantity(1);
       setNote("");
+      setNoteKey((k) => k + 1);
       onAdded?.();
     } else if (result.reason === "LIMIT") {
       setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} ${unit}.`, error: true });
@@ -72,31 +77,22 @@ export function AddToCart({
   return (
     <div className="mt-2 min-w-0">
       {withNote ? (
-        <div className="mb-2 min-w-0">
-          <label htmlFor={noteId} className="block text-sm font-semibold text-stone-700">
-            Ghi chú
-          </label>
-          <textarea
-            id={noteId}
-            rows={2}
-            maxLength={NOTE_MAX}
+        <div className="mb-1 min-w-0">
+          <CollapsibleNote
+            key={noteKey}
             value={note}
-            onChange={(e) => {
-              setNote(e.target.value);
+            placeholder={notePlaceholder}
+            onChange={(v) => {
+              setNote(v);
               setMessage(null);
             }}
-            placeholder={notePlaceholder}
-            className="mt-1 block w-full min-w-0 resize-y rounded-lg border border-stone-300 px-3 py-2 text-base text-stone-900"
           />
-          <p className="mt-0.5 text-right text-xs text-stone-500">
-            {note.length}/{NOTE_MAX}
-          </p>
         </div>
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <QuantityStepper
           value={shown}
-          min={0}
+          min={max > 0 ? 1 : 0}
           max={max}
           onChange={(v) => {
             setQuantity(v);
@@ -114,6 +110,11 @@ export function AddToCart({
           Thêm vào giỏ
         </button>
       </div>
+      {inCart > 0 ? (
+        <p data-testid="in-cart" className="mt-1 text-sm font-semibold text-emerald-800">
+          Trong giỏ: {inCart}
+        </p>
+      ) : null}
       {room === 0 ? (
         <p className="mt-1 text-xs font-semibold text-stone-600">
           Giỏ đã đủ {CART_MAX_PORTIONS} {unit}.

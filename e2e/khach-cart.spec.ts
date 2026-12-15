@@ -146,9 +146,13 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(page.locator("[data-builder-dish-id]")).toHaveCount(0);
 
     const cardB = setCard(page, ids.setB);
-    await cardB.getByRole("button", { name: "Thêm một suất" }).click();
+    // Số lượng mặc định 1: bấm "Thêm vào giỏ" ngay là thêm 1 suất.
+    await expect(cardB.getByTestId("stepper-value")).toHaveText("1");
+    await expect(cardB.getByTestId("in-cart")).toHaveCount(0);
     await cardB.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(cartLine(page, `set:${ids.setB}`)).toHaveAttribute("data-quantity", "1");
+    await expect(cardB.getByTestId("in-cart")).toHaveText("Trong giỏ: 1");
+    await expect(cardB.getByTestId("stepper-value")).toHaveText("1");
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(25000));
 
     // Quán có mức giá thì có phần tự chọn, không có dòng thông báo.
@@ -171,10 +175,15 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     const minus = cardA.getByRole("button", { name: "Bớt một suất" });
     await expectTouchSize(plus);
     await expectTouchSize(minus);
-    await expect(cardA.getByRole("button", { name: "Thêm vào giỏ" })).toBeDisabled();
-    for (let i = 0; i < 5; i++) await plus.click();
+    // Mặc định 1, nút thêm bật sẵn, không bớt xuống dưới 1.
+    await expect(cardA.getByTestId("stepper-value")).toHaveText("1");
+    await expect(cardA.getByRole("button", { name: "Thêm vào giỏ" })).toBeEnabled();
+    await expect(minus).toBeDisabled();
+    for (let i = 0; i < 4; i++) await plus.click();
     await expect(cardA.getByTestId("stepper-value")).toHaveText("5");
     await cardA.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(cardA.getByTestId("in-cart")).toHaveText("Trong giỏ: 5");
+    await expect(cardA.getByTestId("stepper-value")).toHaveText("1");
 
     const lineA = cartLine(page, `set:${ids.setA}`);
     await expect(lineA).toHaveAttribute("data-quantity", "5");
@@ -183,7 +192,6 @@ test.describe("giỏ hàng của khách (cần database)", () => {
 
     // Thêm suất mẫu khác và một suất tự chọn vào cùng giỏ.
     const cardA2 = setCard(page, ids.setA2);
-    await cardA2.getByRole("button", { name: "Thêm một suất" }).click();
     await cardA2.getByRole("button", { name: "Thêm một suất" }).click();
     await cardA2.getByRole("button", { name: "Thêm vào giỏ" }).click();
     const b = builder(page);
@@ -199,9 +207,9 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(total));
 
     // Thêm lại suất giống hệt thì gộp vào dòng cũ.
-    await plus.click();
     await cardA.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(lineA).toHaveAttribute("data-quantity", "6");
+    await expect(cardA.getByTestId("in-cart")).toHaveText("Trong giỏ: 6");
     // Nút −/+ trong giỏ.
     await lineA.getByRole("button", { name: "Bớt một suất" }).click();
     await expect(lineA).toHaveAttribute("data-quantity", "5");
@@ -218,7 +226,6 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await page.goto(`/quan/${ids.shopB}`);
     await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
     const cardB = setCard(page, ids.setB);
-    await cardB.getByRole("button", { name: "Thêm một suất" }).click();
     await cardB.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(25000));
 
@@ -256,8 +263,13 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(dishes).toContainText(`Cơm trắng ${tag}`);
     await expect(dishes).not.toContainText(/\d\s*đ/);
 
-    // Ô ghi chú tối đa 200 ký tự.
+    // Ghi chú thu gọn: chỉ có nút "+ Ghi chú"; bấm thì mở ô và có con trỏ. Tối đa 200 ký tự.
+    await expect(page.locator("textarea")).toHaveCount(0);
+    const openNote = cardA.getByRole("button", { name: "+ Ghi chú" });
+    await expectTouchSize(openNote);
+    await openNote.click();
     const note = cardA.getByLabel("Ghi chú");
+    await expect(note).toBeFocused();
     await expect(note).toHaveAttribute("maxlength", "200");
     await note.fill("x".repeat(250));
     await expect(note).toHaveValue("x".repeat(200));
@@ -267,19 +279,21 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     const add = cardA.getByRole("button", { name: "Thêm vào giỏ" });
     await expectTouchSize(plus);
     await plus.click();
-    await plus.click();
     await expectTouchSize(add);
     await add.click();
     await expect(cardA.getByText("Đã thêm 2 suất vào giỏ.")).toBeVisible();
-    await expect(note).toHaveValue("");
+    // Thêm xong ô ghi chú thu gọn lại, số lượng về 1.
+    await expect(note).toHaveCount(0);
+    await expect(openNote).toBeVisible();
+    await expect(cardA.getByTestId("stepper-value")).toHaveText("1");
 
     const noted = cartLine(page, `set:${ids.setA}#Ít cơm, không hành`);
     await expect(noted).toHaveAttribute("data-quantity", "2");
     await expect(noted.getByTestId("cart-line-note")).toHaveText("Ghi chú: Ít cơm, không hành");
 
     // Cùng suất không ghi chú là một dòng riêng, không hiện ghi chú.
-    await plus.click();
     await add.click();
+    await expect(cardA.getByTestId("in-cart")).toHaveText("Trong giỏ: 3");
     const plain = cartLine(page, `set:${ids.setA}`);
     await expect(plain).toHaveAttribute("data-quantity", "1");
     await expect(plain.getByTestId("cart-line-note")).toHaveCount(0);
@@ -317,8 +331,12 @@ test.describe("giỏ hàng của khách (cần database)", () => {
 
   async function addRetail(page: Page, id: string, quantity: number, note?: string) {
     const card = retailCard(page, id);
-    if (note) await card.getByLabel("Ghi chú").fill(note);
-    for (let i = 0; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
+    if (note) {
+      const openNote = card.getByRole("button", { name: "+ Ghi chú" });
+      if (await openNote.isVisible()) await openNote.click();
+      await card.getByLabel("Ghi chú").fill(note);
+    }
+    for (let i = 1; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
     await expect(card.getByTestId("stepper-value")).toHaveText(String(quantity));
     await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(card.getByText(`Đã thêm ${quantity} món vào giỏ.`)).toBeVisible();
@@ -349,6 +367,10 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(bun.getByRole("heading", { name: `Bún chả ${tag}` })).toBeVisible();
     await expect(bun.getByTestId("dish-unit-price")).toHaveText(priceText(45000));
     await expect(retailCard(page, ids.traDa).getByTestId("dish-unit-price")).toHaveText(priceText(5000));
+    await expect(page.locator("textarea")).toHaveCount(0);
+    await expectTouchSize(bun.getByRole("button", { name: "+ Ghi chú" }));
+    await bun.getByRole("button", { name: "+ Ghi chú" }).click();
+    await expect(bun.getByLabel("Ghi chú")).toBeFocused();
     await expect(bun.getByLabel("Ghi chú")).toHaveAttribute("maxlength", "200");
     await expectTouchSize(bun.getByRole("button", { name: "Thêm một món" }));
     await expectTouchSize(bun.getByRole("button", { name: "Bớt một món" }));
@@ -405,7 +427,6 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(retailCard(page, ids.comboTea).getByTestId("dish-unit-price")).toHaveText(priceText(5000));
 
     const card = setCard(page, ids.comboSet);
-    await card.getByRole("button", { name: "Thêm một suất" }).click();
     await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await addRetail(page, ids.comboTea, 2);
     await expect(cartLine(page, `set:${ids.comboSet}`)).toHaveAttribute("data-quantity", "1");
@@ -426,7 +447,6 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await db.shop.update({ where: { id: ids.shopSwitch }, data: { saleMode: "COMBO" } });
     await page.goto(`/quan/${ids.shopSwitch}`);
     const card = setCard(page, ids.switchSet);
-    await card.getByRole("button", { name: "Thêm một suất" }).click();
     await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(35000));
     await expect(page.getByTestId("cart-cleared")).toHaveCount(0);

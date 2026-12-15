@@ -147,6 +147,18 @@ export function normalizeNote(value: unknown): { note?: string } | null {
   return note ? { note } : {};
 }
 
+/**
+ * Số suất/món của `item` đang có trong giỏ, cộng mọi dòng cùng món/suất bất kể
+ * ghi chú (để card hiện "Trong giỏ: N").
+ */
+export function itemPortionsInCart(cart: Cart, item: CartItem): number {
+  const key = lineKey({ ...item, note: undefined });
+  return cart.lines.reduce(
+    (sum, l) => (lineKey({ ...l, note: undefined }) === key ? sum + l.quantity : sum),
+    0,
+  );
+}
+
 /** Giá suất tự chọn kiểu cũ = tổng giá các món đã chọn (chỉ để hiển thị). */
 export function customSetPriceVnd(dishes: ReadonlyArray<{ priceVnd: number }>): number {
   return dishes.reduce((sum, d) => sum + d.priceVnd, 0);

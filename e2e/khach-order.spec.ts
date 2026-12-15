@@ -398,9 +398,7 @@ test.describe("khách đặt đơn (cần database)", () => {
     await page.goto(`/quan/${ids.shopOpen}`);
     const card = (id: string) => page.locator(`li[data-set-meal-id="${id}"]`);
     await card(ids.setA).getByRole("button", { name: "Thêm một suất" }).click();
-    await card(ids.setA).getByRole("button", { name: "Thêm một suất" }).click();
     await card(ids.setA).getByRole("button", { name: "Thêm vào giỏ" }).click();
-    await card(ids.setB).getByRole("button", { name: "Thêm một suất" }).click();
     await card(ids.setB).getByRole("button", { name: "Thêm vào giỏ" }).click();
     const builder = page.getByTestId("custom-set");
     await builder.getByLabel(`Cơm trắng ${tag}`).check();
@@ -456,7 +454,7 @@ test.describe("khách đặt đơn (cần database)", () => {
 
   async function addRetail(page: Page, dishId: string, quantity: number) {
     const card = page.locator(`li[data-retail-dish-id="${dishId}"]`);
-    for (let i = 0; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
+    for (let i = 1; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
     await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await expect(card.getByText(`Đã thêm ${quantity} món vào giỏ.`)).toBeVisible();
   }
@@ -516,7 +514,6 @@ test.describe("khách đặt đơn (cần database)", () => {
     await page.goto(`/quan/${ids.shopCombo}`);
     await expect(page.getByRole("heading", { name: "Món lẻ / đồ uống" })).toBeVisible();
     const card = page.locator(`li[data-set-meal-id="${ids.comboSet}"]`);
-    await card.getByRole("button", { name: "Thêm một suất" }).click();
     await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
     await addRetail(page, ids.comboTea, 2);
     await expect(page.getByTestId("cart-total")).toHaveText(priceText(50000));
@@ -974,7 +971,18 @@ test.describe("khách đặt đơn (cần database)", () => {
     await page.goto(`/quan/${shop.id}`);
     await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
     await expect(page.getByTestId("custom-set")).toHaveCount(0);
-    await addRetail(page, bunCha, 3);
+    // Tải trang chưa có ô ghi chú nào; bấm "+ Ghi chú" thì mở ô và có con trỏ.
+    await expect(page.locator("textarea")).toHaveCount(0);
+    const bunCard = page.locator(`li[data-retail-dish-id="${bunCha}"]`);
+    // Bấm "Thêm vào giỏ" một lần: giỏ có 1 món, card hiện "Trong giỏ: 1".
+    await bunCard.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(page.getByTestId("cart-portions")).toHaveText("1 món");
+    await expect(bunCard.getByTestId("in-cart")).toHaveText("Trong giỏ: 1");
+    await expect(bunCard.getByTestId("stepper-value")).toHaveText("1");
+    await bunCard.getByRole("button", { name: "+ Ghi chú" }).click();
+    await expect(bunCard.getByLabel("Ghi chú")).toBeFocused();
+    await addRetail(page, bunCha, 2);
+    await expect(bunCard.getByTestId("in-cart")).toHaveText("Trong giỏ: 3");
     await addRetail(page, traDa, 2);
     await addRetail(page, quay, 1);
     await expect(page.getByTestId("cart-total")).toHaveText(priceText(150000));

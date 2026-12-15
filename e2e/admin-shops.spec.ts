@@ -235,6 +235,42 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(alert).toContainText("Không tìm thấy quán.");
   });
 
+  test("admin chọn và sửa kiểu bán; tài khoản quán không đổi được", async ({ page }) => {
+    const admin = await createAccount(Role.ADMIN);
+    await login(page, admin.username);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    const slug = unique("e2e-kieu-ban");
+    createdShopSlugs.push(slug);
+    await page.goto("/admin/quan/them");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel(/Tên quán/).fill(`Quán ${slug}`);
+    await page.getByLabel(/Đường dẫn/).fill(slug);
+    const select = page.getByLabel("Kiểu bán");
+    expect((await select.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await expect(select).toHaveValue("ITEM");
+    await page.getByRole("button", { name: "Tạo quán" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+    const created = await prisma!.shop.findUnique({ where: { slug } });
+    expect(created?.saleMode).toBe("ITEM");
+
+    await page.goto(`/admin/quan/${created!.id}/sua`);
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Kiểu bán").selectOption("COMBO");
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+    expect((await prisma!.shop.findUnique({ where: { slug } }))?.saleMode).toBe("COMBO");
+
+    // Tài khoản quán bị chặn khỏi trang sửa.
+    const seller = await createAccount(Role.SELLER);
+    await page.context().clearCookies();
+    await login(page, seller.username);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    await page.goto(`/admin/quan/${created!.id}/sua`);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    expect((await prisma!.shop.findUnique({ where: { slug } }))?.saleMode).toBe("COMBO");
+  });
+
   test("loại món mới được lưu, quán khác gõ vài chữ đầu (có/không dấu) thấy gợi ý, không tạo trùng", async ({
     page,
   }) => {

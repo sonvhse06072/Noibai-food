@@ -8,6 +8,7 @@ import {
   type ShopFormState,
   type ShopFormValues,
 } from "./actions";
+import { SALE_MODE_OPTIONS } from "@/lib/admin/sale-mode";
 import { CategoryPicker } from "./category-picker";
 
 const inputClass =
@@ -34,6 +35,7 @@ export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopF
       description: initialValues?.description ?? "",
       imageUrl: initialValues?.imageUrl ?? "",
       categories: initialValues?.categories ?? [],
+      saleMode: initialValues?.saleMode ?? "ITEM",
       phone: initialValues?.phone ?? "",
       address: initialValues?.address ?? "",
     },
@@ -155,6 +157,27 @@ export function ShopForm({ mode, shopId, initialValues, categoryOptions }: ShopF
         initial={state.values.categories}
         error={state.fieldErrors.categories}
       />
+
+      <div>
+        <label htmlFor="shop-sale-mode" className="text-sm font-medium text-stone-700">
+          Kiểu bán
+        </label>
+        <select
+          id="shop-sale-mode"
+          name="saleMode"
+          defaultValue={state.values.saleMode}
+          className={inputClass}
+        >
+          {SALE_MODE_OPTIONS.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {state.fieldErrors.saleMode ? (
+          <p className="mt-1 text-sm text-red-700">{state.fieldErrors.saleMode}</p>
+        ) : null}
+      </div>
 
       <div>
         <label htmlFor="shop-phone" className="text-sm font-medium text-stone-700">

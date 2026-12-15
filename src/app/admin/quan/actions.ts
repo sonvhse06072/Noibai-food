@@ -17,6 +17,7 @@ export interface ShopFormValues {
   description: string;
   imageUrl: string;
   categories: string[];
+  saleMode: string;
   phone: string;
   address: string;
 }
@@ -51,6 +52,7 @@ function extractFormValues(formData: FormData): ShopFormValues {
     description: readString(formData, "description"),
     imageUrl: readString(formData, "imageUrl"),
     categories: readCategories(formData),
+    saleMode: readString(formData, "saleMode"),
     phone: readString(formData, "phone"),
     address: readString(formData, "address"),
   };
@@ -63,6 +65,7 @@ function toShopInput(values: ShopFormValues): ShopInput {
     description: values.description,
     imageUrl: values.imageUrl,
     categories: values.categories,
+    saleMode: values.saleMode,
     phone: values.phone,
     address: values.address,
   };

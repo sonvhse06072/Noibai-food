@@ -1,4 +1,4 @@
-import { Prisma, type Shop } from "@prisma/client";
+import { Prisma, type SaleMode, type Shop } from "@prisma/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createShop,
@@ -119,6 +119,7 @@ function createFakeShopDb(cats = createFakeCategoryDb()) {
           imageUrl: (data.imageUrl as string | null) ?? null,
           theme: String(data.theme ?? DEFAULT_SHOP_THEME),
           isLocked: Boolean(data.isLocked ?? false),
+          saleMode: (data.saleMode as SaleMode | undefined) ?? "ITEM",
           phone: (data.phone as string | null) ?? null,
           address: (data.address as string | null) ?? null,
           createdAt: now,
@@ -292,6 +293,28 @@ describe("validateShopInput", () => {
       expect(res.ok, phone).toBe(false);
       if (!res.ok) expect(res.fieldErrors.phone, phone).toBeTruthy();
     }
+  });
+});
+
+describe("shop saleMode", () => {
+  it("defaults new shops to ITEM, saves a chosen mode, and keeps it when omitted on update", async () => {
+    const fake = createFakeShopDb();
+    const a = await createShop({ name: "Quán Lẻ" }, fake.deps);
+    const b = await createShop({ name: "Quán Suất", saleMode: "COMBO" }, fake.deps);
+    expect(a.ok && a.shop.saleMode).toBe("ITEM");
+    expect(b.ok && b.shop.saleMode).toBe("COMBO");
+    if (!a.ok || !b.ok) return;
+
+    const keep = await updateShop(b.shop.id, { name: "Quán Suất 2" }, fake.deps);
+    expect(keep.ok && keep.shop.saleMode).toBe("COMBO");
+    const change = await updateShop(a.shop.id, { name: "Quán Lẻ", saleMode: "COMBO" }, fake.deps);
+    expect(change.ok && change.shop.saleMode).toBe("COMBO");
+  });
+
+  it("rejects an unknown sale mode", () => {
+    const res = validateShopInput({ name: "Quán A", saleMode: "BUFFET" });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.fieldErrors.saleMode).toBeTruthy();
   });
 });
 

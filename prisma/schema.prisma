@@ -25,6 +25,12 @@ enum OrderStatus {
   CANCELLED
 }
 
+/// ITEM = "Món lẻ", COMBO = "Suất/combo".
+enum SaleMode {
+  ITEM
+  COMBO
+}
+
 model Shop {
   id          String   @id @default(cuid())
   slug        String   @unique
@@ -33,6 +39,7 @@ model Shop {
   imageUrl    String?
   theme       String   @default("default")
   isLocked    Boolean  @default(false)
+  saleMode    SaleMode @default(ITEM)
   phone       String?
   address     String?
   createdAt   DateTime @default(now())

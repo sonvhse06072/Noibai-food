@@ -7,23 +7,32 @@ import {
   normalizeNote,
   remainingPortions,
   type CartItem,
+  type CartSaleMode,
 } from "@/lib/khach/cart";
 import { QuantityStepper } from "./quantity-stepper";
 import { useCart } from "./use-cart";
 
 /**
- * Chọn số suất (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 0: bấm + n lần
+ * Chọn số suất/món (nút −/+) rồi bấm "Thêm vào giỏ". Bắt đầu từ 0: bấm + n lần
  * thì thêm đúng n suất giống nhau. `item` null thì chưa thêm được (vd suất tự
  * chọn chưa tick món). `withNote` thì có ô ghi chú (≤200 ký tự) cho suất.
  */
 export function AddToCart({
   shopId,
+  mode,
+  unit = "suất",
+  notePlaceholder = "Vd: ít cơm, không hành",
   item,
   label,
   onAdded,
   withNote = false,
 }: {
   shopId: string;
+  /** Kiểu bán của quán (giỏ lưu kèm kiểu bán). */
+  mode: CartSaleMode;
+  /** Đơn vị hiện trên nút và thông báo: "suất" hoặc "món". */
+  unit?: string;
+  notePlaceholder?: string;
   item: CartItem | null;
   /** Tên suất, dùng cho nhãn trình đọc màn hình. */
   label: string;
@@ -31,7 +40,7 @@ export function AddToCart({
   /** Hiện ô ghi chú; ghi chú được gắn vào suất khi thêm vào giỏ. */
   withNote?: boolean;
 }) {
-  const { cart, add } = useCart(shopId);
+  const { cart, add } = useCart(shopId, mode);
   const noteId = useId();
   const [quantity, setQuantity] = useState(0);
   const [note, setNote] = useState("");
@@ -49,14 +58,14 @@ export function AddToCart({
     }
     const result = add(withNote ? { ...item, note: normalized.note } : item, shown);
     if (result.ok) {
-      setMessage({ text: `Đã thêm ${shown} suất vào giỏ.`, error: false });
+      setMessage({ text: `Đã thêm ${shown} ${unit} vào giỏ.`, error: false });
       setQuantity(0);
       setNote("");
       onAdded?.();
     } else if (result.reason === "LIMIT") {
-      setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} suất.`, error: true });
+      setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} ${unit}.`, error: true });
     } else {
-      setMessage({ text: "Không thêm được suất này.", error: true });
+      setMessage({ text: `Không thêm được ${unit} này.`, error: true });
     }
   }
 
@@ -76,7 +85,7 @@ export function AddToCart({
               setNote(e.target.value);
               setMessage(null);
             }}
-            placeholder="Vd: ít cơm, không hành"
+            placeholder={notePlaceholder}
             className="mt-1 block w-full min-w-0 resize-y rounded-lg border border-stone-300 px-3 py-2 text-base text-stone-900"
           />
           <p className="mt-0.5 text-right text-xs text-stone-500">
@@ -93,7 +102,8 @@ export function AddToCart({
             setQuantity(v);
             setMessage(null);
           }}
-          label={`Số suất ${label}`}
+          label={`Số ${unit} ${label}`}
+          unit={unit}
         />
         <button
           type="button"
@@ -106,7 +116,7 @@ export function AddToCart({
       </div>
       {room === 0 ? (
         <p className="mt-1 text-xs font-semibold text-stone-600">
-          Giỏ đã đủ {CART_MAX_PORTIONS} suất.
+          Giỏ đã đủ {CART_MAX_PORTIONS} {unit}.
         </p>
       ) : null}
       {message ? (

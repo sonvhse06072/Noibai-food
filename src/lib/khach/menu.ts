@@ -1,10 +1,12 @@
-import type { Dish, Prisma, PrismaClient } from "@prisma/client";
+import type { Dish, Prisma, PrismaClient, SaleMode } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { isSetMealOrderable } from "@/lib/quan/format";
 import { findAcceptingShopIds, type KhachShopDb } from "./shops";
 
 /**
- * Menu một quán cho khách (chỉ xem). Món hết/ẩn và suất chứa món hết/ẩn vẫn
+ * Menu một quán cho khách (chỉ xem). Quán ITEM chỉ bán món lẻ (món có đơn giá);
+ * quán COMBO bán suất mẫu, suất tự chọn (món chưa có đơn giá) và món lẻ / đồ
+ * uống (món có đơn giá). Món hết/ẩn và suất chứa món hết/ẩn vẫn
  * hiện nhưng được đánh dấu `isOrderable: false` để trang làm mờ. Suất đã ẩn
  * (người bán bấm "Ẩn suất") không hiện.
  */
@@ -28,6 +30,13 @@ const setMealInclude = {
 type SetMealRow = Prisma.SetMealGetPayload<{ include: typeof setMealInclude }>;
 
 export type KhachDish = Dish & { isOrderable: boolean };
+
+/** Món bán lẻ được: có đơn giá. */
+export function isRetailDish<T extends { unitPriceVnd: number | null }>(
+  dish: T,
+): dish is T & { unitPriceVnd: number } {
+  return typeof dish.unitPriceVnd === "number";
+}
 export type KhachSetMeal = SetMealRow & { isOrderable: boolean };
 
 export interface KhachShopMenu {
@@ -37,6 +46,7 @@ export interface KhachShopMenu {
     description: string | null;
     imageUrl: string | null;
     theme: string;
+    saleMode: SaleMode;
   };
   isAcceptingOrders: boolean;
   dishes: KhachDish[];
@@ -54,7 +64,14 @@ export async function getKhachShopMenu(
   const db = deps?.db ?? prisma;
   const shop = await db.shop.findFirst({
     where: { id: shopId, isLocked: false },
-    select: { id: true, name: true, description: true, imageUrl: true, theme: true },
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      imageUrl: true,
+      theme: true,
+      saleMode: true,
+    },
   });
   if (!shop) return null;
   const orderBy = [

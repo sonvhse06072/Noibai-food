@@ -20,6 +20,24 @@ const ids = {
   setA2: "",
   setB: "",
   tier35: "",
+  // Quán món lẻ (ITEM).
+  shopItem: "",
+  bunCha: "",
+  traDa: "",
+  quay: "",
+  unpriced: "",
+  itemSoldOut: "",
+  itemSet: "",
+  // Quán suất (COMBO) có món lẻ / đồ uống.
+  shopCombo: "",
+  comboRice: "",
+  comboTea: "",
+  comboSet: "",
+  comboTier: "",
+  // Quán dùng để đổi kiểu bán.
+  shopSwitch: "",
+  switchSet: "",
+  switchDish: "",
 };
 
 /** Ảnh suất mẫu (SVG nhúng, không cần file upload). */
@@ -78,11 +96,43 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     ids.setA2 = await setMeal(ids.shopA, "Suất canh", 20000, [ids.rice, ids.soup]);
     const dishB = await dish(ids.shopB, "Bún", 25000);
     ids.setB = await setMeal(ids.shopB, "Suất bún", 25000, [dishB]);
+
+    const priced = async (shopId: string, name: string, unitPriceVnd: number | null, isAvailable = true) =>
+      (await db.dish.create({ data: { shopId, name: `${name} ${tag}`, unitPriceVnd, isAvailable } })).id;
+
+    ids.shopItem = (await db.shop.create({ data: { slug: `e2e-cart-item-${tag}`, name: `Quán bún ${tag}`, saleMode: "ITEM" } })).id;
+    ids.bunCha = await priced(ids.shopItem, "Bún chả", 45000);
+    ids.traDa = await priced(ids.shopItem, "Trà đá", 5000);
+    ids.quay = await priced(ids.shopItem, "Quẩy", 5000);
+    ids.unpriced = await priced(ids.shopItem, "Món chưa giá", null);
+    ids.itemSoldOut = await priced(ids.shopItem, "Nem hết", 20000, false);
+    // Suất của quán ITEM (dữ liệu cũ) không được hiện.
+    ids.itemSet = await setMeal(ids.shopItem, "Suất cũ", 30000, [ids.bunCha]);
+    await db.shopPriceTier.create({
+      data: { shopId: ids.shopItem, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+    });
+
+    ids.shopCombo = (await db.shop.create({ data: { slug: `e2e-cart-combo-${tag}`, name: `Quán cơm ${tag}`, saleMode: "COMBO" } })).id;
+    ids.comboRice = await priced(ids.shopCombo, "Cơm gà", null);
+    ids.comboTea = await priced(ids.shopCombo, "Trà đá", 5000);
+    ids.comboSet = await setMeal(ids.shopCombo, "Suất gà", 40000, [ids.comboRice]);
+    ids.comboTier = (
+      await db.shopPriceTier.create({
+        data: { shopId: ids.shopCombo, priceVnd: 35000, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+      })
+    ).id;
+
+    ids.shopSwitch = (await db.shop.create({ data: { slug: `e2e-cart-switch-${tag}`, name: `Quán đổi ${tag}`, saleMode: "COMBO" } })).id;
+    ids.switchDish = await priced(ids.shopSwitch, "Phở bò", 50000);
+    const switchRice = await priced(ids.shopSwitch, "Cơm rang", null);
+    ids.switchSet = await setMeal(ids.shopSwitch, "Suất rang", 35000, [switchRice]);
   });
 
   test.afterAll(async () => {
     if (!prisma) return;
-    await prisma.shop.deleteMany({ where: { id: { in: [ids.shopA, ids.shopB] } } });
+    await prisma.shop.deleteMany({
+      where: { id: { in: [ids.shopA, ids.shopB, ids.shopItem, ids.shopCombo, ids.shopSwitch].filter(Boolean) } },
+    });
     await prisma.$disconnect();
   });
 
@@ -201,8 +251,8 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     // Suất không có ảnh vẫn có ô thay thế (chữ cái đầu), không có thẻ img.
     await expect(setCard(page, ids.setA2).getByRole("img")).toHaveCount(0);
 
-    // Trang quán không hiện giá món lẻ.
-    const dishes = page.getByRole("list", { name: "Món lẻ" });
+    // Món chưa có đơn giá (chỉ dùng trong suất) không hiện giá.
+    const dishes = page.getByRole("list", { name: "Món trong suất", exact: true });
     await expect(dishes).toContainText(`Cơm trắng ${tag}`);
     await expect(dishes).not.toContainText(/\d\s*đ/);
 
@@ -260,6 +310,142 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(page.getByText("Giỏ đã đủ 50 suất.").first()).toBeVisible();
     await expect(setCard(page, ids.setA2).getByRole("button", { name: "Thêm một suất" })).toBeDisabled();
     await expect(cartLine(page, `set:${ids.setA}`).getByRole("button", { name: "Thêm một suất" })).toBeDisabled();
+    await expectNoHorizontalScroll(page);
+  });
+
+  const retailCard = (page: Page, id: string) => page.locator(`li[data-retail-dish-id="${id}"]`);
+
+  async function addRetail(page: Page, id: string, quantity: number, note?: string) {
+    const card = retailCard(page, id);
+    if (note) await card.getByLabel("Ghi chú").fill(note);
+    for (let i = 0; i < quantity; i++) await card.getByRole("button", { name: "Thêm một món" }).click();
+    await expect(card.getByTestId("stepper-value")).toHaveText(String(quantity));
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(card.getByText(`Đã thêm ${quantity} món vào giỏ.`)).toBeVisible();
+  }
+
+  test("quán món lẻ: danh sách món có ảnh, đơn giá, −/+, ghi chú; không suất mẫu/tự chọn; 3 bún chả + 2 trà đá + 1 quẩy = 150.000 đ; 360px", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopItem}`);
+    // Không có suất mẫu, tự chọn suất (kể cả khi quán còn suất/mức giá cũ).
+    await expect(page.getByRole("heading", { name: "Suất mẫu" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Tự chọn suất" })).toHaveCount(0);
+    await expect(builder(page)).toHaveCount(0);
+    await expect(page.getByTestId("custom-set-no-tier")).toHaveCount(0);
+    await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
+    await expect(page.getByText(`Suất cũ ${tag}`)).toHaveCount(0);
+
+    // Món chưa giá không hiện; món hết vẫn hiện, mờ, không thêm được.
+    const list = page.getByRole("list", { name: "Thực đơn món lẻ" });
+    await expect(list.locator("li[data-retail-dish-id]")).toHaveCount(4);
+    await expect(page.getByText(`Món chưa giá ${tag}`)).toHaveCount(0);
+    const soldOut = retailCard(page, ids.itemSoldOut);
+    await expect(soldOut).toHaveAttribute("data-orderable", "false");
+    await expect(soldOut.getByText("Hết món")).toBeVisible();
+    await expect(soldOut.getByRole("button", { name: "Thêm vào giỏ" })).toHaveCount(0);
+
+    const bun = retailCard(page, ids.bunCha);
+    await expect(bun.getByRole("heading", { name: `Bún chả ${tag}` })).toBeVisible();
+    await expect(bun.getByTestId("dish-unit-price")).toHaveText(priceText(45000));
+    await expect(retailCard(page, ids.traDa).getByTestId("dish-unit-price")).toHaveText(priceText(5000));
+    await expect(bun.getByLabel("Ghi chú")).toHaveAttribute("maxlength", "200");
+    await expectTouchSize(bun.getByRole("button", { name: "Thêm một món" }));
+    await expectTouchSize(bun.getByRole("button", { name: "Bớt một món" }));
+    await expectTouchSize(bun.getByRole("button", { name: "Thêm vào giỏ" }));
+
+    await addRetail(page, ids.bunCha, 3, "Ít bún");
+    await addRetail(page, ids.traDa, 2);
+    await addRetail(page, ids.quay, 1);
+
+    const noted = cartLine(page, `item:${ids.bunCha}#Ít bún`);
+    await expect(noted).toHaveAttribute("data-quantity", "3");
+    await expect(noted.getByTestId("cart-line-note")).toHaveText("Ghi chú: Ít bún");
+    await expect(cartLine(page, `item:${ids.traDa}`)).toHaveAttribute("data-quantity", "2");
+    await expect(cartLine(page, `item:${ids.quay}`)).toHaveAttribute("data-quantity", "1");
+    await expect(cart(page).getByTestId("cart-portions")).toHaveText("6 món");
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(150000));
+    await expectTouchSize(cartLine(page, `item:${ids.traDa}`).getByRole("button", { name: "Thêm một món" }));
+    await expectNoHorizontalScroll(page);
+
+    // Tải lại vẫn còn; giỏ lưu kèm kiểu bán.
+    await page.reload();
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(150000));
+    const stored = await page.evaluate((id) => localStorage.getItem(`cart:${id}`), ids.shopItem);
+    expect(JSON.parse(stored ?? "{}").mode).toBe("ITEM");
+  });
+
+  test("quán suất: có mục Món lẻ / đồ uống; món có đơn giá không có trong tự chọn; 1 suất 40k + 2 trà đá = 50.000 đ", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopCombo}`);
+    await expect(page.getByRole("heading", { name: "Suất mẫu" })).toBeVisible();
+    await expect(builder(page)).toBeVisible();
+    const section = page.getByRole("heading", { name: "Món lẻ / đồ uống" });
+    await expect(section).toBeVisible();
+    // Mục món lẻ nằm dưới phần suất.
+    const setBox = await setCard(page, ids.comboSet).boundingBox();
+    const sectionBox = await section.boundingBox();
+    expect(sectionBox!.y).toBeGreaterThan(setBox!.y);
+
+    // Trà đá (có đơn giá) chỉ ở mục món lẻ; Cơm gà (chưa giá) chỉ ở tự chọn.
+    await expect(page.locator(`[data-builder-dish-id="${ids.comboTea}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-builder-dish-id="${ids.comboRice}"]`)).toHaveCount(1);
+    await expect(retailCard(page, ids.comboRice)).toHaveCount(0);
+    const list = page.getByRole("list", { name: "Món lẻ / đồ uống" });
+    await expect(list.locator("li[data-retail-dish-id]")).toHaveCount(1);
+    await expect(retailCard(page, ids.comboTea).getByTestId("dish-unit-price")).toHaveText(priceText(5000));
+
+    const card = setCard(page, ids.comboSet);
+    await card.getByRole("button", { name: "Thêm một suất" }).click();
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await addRetail(page, ids.comboTea, 2);
+    await expect(cartLine(page, `set:${ids.comboSet}`)).toHaveAttribute("data-quantity", "1");
+    await expect(cartLine(page, `item:${ids.comboTea}`)).toHaveAttribute("data-quantity", "2");
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(50000));
+    await expectTouchSize(retailCard(page, ids.comboTea).getByRole("button", { name: "Thêm một món" }));
+    await expectNoHorizontalScroll(page);
+  });
+
+  test("đổi kiểu bán: giỏ cũ bị xóa kèm thông báo; trang khách đổi theo", async ({ page }) => {
+    const db = prisma!;
+    await db.shop.update({ where: { id: ids.shopSwitch }, data: { saleMode: "COMBO" } });
+    await page.goto(`/quan/${ids.shopSwitch}`);
+    const card = setCard(page, ids.switchSet);
+    await card.getByRole("button", { name: "Thêm một suất" }).click();
+    await card.getByRole("button", { name: "Thêm vào giỏ" }).click();
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(35000));
+    await expect(page.getByTestId("cart-cleared")).toHaveCount(0);
+
+    // Quán chuyển sang bán món lẻ.
+    await db.shop.update({ where: { id: ids.shopSwitch }, data: { saleMode: "ITEM" } });
+    await page.reload();
+    await expect(page.getByTestId("cart-cleared")).toBeVisible();
+    await expect(page.getByTestId("cart-cleared")).toContainText("giỏ cũ đã được xóa");
+    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
+    await expect(builder(page)).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Thực đơn món lẻ" })).toContainText(`Phở bò ${tag}`);
+    await expect(page.getByText(`Cơm rang ${tag}`)).toHaveCount(0);
+    expect(await page.evaluate((id) => localStorage.getItem(`cart:${id}`), ids.shopSwitch)).toBeNull();
+
+    // Thêm món mới: thông báo biến mất; tải lại không báo nữa.
+    await addRetail(page, ids.switchDish, 1);
+    await expect(page.getByTestId("cart-cleared")).toHaveCount(0);
+    await page.reload();
+    await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(50000));
+    await expect(page.getByTestId("cart-cleared")).toHaveCount(0);
+
+    // Đổi lại sang bán suất: giỏ món lẻ bị xóa; màn đặt đơn cũng báo.
+    await db.shop.update({ where: { id: ids.shopSwitch }, data: { saleMode: "COMBO" } });
+    await page.goto(`/quan/${ids.shopSwitch}/dat-don`);
+    await expect(page.getByTestId("order-empty")).toBeVisible();
+    await expect(page.getByTestId("cart-cleared")).toBeVisible();
+    await page.goto(`/quan/${ids.shopSwitch}`);
+    await expect(setCard(page, ids.switchSet)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Món lẻ / đồ uống" })).toBeVisible();
+    await expect(cart(page).getByText("Giỏ đang trống.")).toBeVisible();
+    await expect(page.getByTestId("cart-cleared")).toHaveCount(0);
     await expectNoHorizontalScroll(page);
   });
 });

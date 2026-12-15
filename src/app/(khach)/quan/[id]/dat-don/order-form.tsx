@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
+  cartLineName,
   cartPortions,
   cartTotalVnd,
+  cartUnit,
   emptyCart,
   lineKey,
   lineTotalVnd,
-  type CartLine,
+  type CartSaleMode,
 } from "@/lib/khach/cart";
 import {
   cartToOrderLines,
@@ -20,6 +22,7 @@ import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
 import { normalizePhone, validatePhone } from "@/lib/phone";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions";
+import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
 
 export interface OrderDeliveryPoint {
@@ -38,24 +41,24 @@ const primaryBtn =
 const secondaryBtn =
   "inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-stone-300 bg-white px-4 text-base font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50";
 
-function lineName(line: CartLine): string {
-  return line.kind === "set" ? line.name : `Suất tự chọn: ${line.dishNames.join(", ")}`;
-}
-
 type FieldErrors = Partial<Record<"phone" | "name" | "point", string>>;
 type Done = Extract<PlaceOrderActionResult, { ok: true }>;
 type Failure = { message: string; itemNames: string[] };
 
 export function OrderForm({
   shopId,
+  mode,
   isAcceptingOrders,
   deliveryPoints,
 }: {
   shopId: string;
+  /** Kiểu bán của quán; giỏ lưu với kiểu bán khác bị xóa. */
+  mode: CartSaleMode;
   isAcceptingOrders: boolean;
   deliveryPoints: OrderDeliveryPoint[];
 }) {
-  const { cart, update } = useCart(shopId);
+  const { cart, cleared, update } = useCart(shopId, mode);
+  const unit = cartUnit(mode);
   const [step, setStep] = useState<"form" | "confirm">("form");
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
@@ -224,9 +227,12 @@ export function OrderForm({
   if (cart.lines.length === 0) {
     return (
       <section data-testid="order-empty" className="space-y-3">
-        <p className="text-base text-stone-700">Giỏ đang trống. Hãy chọn suất trước khi đặt đơn.</p>
+        {cleared ? <CartClearedNotice /> : null}
+        <p className="text-base text-stone-700">
+          Giỏ đang trống. Hãy chọn {unit} trước khi đặt đơn.
+        </p>
         <Link href={`/quan/${shopId}`} className={secondaryBtn}>
-          Chọn suất
+          Chọn {unit}
         </Link>
       </section>
     );
@@ -249,7 +255,7 @@ export function OrderForm({
       className="min-w-0 space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3"
     >
       <h2 id="order-summary" className="text-base font-bold text-stone-900">
-        Suất đã chọn
+        {mode === "ITEM" ? "Món đã chọn" : "Suất đã chọn"}
       </h2>
       <ul className="space-y-1">
         {cart.lines.map((line) => (
@@ -259,7 +265,7 @@ export function OrderForm({
             className="flex min-w-0 items-start justify-between gap-2 text-sm text-stone-900"
           >
             <span className="min-w-0 break-words">
-              {lineName(line)} × {line.quantity}
+              {cartLineName(line)} × {line.quantity}
               {line.note ? (
                 <span data-testid="order-line-note" className="block text-xs text-stone-600">
                   Ghi chú: {line.note}
@@ -271,7 +277,9 @@ export function OrderForm({
         ))}
       </ul>
       <p className="flex items-center justify-between gap-2 border-t border-amber-200 pt-2 text-base font-bold text-stone-900">
-        <span data-testid="order-portions">{portions} suất</span>
+        <span data-testid="order-portions">
+          {portions} {unit}
+        </span>
         <span>
           Tổng: <span data-testid="order-total">{formatPriceVnd(total)}</span>
         </span>

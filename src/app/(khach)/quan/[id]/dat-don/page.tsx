@@ -31,6 +31,7 @@ export default async function KhachOrderPage({ params }: Params) {
       </h1>
       <OrderForm
         shopId={menu.shop.id}
+        mode={menu.shop.saleMode}
         isAcceptingOrders={menu.isAcceptingOrders}
         deliveryPoints={points.map((p) => ({
           id: p.id,

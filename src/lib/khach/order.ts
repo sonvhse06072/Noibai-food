@@ -29,6 +29,7 @@ export function cartToOrderLines(cart: Cart): OrderLinePayload[] {
   return cart.lines.map((line) => {
     const note = line.note ? { note: line.note } : {};
     if (line.kind === "set") return { setMealId: line.setMealId, quantity: line.quantity, ...note };
+    if (line.kind === "item") return { dishId: line.dishId, quantity: line.quantity, ...note };
     return {
       dishIds: [...line.dishIds],
       ...(line.priceTierId ? { priceTierId: line.priceTierId } : {}),

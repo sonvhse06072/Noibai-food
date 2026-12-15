@@ -5,39 +5,48 @@ import {
   addToCart,
   cartStorageKey,
   emptyCart,
-  loadCart,
+  loadCartForMode,
   saveCart,
   type AddResult,
   type Cart,
   type CartItem,
+  type CartSaleMode,
 } from "@/lib/khach/cart";
 
 /**
  * Kho giỏ dùng chung cho các component client trên trang quán. Nguồn thật là
- * localStorage (`cart:<shopId>`); snapshot được cache để useSyncExternalStore
- * nhận cùng một object khi không có thay đổi.
+ * localStorage (`cart:<shopId>`), lưu kèm kiểu bán của quán; snapshot được cache
+ * để useSyncExternalStore nhận cùng một object khi không có thay đổi. Giỏ lưu
+ * với kiểu bán khác (quán vừa đổi kiểu bán) bị xóa và `cleared` = true để trang
+ * hiện thông báo.
  */
 
-const EMPTY = emptyCart();
-const snapshots = new Map<string, Cart>();
+interface CartState {
+  cart: Cart;
+  cleared: boolean;
+  mode: CartSaleMode;
+}
+
+const SERVER_STATE: CartState = { cart: emptyCart(), cleared: false, mode: "COMBO" };
+const snapshots = new Map<string, CartState>();
 const listeners = new Map<string, Set<() => void>>();
 
 function notify(shopId: string) {
   for (const fn of listeners.get(shopId) ?? []) fn();
 }
 
-function getCart(shopId: string): Cart {
-  let cart = snapshots.get(shopId);
-  if (!cart) {
-    cart = loadCart(shopId);
-    snapshots.set(shopId, cart);
+function getState(shopId: string, mode: CartSaleMode): CartState {
+  let state = snapshots.get(shopId);
+  if (!state || state.mode !== mode) {
+    state = { ...loadCartForMode(shopId, mode), mode };
+    snapshots.set(shopId, state);
   }
-  return cart;
+  return state;
 }
 
-function writeCart(shopId: string, cart: Cart) {
-  snapshots.set(shopId, cart);
-  saveCart(shopId, cart);
+function writeCart(shopId: string, mode: CartSaleMode, cart: Cart) {
+  snapshots.set(shopId, { cart, cleared: false, mode });
+  saveCart(shopId, cart, undefined, mode);
   notify(shopId);
 }
 
@@ -62,23 +71,23 @@ function subscribe(shopId: string, fn: () => void) {
   };
 }
 
-export function useCart(shopId: string) {
-  const cart = useSyncExternalStore(
+export function useCart(shopId: string, mode: CartSaleMode) {
+  const state = useSyncExternalStore(
     useCallback((fn: () => void) => subscribe(shopId, fn), [shopId]),
-    () => getCart(shopId),
-    () => EMPTY,
+    () => getState(shopId, mode),
+    () => SERVER_STATE,
   );
   const update = useCallback(
-    (fn: (current: Cart) => Cart) => writeCart(shopId, fn(getCart(shopId))),
-    [shopId],
+    (fn: (current: Cart) => Cart) => writeCart(shopId, mode, fn(getState(shopId, mode).cart)),
+    [shopId, mode],
   );
   const add = useCallback(
     (item: CartItem, quantity: number): AddResult => {
-      const result = addToCart(getCart(shopId), item, quantity);
-      if (result.ok) writeCart(shopId, result.cart);
+      const result = addToCart(getState(shopId, mode).cart, item, quantity);
+      if (result.ok) writeCart(shopId, mode, result.cart);
       return result;
     },
-    [shopId],
+    [shopId, mode],
   );
-  return { cart, update, add };
+  return { cart: state.cart, cleared: state.cleared, update, add };
 }

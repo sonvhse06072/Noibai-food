@@ -249,6 +249,25 @@ test.describe("tab Món của quán (cần database)", () => {
       expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
       expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
     }
+    // Card hàng ngang: ảnh 64px bên trái, 3 nút cùng một hàng, card thấp hơn nhiều so với ~400px.
+    const imgBox = await img.boundingBox();
+    expect(Math.round(imgBox?.width ?? 0)).toBe(64);
+    expect(Math.round(imgBox?.height ?? 0)).toBe(64);
+    const rowBoxes = await Promise.all(
+      [
+        c.getByRole("button", { name: "Báo hết" }),
+        c.getByRole("link", { name: "Sửa" }),
+        c.getByRole("button", { name: "Ẩn món" }),
+      ].map((el) => el.boundingBox()),
+    );
+    for (const box of rowBoxes) {
+      expect(box).not.toBeNull();
+      expect(Math.abs(box!.y - rowBoxes[0]!.y)).toBeLessThanOrEqual(1);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(rowBoxes[0]!.x).toBeLessThan(rowBoxes[1]!.x);
+    expect(rowBoxes[1]!.x).toBeLessThan(rowBoxes[2]!.x);
+    expect((await c.boundingBox())?.height ?? 999).toBeLessThanOrEqual(200);
 
     // Sửa món: ô đơn giá có sẵn giá hiện tại; đổi chú thích + đơn giá, giữ ảnh cũ.
     await c.getByRole("link", { name: "Sửa" }).click();

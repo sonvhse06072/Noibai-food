@@ -286,6 +286,16 @@ test.describe("suất mẫu của quán (cần database)", () => {
     ]) {
       await expectTouchSize(el);
     }
+    // Card hàng ngang: ảnh 64px bên trái, nút Sửa / Ẩn suất cùng một hàng.
+    const imgBox = await img.boundingBox();
+    expect(Math.round(imgBox?.width ?? 0)).toBe(64);
+    const [editBox, hideBox] = await Promise.all([
+      c.getByRole("link", { name: "Sửa" }).boundingBox(),
+      c.getByRole("button", { name: "Ẩn suất" }).boundingBox(),
+    ]);
+    expect(Math.abs(editBox!.y - hideBox!.y)).toBeLessThanOrEqual(1);
+    expect(editBox!.x).toBeLessThan(hideBox!.x);
+    expect((await c.boundingBox())?.height ?? 999).toBeLessThanOrEqual(220);
 
     // Sửa giá suất.
     await c.getByRole("link", { name: "Sửa" }).click();

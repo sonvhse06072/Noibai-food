@@ -85,42 +85,50 @@ export default async function SellerSetMealsPage({
                 key={setMeal.id}
                 data-set-meal-id={setMeal.id}
                 data-orderable={reason ? "false" : "true"}
-                className="min-w-0 rounded-2xl border border-stone-200 bg-white p-3 shadow-sm"
+                className="min-w-0 rounded-2xl border border-stone-200 bg-white p-2 shadow-sm"
               >
                 <div className="flex min-w-0 items-start gap-3">
-                  {setMeal.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={setMeal.imageUrl}
-                      alt={setMeal.name}
-                      className="h-16 w-16 shrink-0 rounded-xl border border-stone-200 object-cover"
-                    />
-                  ) : null}
-                  <h3 className="min-w-0 flex-1 break-words text-base font-bold text-stone-900">
-                    {setMeal.name}
-                  </h3>
-                  <p className="shrink-0 text-base font-semibold text-amber-800">
-                    {formatPriceVnd(setMeal.priceVnd)}
-                  </p>
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-stone-100">
+                    {setMeal.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={setMeal.imageUrl}
+                        alt={setMeal.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-2xl font-bold text-stone-400">
+                        {setMeal.name.trim().charAt(0).toUpperCase() || "S"}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <h3 className="break-words text-base font-bold text-stone-900">
+                      {setMeal.name}
+                    </h3>
+                    <p className="text-sm font-semibold text-amber-800">
+                      {formatPriceVnd(setMeal.priceVnd)}
+                    </p>
+                    <ul aria-label="Món trong suất" className="space-y-0.5 text-xs text-stone-700">
+                      {setMeal.items.map((item) => (
+                        <li key={item.id} className="break-words">
+                          • {item.dish.name}
+                          {item.dish.isHidden ? (
+                            <span className="ml-1 font-semibold text-stone-500">(đã ẩn)</span>
+                          ) : !item.dish.isAvailable ? (
+                            <span className="ml-1 font-semibold text-red-700">(hết)</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                    {reason ? (
+                      <p className="self-start rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
+                        Không đặt được: {reason}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
-                <ul aria-label="Món trong suất" className="mt-1 space-y-0.5 text-sm text-stone-700">
-                  {setMeal.items.map((item) => (
-                    <li key={item.id} className="break-words">
-                      • {item.dish.name}
-                      {item.dish.isHidden ? (
-                        <span className="ml-1 text-xs font-semibold text-stone-500">(đã ẩn)</span>
-                      ) : !item.dish.isAvailable ? (
-                        <span className="ml-1 text-xs font-semibold text-red-700">(hết)</span>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-                {reason ? (
-                  <p className="mt-2 inline-block rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
-                    Không đặt được: {reason}
-                  </p>
-                ) : null}
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div data-testid="set-meal-actions" className="mt-2 grid grid-cols-2 gap-2">
                   <Link
                     href={`/quan/mon/suat/${setMeal.id}/sua`}
                     className={`${buttonBase} border-stone-300 bg-white text-stone-800 hover:bg-stone-100`}

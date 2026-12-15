@@ -7,6 +7,7 @@ import { validatePhone } from "@/lib/phone";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 import {
   CUSTOM_NOT_INCREASABLE_MESSAGE,
+  itemUnit,
   customDishIdsOf,
   isCustomItem,
   isLegacyCustomItem,
@@ -708,7 +709,7 @@ async function amendInTx(
       }
       repriced = true;
     }
-    if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
+    if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} ${itemUnit(item)}`);
     if (priceChanged) {
       parts.push(`Đổi mức giá ${label}: ${vnd(item.unitPriceVnd)} → ${vnd(unitPriceVnd)}`);
     }

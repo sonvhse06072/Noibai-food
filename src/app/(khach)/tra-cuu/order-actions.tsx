@@ -2,7 +2,12 @@
 
 import { useState, useTransition } from "react";
 import { NOTE_MAX, normalizeNote } from "@/lib/khach/cart";
-import type { LookupOrder, LookupPriceTier, LookupResult } from "@/lib/khach/lookup";
+import type {
+  LookupNoIncreaseReason,
+  LookupOrder,
+  LookupPriceTier,
+  LookupResult,
+} from "@/lib/khach/lookup";
 import type { AmendItemChange } from "@/lib/order/amend";
 import { formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
 import { CUSTOM_NOT_INCREASABLE_MESSAGE } from "@/lib/order/custom-item";
@@ -17,6 +22,17 @@ const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
 
 /** Cùng lời với server (`RETAIL_PRICE_CHANGED_MESSAGE`); không import amend.ts vào client. */
 export const RETAIL_PRICE_CHANGED_MESSAGE = "Giá món đã đổi, vui lòng đặt thêm đơn mới";
+/** Cùng lời với server (`SALE_MODE_RETIRED_MESSAGE`). */
+export const SALE_MODE_RETIRED_MESSAGE =
+  "Quán không còn bán kiểu này, chỉ giảm, bỏ hoặc sửa ghi chú được.";
+
+/** Câu giải thích vì sao dòng không tăng được. */
+export function noIncreaseMessage(reason: LookupNoIncreaseReason | null, retail: boolean): string {
+  if (reason === "SALE_MODE_RETIRED") return SALE_MODE_RETIRED_MESSAGE;
+  if (reason === "RETAIL_PRICE_CHANGED" || retail) return RETAIL_PRICE_CHANGED_MESSAGE;
+  return CUSTOM_NOT_INCREASABLE_MESSAGE;
+}
+
 export const CHANGE_ERROR_MESSAGE = "Chưa lưu được thay đổi. Vui lòng thử lại.";
 export const PICK_TIER_MESSAGE = "Vui lòng chọn mức giá cho suất tự chọn trước khi tăng suất.";
 
@@ -32,8 +48,9 @@ interface Line {
   /** Mức giá khớp giá dòng lúc mở form (null nếu giá không còn là mức hiệu lực). */
   originalTierId: string | null;
   tierId: string | null;
-  /** false: suất tự chọn kiểu cũ, không tăng được. */
+  /** false: không tăng được (lý do ở `noIncreaseReason`). */
   canIncrease: boolean;
+  noIncreaseReason: LookupNoIncreaseReason | null;
   originalQuantity: number;
   originalName: string;
   quantity: number;
@@ -57,6 +74,7 @@ function initialLines(order: LookupOrder): Line[] {
       originalTierId: matched,
       tierId: matched,
       canIncrease: i.canIncrease,
+      noIncreaseReason: i.noIncreaseReason ?? null,
       originalQuantity: i.quantity,
       originalName: i.ordererName,
       quantity: i.quantity,
@@ -257,6 +275,7 @@ export function OrderActions({
               const noteId = `note-${order.code}-${idx}`;
               const tierName = `tier-${order.code}-${idx}`;
               const maxQty = l.canIncrease ? maxPortions : l.originalQuantity;
+              const unit = l.retail ? "món" : "suất";
               return (
                 <li
                   key={l.id}
@@ -276,7 +295,7 @@ export function OrderActions({
                   </p>
                   {removed ? (
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm text-stone-600">Đã bỏ suất này.</span>
+                      <span className="text-sm text-stone-600">Đã bỏ {unit} này.</span>
                       <button
                         type="button"
                         onClick={() => setLine(l.id, { quantity: l.originalQuantity })}
@@ -289,11 +308,11 @@ export function OrderActions({
                     <>
                       <div className="flex flex-wrap items-center gap-2">
                         <label htmlFor={qtyId} className="text-sm text-stone-700">
-                          Số lượng
+                          Số {unit}
                         </label>
                         <button
                           type="button"
-                          aria-label={`Giảm ${l.name}`}
+                          aria-label={l.retail ? `Giảm món ${l.name}` : `Giảm ${l.name}`}
                           onClick={() => setLine(l.id, { quantity: Math.max(0, l.quantity - 1) })}
                           className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold"
                         >
@@ -316,7 +335,7 @@ export function OrderActions({
                         />
                         <button
                           type="button"
-                          aria-label={`Tăng ${l.name}`}
+                          aria-label={l.retail ? `Tăng món ${l.name}` : `Tăng ${l.name}`}
                           disabled={l.quantity >= maxQty}
                           onClick={() => setLine(l.id, { quantity: Math.min(maxQty, l.quantity + 1) })}
                           className="min-h-[44px] min-w-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold disabled:opacity-40"
@@ -328,12 +347,12 @@ export function OrderActions({
                           onClick={() => setLine(l.id, { quantity: 0 })}
                           className={`${BTN} border border-red-300 bg-white text-red-700`}
                         >
-                          Bỏ suất
+                          Bỏ {unit}
                         </button>
                       </div>
                       {!l.canIncrease ? (
                         <p data-testid="edit-no-increase" className="text-sm text-stone-600">
-                          {l.retail ? RETAIL_PRICE_CHANGED_MESSAGE : CUSTOM_NOT_INCREASABLE_MESSAGE}
+                          {noIncreaseMessage(l.noIncreaseReason, l.retail)}
                         </p>
                       ) : null}
                       {l.tierPick ? (

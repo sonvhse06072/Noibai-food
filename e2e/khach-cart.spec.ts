@@ -363,6 +363,14 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(noted.getByTestId("cart-line-note")).toHaveText("Ghi chú: Ít bún");
     await expect(cartLine(page, `item:${ids.traDa}`)).toHaveAttribute("data-quantity", "2");
     await expect(cartLine(page, `item:${ids.quay}`)).toHaveAttribute("data-quantity", "1");
+    // Dòng món lẻ: "2 × Trà đá — 5.000 đ", tổng dòng bên phải, không ghi "/món".
+    await expect(cartLine(page, `item:${ids.traDa}`).getByTestId("cart-line-retail")).toHaveText(
+      `2 × Trà đá ${tag} — 5.000 đ`,
+    );
+    await expect(cartLine(page, `item:${ids.traDa}`)).toContainText("10.000 đ");
+    await expect(noted.getByTestId("cart-line-retail")).toHaveText(`3 × Bún chả ${tag} — 45.000 đ`);
+    await expect(noted).toContainText("135.000 đ");
+    await expect(cart(page)).not.toContainText("/món");
     await expect(cart(page).getByTestId("cart-portions")).toHaveText("6 món");
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(150000));
     await expectTouchSize(cartLine(page, `item:${ids.traDa}`).getByRole("button", { name: "Thêm một món" }));
@@ -403,6 +411,12 @@ test.describe("giỏ hàng của khách (cần database)", () => {
     await expect(cartLine(page, `set:${ids.comboSet}`)).toHaveAttribute("data-quantity", "1");
     await expect(cartLine(page, `item:${ids.comboTea}`)).toHaveAttribute("data-quantity", "2");
     await expect(cart(page).getByTestId("cart-total")).toHaveText(priceText(50000));
+    // Dòng suất giữ "đ/suất"; dòng món lẻ theo định dạng món lẻ.
+    await expect(cartLine(page, `set:${ids.comboSet}`)).toContainText("/suất");
+    await expect(cartLine(page, `item:${ids.comboTea}`).getByTestId("cart-line-retail")).toHaveText(
+      `2 × Trà đá ${tag} — 5.000 đ`,
+    );
+    await expect(cartLine(page, `item:${ids.comboTea}`)).not.toContainText("/món");
     await expectTouchSize(retailCard(page, ids.comboTea).getByRole("button", { name: "Thêm một món" }));
     await expectNoHorizontalScroll(page);
   });

@@ -31,6 +31,8 @@ interface Seller {
 
 let sellerA: Seller;
 let sellerB: Seller;
+let sellerC: Seller;
+let retailOrderId = "";
 let pointId = "";
 let movedPointId = "";
 let mergePhone = "";
@@ -188,6 +190,28 @@ test.describe("tab Đơn của quán (cần database)", () => {
       itemName: `Cơm gà ${tag}`, ordererName: "Lan", unseen: true, phone: "0912345678",
       note: `Không hành, thêm ớt ${tag}`,
     });
+    // Quán C: đơn ví dụ có suất và món lẻ (3 bún chả 45k + 2 trà đá 5k + 1 quẩy 5k).
+    sellerC = await createSeller("c");
+    retailOrderId = (
+      await db.order.create({
+        data: {
+          code: code("L"),
+          shopId: sellerC.shopId,
+          shopMealId: sellerC.shopMealId,
+          deliveryPointId: pointId,
+          phoneNormalized: phone(),
+          status: OrderStatus.NEW,
+          totalVnd: 3 * 45000 + 2 * 5000 + 5000,
+          items: {
+            create: [
+              { ordererName: "Hà", itemName: `Bún chả ${tag}`, unitPriceVnd: 45000, quantity: 3, createdAt: new Date(Date.now() - 3000) },
+              { ordererName: "Hà", itemName: `Trà đá ${tag}`, unitPriceVnd: 5000, quantity: 2, kind: "RETAIL", note: "Ít đá", createdAt: new Date(Date.now() - 2000) },
+              { ordererName: "Hà", itemName: `Quẩy ${tag}`, unitPriceVnd: 5000, quantity: 1, kind: "RETAIL", createdAt: new Date(Date.now() - 1000) },
+            ],
+          },
+        },
+      })
+    ).id;
     ids.orderB = await createOrder(sellerB, {
       code: codes.orderB, status: OrderStatus.NEW, minutesAgo: 5,
       itemName: `Suất quán B ${tag}`, ordererName: "Khách B", unseen: true,
@@ -196,8 +220,8 @@ test.describe("tab Đơn của quán (cần database)", () => {
 
   test.afterAll(async () => {
     if (!prisma) return;
-    const shopIds = [sellerA?.shopId, sellerB?.shopId].filter(Boolean) as string[];
-    const usernames = [sellerA?.username, sellerB?.username].filter(Boolean) as string[];
+    const shopIds = [sellerA?.shopId, sellerB?.shopId, sellerC?.shopId].filter(Boolean) as string[];
+    const usernames = [sellerA?.username, sellerB?.username, sellerC?.username].filter(Boolean) as string[];
     await prisma.notification.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.order.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.dish.deleteMany({ where: { shopId: { in: shopIds } } });
@@ -265,6 +289,37 @@ test.describe("tab Đơn của quán (cần database)", () => {
       page.getByRole("link", { name: "Bữa tối" }),
     ];
     for (const el of targets) {
+      const box = await el.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+  });
+
+  test("đơn có món lẻ: quán thấy đủ 3 dòng, món lẻ '2 × Trà đá — 5.000 đ' kèm tổng dòng và ghi chú, 360px", async ({
+    page,
+  }) => {
+    await login(page, sellerC.username);
+    await openOrders(page);
+    const c = card(page, retailOrderId);
+    await c.locator("summary").click();
+    const rows = c.getByTestId("order-item");
+    await expect(rows).toHaveCount(3);
+    // Dòng suất giữ cách hiện cũ, không có giá.
+    await expect(rows.nth(0)).toContainText(`3 × Bún chả ${tag}`);
+    await expect(rows.nth(0)).not.toContainText(/\d\s*đ/);
+    await expect(rows.nth(1).getByTestId("order-item-retail")).toContainText(`2 × Trà đá ${tag} — 5.000 đ`);
+    await expect(rows.nth(1).getByTestId("order-item-total")).toHaveText("10.000 đ");
+    await expect(rows.nth(1).getByTestId("order-item-note")).toHaveText("Ghi chú: Ít đá");
+    await expect(rows.nth(2).getByTestId("order-item-retail")).toContainText(`1 × Quẩy ${tag} — 5.000 đ`);
+    await expect(rows.nth(2).getByTestId("order-item-total")).toHaveText("5.000 đ");
+    await expect(c.getByTestId("order-items")).not.toContainText("đ/món");
+    await expect(c.getByTestId("order-items")).not.toContainText("đ/suất");
+    await expect(c).toContainText("Tổng: 150.000 đ");
+    // Tổng dòng nằm bên phải tên món.
+    const nameBox = await rows.nth(1).getByTestId("order-item-retail").boundingBox();
+    const totalBox = await rows.nth(1).getByTestId("order-item-total").boundingBox();
+    expect((totalBox?.x ?? 0)).toBeGreaterThan((nameBox?.x ?? 0) + (nameBox?.width ?? 0) - 1);
+    await expectNoHorizontalScroll(page);
+    for (const el of [c.locator("summary"), c.getByTestId("order-advance"), c.getByTestId("order-phone")]) {
       const box = await el.boundingBox();
       expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
     }

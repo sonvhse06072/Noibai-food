@@ -20,7 +20,7 @@ import {
 } from "@/lib/khach/order";
 import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
 import { normalizePhone, validatePhone } from "@/lib/phone";
-import { formatPriceVnd } from "@/lib/quan/format";
+import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
 import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions";
 import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
@@ -265,7 +265,15 @@ export function OrderForm({
             className="flex min-w-0 items-start justify-between gap-2 text-sm text-stone-900"
           >
             <span className="min-w-0 break-words">
-              {cartLineName(line)} × {line.quantity}
+              {line.kind === "item" ? (
+                <span data-testid="order-line-retail">
+                  {formatRetailLine(line.quantity, cartLineName(line), line.unitPriceVnd)}
+                </span>
+              ) : (
+                <>
+                  {cartLineName(line)} × {line.quantity}
+                </>
+              )}
               {line.note ? (
                 <span data-testid="order-line-note" className="block text-xs text-stone-600">
                   Ghi chú: {line.note}

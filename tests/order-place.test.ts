@@ -861,6 +861,8 @@ describe("placeOrder — món lẻ và kiểu bán của quán", () => {
     });
     const custom = state.orderItems.find((i) => i.dishId !== "d-tea")!;
     expect(custom.kind).toBeNull();
+    // Thông báo cho quán: có cả suất và món lẻ -> "A suất, B món".
+    expect(state.notifications.at(-1)?.body).toContain("đặt 1 suất, 2 món (");
   });
 
   it("quán COMBO nhận suất mẫu kèm món lẻ; suất mẫu giữ kind null", async () => {
@@ -897,7 +899,8 @@ describe("placeOrder — món lẻ và kiểu bán của quán", () => {
       deps,
     );
     expect(r).toMatchObject({ ok: true, totalVnd: 90000 });
-    expect(state.orderItems[0]).toMatchObject({ kind: "RETAIL", dishId: "d-pho", unitPriceVnd: 45000 });
+    expect(state.orderItems[0]).toMatchObject({ kind: "RETAIL", dishId: "d-pho", unitPriceVnd: 45000 });    // Đơn chỉ có món lẻ: thông báo ghi "N món".
+    expect(state.notifications.at(-1)?.body).toContain("đặt 2 món (");
   });
 
   it("quán ITEM từ chối suất mẫu", async () => {

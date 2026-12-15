@@ -56,10 +56,16 @@ const priceTierTable = {
   findMany: vi.fn(async ({ where }: { where?: Where } = {}) =>
     byOrder(shared.filter((r) => matches(r, where))).map((r) => ({ ...r })),
   ),
-  findFirst: vi.fn(async ({ where }: { where?: Where } = {}) => {
-    const row = shared.find((r) => matches(r, where));
-    return row ? { ...row } : null;
-  }),
+  findFirst: vi.fn(
+    async ({ where, orderBy }: { where?: Where; orderBy?: { deletedAt?: "desc" } } = {}) => {
+      const found = shared.filter((r) => matches(r, where));
+      if (orderBy?.deletedAt === "desc") {
+        found.sort((a, b) => (b.deletedAt?.getTime() ?? 0) - (a.deletedAt?.getTime() ?? 0));
+      }
+      const row = found[0];
+      return row ? { ...row } : null;
+    },
+  ),
   create: vi.fn(async ({ data }: { data: { priceVnd: number; sortOrder: number } }) => {
     const now = new Date();
     const row: PriceTier = {
@@ -400,20 +406,79 @@ describe("mức giá chung (quản trị)", () => {
     expect(shared.filter((t) => !t.deletedAt)).toHaveLength(5);
   });
 
-  it("sửa: giá/thứ tự mới chép sang tick đang dùng của các quán; chặn trùng giá", async () => {
+  it("sửa: chỉ đổi thứ tự (chép sang tick đang dùng); giá của mức không đổi được", async () => {
     const id40 = idOf(40000);
     await lib.saveShopPriceTiers("shop_A", [idOf(35000), id40]);
     await lib.saveShopPriceTiers("shop_B", [id40]);
+    const before = JSON.stringify({ shared, ticks });
 
-    const dup = await admin.updatePriceTier(id40, { priceVnd: "35000" });
-    expect(dup.ok).toBe(false);
-    if (!dup.ok) expect(dup.code).toBe("trung-muc");
+    // Gửi giá khác giá hiện tại (kể cả giá sai, giá trùng mức khác): bị từ chối, không ghi gì.
+    for (const priceVnd of ["42000", "35000", "abc", "", 41000]) {
+      const res = await admin.updatePriceTier(id40, { priceVnd, sortOrder: "9" });
+      expect(res.ok, String(priceVnd)).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe("khong-doi-gia");
+        expect(res.fieldErrors.priceVnd).toBe(
+          "Không sửa được giá của mức. Muốn đổi giá, hãy thêm mức mới rồi ẩn mức cũ.",
+        );
+      }
+    }
+    expect(JSON.stringify({ shared, ticks })).toBe(before);
 
-    const res = await admin.updatePriceTier(id40, { priceVnd: "42000", sortOrder: "9" });
+    // Không gửi giá, hoặc gửi đúng giá hiện tại: đổi thứ tự được, giá giữ nguyên.
+    const res = await admin.updatePriceTier(id40, { sortOrder: "9" });
     expect(res.ok).toBe(true);
-    expect(active("shop_A")).toEqual([35000, 42000]);
-    expect(active("shop_B")).toEqual([42000]);
-    expect(ticks.filter((t) => t.priceTierId === id40).every((t) => t.sortOrder === 9)).toBe(true);
+    if (res.ok) expect([res.tier.priceVnd, res.tier.sortOrder]).toEqual([40000, 9]);
+    const same = await admin.updatePriceTier(id40, { priceVnd: "40.000", sortOrder: "8" });
+    expect(same.ok).toBe(true);
+    expect(active("shop_A")).toEqual([35000, 40000]);
+    expect(active("shop_B")).toEqual([40000]);
+    expect(ticks.filter((t) => t.priceTierId === id40).every((t) => t.sortOrder === 8)).toBe(true);
+    expect(shared.find((t) => t.id === id40)!.priceVnd).toBe(40000);
+
+    const badSort = await admin.updatePriceTier(id40, { sortOrder: "1000" });
+    expect(badSort.ok).toBe(false);
+    if (!badSort.ok) expect(badSort.code).toBe("thu-tu-khong-hop-le");
+  });
+
+  it("thêm lại giá đang ở mức đã ẩn: hiện lại chính mức đó (cùng id), quán không tự tick lại", async () => {
+    const id45 = idOf(45000);
+    await lib.saveShopPriceTiers("shop_A", [idOf(35000), id45]);
+    await admin.hidePriceTier(id45);
+    const count = shared.length;
+
+    const again = await admin.createPriceTier({ priceVnd: "45.000", sortOrder: "7" });
+    expect(again.ok).toBe(true);
+    if (again.ok) {
+      expect(again.revived).toBe(true);
+      expect(again.tier.id).toBe(id45);
+      expect(again.tier.sortOrder).toBe(7);
+    }
+    expect(shared).toHaveLength(count);
+    expect(shared.find((t) => t.id === id45)!.deletedAt).toBeNull();
+    // Tick cũ của quán vẫn đã xóa; quán phải tự tick lại.
+    expect(active("shop_A")).toEqual([35000]);
+    expect(
+      (await lib.listShopPriceTierChoices("shop_A")).find((c) => c.priceTierId === id45)?.checked,
+    ).toBe(false);
+    // Tick lại thì trỏ đúng mức cũ.
+    await lib.saveShopPriceTiers("shop_A", [idOf(35000), id45]);
+    expect(active("shop_A")).toEqual([35000, 45000]);
+
+    // Đang hiện rồi thì vẫn báo trùng.
+    const dup = await admin.createPriceTier({ priceVnd: "45000" });
+    expect(dup.ok).toBe(false);
+  });
+
+  it("nhiều mức đã ẩn cùng giá: hiện lại mức ẩn gần nhất", async () => {
+    const now = Date.now();
+    const older = addShared(70000);
+    older.deletedAt = new Date(now - 60_000);
+    const newer = addShared(70000);
+    newer.deletedAt = new Date(now - 1_000);
+    const res = await admin.createPriceTier({ priceVnd: "70000" });
+    expect(res.ok && res.tier.id).toBe(newer.id);
+    expect(shared.find((t) => t.id === older.id)!.deletedAt).not.toBeNull();
   });
 
   it("ẩn: mọi quán mất tick, quán/khách không còn mức đó; sửa mức đã ẩn bị từ chối", async () => {
@@ -434,11 +499,9 @@ describe("mức giá chung (quản trị)", () => {
     expect(shared.find((t) => t.id === id45)!.deletedAt).not.toBeNull();
 
     expect((await admin.hidePriceTier(id45)).ok).toBe(false);
-    expect((await admin.updatePriceTier(id45, { priceVnd: "46000" })).ok).toBe(false);
-
-    // Thêm lại cùng giá sau khi ẩn: mức mới, không đụng chỉ mục duy nhất.
-    const again = await admin.createPriceTier({ priceVnd: "45000" });
-    expect(again.ok).toBe(true);
+    const hiddenEdit = await admin.updatePriceTier(id45, { sortOrder: "1" });
+    expect(hiddenEdit.ok).toBe(false);
+    if (!hiddenEdit.ok) expect(hiddenEdit.code).toBe("khong-tim-thay");
   });
 });
 
@@ -463,21 +526,28 @@ describe("action quản trị mức giá gọi requireAdmin", () => {
       initial,
       formWith([
         ["tierId", idOf(60000)],
-        ["priceVnd", "61000"],
         ["sortOrder", "2"],
       ]),
     );
-    expect(updated.success).toBe("Đã lưu.");
-    expect(updated.values).toEqual({ priceVnd: "61000", sortOrder: "2" });
+    expect(updated.success).toBe("Đã lưu thứ tự.");
+    expect(updated.values).toEqual({ priceVnd: "60000", sortOrder: "2" });
     expect(guards.requireAdmin).toHaveBeenCalledTimes(2);
 
     const hidden = await adminActions.hidePriceTierAction(
       { error: null },
-      formWith([["tierId", idOf(61000)]]),
+      formWith([["tierId", idOf(60000)]]),
     );
     expect(hidden).toEqual({ error: null });
     expect(guards.requireAdmin).toHaveBeenCalledTimes(3);
-    expect(shared.some((t) => t.priceVnd === 61000 && !t.deletedAt)).toBe(false);
+    expect(shared.some((t) => t.priceVnd === 60000 && !t.deletedAt)).toBe(false);
+
+    // Thêm lại 60.000: hiện lại mức cũ.
+    const revived = await adminActions.createPriceTierAction(
+      initial,
+      formWith([["priceVnd", "60000"]]),
+    );
+    expect(revived.success).toBe("Đã hiện lại mức giá đã ẩn.");
+    expect(shared.filter((t) => t.priceVnd === 60000)).toHaveLength(1);
   });
 
   it("không phải quản trị viên: chuyển về đăng nhập, không ghi gì", async () => {
@@ -500,6 +570,25 @@ describe("action quản trị mức giá gọi requireAdmin", () => {
     ).rejects.toThrow(/^REDIRECT:/);
     expect(guards.requireAdmin).toHaveBeenCalledTimes(3);
     expect(JSON.stringify(shared)).toBe(before);
+  });
+
+  it("action sửa nhận priceVnd khác giá hiện tại (gọi thẳng server action): từ chối, giá không đổi", async () => {
+    const id35 = idOf(35000);
+    await lib.saveShopPriceTiers("shop_A", [id35]);
+    const state = await adminActions.updatePriceTierAction(
+      initial,
+      formWith([
+        ["tierId", id35],
+        ["priceVnd", "36000"],
+        ["sortOrder", "3"],
+      ]),
+    );
+    expect(state.error).toBe(
+      "Không sửa được giá của mức. Muốn đổi giá, hãy thêm mức mới rồi ẩn mức cũ.",
+    );
+    expect(guards.requireAdmin).toHaveBeenCalledTimes(1);
+    expect(shared.find((t) => t.id === id35)).toMatchObject({ priceVnd: 35000, sortOrder: 0 });
+    expect(active("shop_A")).toEqual([35000]);
   });
 
   it("lỗi kiểm tra trả về tiếng Việt, giữ giá trị đã nhập", async () => {

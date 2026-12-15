@@ -6,6 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  createPriceTier,
+  hidePriceTier,
+  updatePriceTier,
+  type AdminPriceTierDb,
+} from "@/lib/admin/price-tiers";
 import { listShopPriceTierChoices, type PriceTierDb } from "@/lib/quan/price-tiers";
 
 /**
@@ -122,5 +128,35 @@ describe.skipIf(!hasDb)("migration mức giá chung trên Postgres thật", () =
         data: { shopId: "shopA", priceTierId: a35.priceTierId, priceVnd: 35000 },
       }),
     ).rejects.toThrow();
+  });
+
+  it("thêm lại giá chỉ còn ở mức đã ẩn: hiện lại chính mức đó (cùng id), quán không tự tick lại", async () => {
+    const db = client as unknown as AdminPriceTierDb;
+    const before = await client.priceTier.count();
+    const res = await createPriceTier({ priceVnd: "45000" }, { db });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.revived).toBe(true);
+      expect(res.tier.id).toBe("pt_old_45000");
+      expect(res.tier.deletedAt).toBeNull();
+    }
+    expect(await client.priceTier.count()).toBe(before);
+    // Tick cũ (đã xóa) của quán A không được khôi phục.
+    expect(
+      await client.shopPriceTier.count({ where: { shopId: "shopA", priceVnd: 45000, deletedAt: null } }),
+    ).toBe(0);
+
+    // Ẩn rồi thêm lại mức đang được quán dùng: vẫn cùng id, tick các quán đã bị bỏ.
+    const t40 = await client.priceTier.findFirstOrThrow({ where: { priceVnd: 40000, deletedAt: null } });
+    expect(await hidePriceTier(t40.id, { db })).toEqual({ ok: true, shopCount: 2 });
+    const again = await createPriceTier({ priceVnd: "40000" }, { db });
+    expect(again.ok && again.tier.id).toBe(t40.id);
+    expect(await client.shopPriceTier.count({ where: { priceTierId: t40.id, deletedAt: null } })).toBe(0);
+
+    // Sửa giá bị từ chối trên DB thật; đổi thứ tự thì được.
+    const edit = await updatePriceTier(t40.id, { priceVnd: "41000", sortOrder: "5" }, { db });
+    expect(edit.ok).toBe(false);
+    const reorder = await updatePriceTier(t40.id, { sortOrder: "5" }, { db });
+    expect(reorder.ok && [reorder.tier.priceVnd, reorder.tier.sortOrder]).toEqual([40000, 5]);
   });
 });

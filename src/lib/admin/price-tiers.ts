@@ -10,8 +10,12 @@ import { PRICE_TIER_MAX_VND, PRICE_TIER_MIN_VND, PRICE_TIER_STEP_VND } from "@/l
  * Quán chỉ tick chọn trong danh sách này (`ShopPriceTier.priceTierId`). Mỗi mức
  * 10.000–500.000 đ, bội số của 1.000 đ, không trùng với mức đang hiện khác.
  * Ẩn mức = xóa mềm (`deletedAt`) và bỏ tick ở mọi quán trong cùng transaction,
- * nên không quán/khách nào dùng được mức đó nữa. Sửa mức thì giá/thứ tự được
- * chép sang các tick đang dùng; đơn cũ giữ giá đã chụp.
+ * nên không quán/khách nào dùng được mức đó nữa; đơn cũ giữ giá đã chụp.
+ *
+ * Giá của một mức không bao giờ đổi (suất mẫu, giới hạn món gắn theo mức).
+ * Quản trị chỉ thêm, ẩn và đổi thứ tự; muốn đổi giá thì thêm mức mới rồi ẩn
+ * mức cũ. Thêm lại một giá đang ở dạng mức đã ẩn thì hiện lại chính mức đó
+ * (cùng id); các quán không tự được tick lại.
  */
 
 export const PRICE_TIER_SORT_MAX = 999;
@@ -22,7 +26,8 @@ export type AdminPriceTierErrorCode =
   | "ngoai-khoang-gia"
   | "khong-chia-het"
   | "trung-muc"
-  | "thu-tu-khong-hop-le";
+  | "thu-tu-khong-hop-le"
+  | "khong-doi-gia";
 
 const vnd = (n: number) => n.toLocaleString("vi-VN");
 
@@ -33,6 +38,8 @@ export const ADMIN_PRICE_TIER_ERROR_MESSAGES: Readonly<Record<AdminPriceTierErro
   "khong-chia-het": `Giá phải là bội số của ${vnd(PRICE_TIER_STEP_VND)} đ.`,
   "trung-muc": "Mức giá này đã có trong danh sách.",
   "thu-tu-khong-hop-le": `Thứ tự phải là số nguyên từ 0 đến ${PRICE_TIER_SORT_MAX}.`,
+  "khong-doi-gia":
+    "Không sửa được giá của mức. Muốn đổi giá, hãy thêm mức mới rồi ẩn mức cũ.",
 };
 
 export interface AdminPriceTierInput {
@@ -52,7 +59,20 @@ export type AdminPriceTierFailure = {
   fieldErrors: AdminPriceTierFieldErrors;
 };
 
-export type AdminPriceTierResult = { ok: true; tier: PriceTier } | AdminPriceTierFailure;
+export type AdminPriceTierResult =
+  | {
+      ok: true;
+      tier: PriceTier;
+      /** true khi thêm lại một giá đã ẩn: hiện lại chính mức cũ (cùng id). */
+      revived?: boolean;
+    }
+  | AdminPriceTierFailure;
+
+/** Sửa một mức: chỉ đổi thứ tự. `priceVnd` (nếu gửi) phải đúng giá hiện tại. */
+export interface AdminPriceTierUpdateInput {
+  priceVnd?: unknown;
+  sortOrder?: unknown;
+}
 
 export interface PriceTierWithUsage extends PriceTier {
   /** Số quán đang tick mức này. */
@@ -116,6 +136,14 @@ export function validateTierPrice(raw: unknown): PriceValidation {
   return { ok: true, priceVnd: price };
 }
 
+/** Thứ tự dạng chữ/số; để trống = null (tự động / giữ nguyên). */
+function parseSortOrder(raw: unknown): { ok: true; sortOrder: number | null } | { ok: false } {
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (text === "") return { ok: true, sortOrder: null };
+  if (!/^\d{1,3}$/.test(text) || Number(text) > PRICE_TIER_SORT_MAX) return { ok: false };
+  return { ok: true, sortOrder: Number(text) };
+}
+
 type ParsedInput =
   | { ok: true; priceVnd: number; sortOrder: number | null }
   | AdminPriceTierFailure;
@@ -130,16 +158,11 @@ function parseInput(input: AdminPriceTierInput): ParsedInput {
     firstCode = price.code;
   }
 
-  let sortOrder: number | null = null;
-  const rawSort = input?.sortOrder;
-  const sortText = typeof rawSort === "number" ? String(rawSort) : typeof rawSort === "string" ? rawSort.trim() : "";
-  if (sortText !== "") {
-    if (!/^\d{1,3}$/.test(sortText) || Number(sortText) > PRICE_TIER_SORT_MAX) {
-      fieldErrors.sortOrder = ADMIN_PRICE_TIER_ERROR_MESSAGES["thu-tu-khong-hop-le"];
-      firstCode ??= "thu-tu-khong-hop-le";
-    } else {
-      sortOrder = Number(sortText);
-    }
+  const sort = parseSortOrder(input?.sortOrder);
+  const sortOrder = sort.ok ? sort.sortOrder : null;
+  if (!sort.ok) {
+    fieldErrors.sortOrder = ADMIN_PRICE_TIER_ERROR_MESSAGES["thu-tu-khong-hop-le"];
+    firstCode ??= "thu-tu-khong-hop-le";
   }
 
   if (firstCode || !price.ok) return fail(firstCode ?? "gia-khong-hop-le", fieldErrors);
@@ -191,10 +214,25 @@ export async function createPriceTier(
         });
         sortOrder = Math.min((agg._max.sortOrder ?? -1) + 1, PRICE_TIER_SORT_MAX);
       }
-      return tx.priceTier.create({ data: { priceVnd: parsed.priceVnd, sortOrder } });
+      // Giá này từng có rồi bị ẩn: hiện lại chính mức đó (cùng id) để những gì
+      // gắn theo mức không bị mất. Tick của quán không được khôi phục.
+      const hidden = await tx.priceTier.findFirst({
+        where: { priceVnd: parsed.priceVnd, deletedAt: { not: null } },
+        orderBy: { deletedAt: "desc" },
+        select: { id: true },
+      });
+      if (hidden) {
+        const tier = await tx.priceTier.update({
+          where: { id: hidden.id },
+          data: { deletedAt: null, sortOrder },
+        });
+        return { tier, revived: true };
+      }
+      const tier = await tx.priceTier.create({ data: { priceVnd: parsed.priceVnd, sortOrder } });
+      return { tier, revived: false };
     });
     if (!tier) return fail("trung-muc", { priceVnd: ADMIN_PRICE_TIER_ERROR_MESSAGES["trung-muc"] });
-    return { ok: true, tier };
+    return { ok: true, tier: tier.tier, revived: tier.revived };
   } catch (err) {
     if (isUniqueViolation(err)) {
       return fail("trung-muc", { priceVnd: ADMIN_PRICE_TIER_ERROR_MESSAGES["trung-muc"] });
@@ -204,50 +242,45 @@ export async function createPriceTier(
 }
 
 /**
- * Sửa giá/thứ tự một mức đang hiện. Các tick đang dùng của mọi quán nhận giá
- * và thứ tự mới trong cùng transaction (đơn cũ giữ giá đã chụp).
+ * Sửa một mức đang hiện: chỉ đổi thứ tự (chép sang các tick đang dùng). Giá
+ * không đổi được: nếu gửi `priceVnd` khác giá hiện tại thì bị từ chối.
  */
 export async function updatePriceTier(
   id: string,
-  input: AdminPriceTierInput,
+  input: AdminPriceTierUpdateInput,
   deps?: AdminPriceTierDeps,
 ): Promise<AdminPriceTierResult> {
   const tierId = cleanId(id);
   if (!tierId) return fail("khong-tim-thay");
-  const parsed = parseInput(input);
-  if (!parsed.ok) return parsed;
-  const db = getDb(deps);
-  try {
-    const result = await db.$transaction(async (tx) => {
-      const current = await tx.priceTier.findFirst({ where: { id: tierId, deletedAt: null } });
-      if (!current) return "khong-tim-thay" as const;
-      const dup = await tx.priceTier.findFirst({
-        where: { priceVnd: parsed.priceVnd, deletedAt: null, NOT: { id: tierId } },
-        select: { id: true },
-      });
-      if (dup) return "trung-muc" as const;
-      const sortOrder = parsed.sortOrder ?? current.sortOrder;
-      const tier = await tx.priceTier.update({
-        where: { id: tierId },
-        data: { priceVnd: parsed.priceVnd, sortOrder },
-      });
-      await tx.shopPriceTier.updateMany({
-        where: { priceTierId: tierId, deletedAt: null },
-        data: { priceVnd: parsed.priceVnd, sortOrder },
-      });
-      return tier;
+  const sort = parseSortOrder(input?.sortOrder);
+  if (!sort.ok) {
+    return fail("thu-tu-khong-hop-le", {
+      sortOrder: ADMIN_PRICE_TIER_ERROR_MESSAGES["thu-tu-khong-hop-le"],
     });
-    if (result === "khong-tim-thay") return fail("khong-tim-thay");
-    if (result === "trung-muc") {
-      return fail("trung-muc", { priceVnd: ADMIN_PRICE_TIER_ERROR_MESSAGES["trung-muc"] });
-    }
-    return { ok: true, tier: result };
-  } catch (err) {
-    if (isUniqueViolation(err)) {
-      return fail("trung-muc", { priceVnd: ADMIN_PRICE_TIER_ERROR_MESSAGES["trung-muc"] });
-    }
-    throw err;
   }
+  const rawPrice = input?.priceVnd;
+  const sentPrice = rawPrice !== undefined && rawPrice !== null;
+  const price = sentPrice ? validateTierPrice(rawPrice) : null;
+
+  const result = await getDb(deps).$transaction(async (tx) => {
+    const current = await tx.priceTier.findFirst({ where: { id: tierId, deletedAt: null } });
+    if (!current) return "khong-tim-thay" as const;
+    if (sentPrice && (!price?.ok || price.priceVnd !== current.priceVnd)) {
+      return "khong-doi-gia" as const;
+    }
+    const sortOrder = sort.sortOrder ?? current.sortOrder;
+    const tier = await tx.priceTier.update({ where: { id: tierId }, data: { sortOrder } });
+    await tx.shopPriceTier.updateMany({
+      where: { priceTierId: tierId, deletedAt: null },
+      data: { sortOrder },
+    });
+    return tier;
+  });
+  if (result === "khong-tim-thay") return fail("khong-tim-thay");
+  if (result === "khong-doi-gia") {
+    return fail("khong-doi-gia", { priceVnd: ADMIN_PRICE_TIER_ERROR_MESSAGES["khong-doi-gia"] });
+  }
+  return { ok: true, tier: result };
 }
 
 /**

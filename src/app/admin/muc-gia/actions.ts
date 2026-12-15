@@ -68,12 +68,16 @@ export async function createPriceTierAction(
   return {
     version,
     error: null,
-    success: "Đã thêm mức giá.",
+    success: result.revived ? "Đã hiện lại mức giá đã ẩn." : "Đã thêm mức giá.",
     fieldErrors: {},
     values: { priceVnd: "", sortOrder: "" },
   };
 }
 
+/**
+ * Sửa một mức: chỉ đổi thứ tự. Form không có ô giá; nếu request vẫn gửi
+ * `priceVnd` khác giá hiện tại thì server từ chối.
+ */
 export async function updatePriceTierAction(
   prev: AdminPriceTierFormState,
   formData: FormData,
@@ -81,7 +85,10 @@ export async function updatePriceTierAction(
   await requireAdminOrRedirect();
   const values = readValues(formData);
   const version = (typeof prev?.version === "number" ? prev.version : 0) + 1;
-  const result = await updatePriceTier(readString(formData, "tierId"), values);
+  const result = await updatePriceTier(readString(formData, "tierId"), {
+    priceVnd: formData.has("priceVnd") ? values.priceVnd : undefined,
+    sortOrder: values.sortOrder,
+  });
   if (!result.ok) {
     return { version, error: result.message, success: null, fieldErrors: result.fieldErrors, values };
   }
@@ -89,7 +96,7 @@ export async function updatePriceTierAction(
   return {
     version,
     error: null,
-    success: "Đã lưu.",
+    success: "Đã lưu thứ tự.",
     fieldErrors: {},
     values: { priceVnd: String(result.tier.priceVnd), sortOrder: String(result.tier.sortOrder) },
   };

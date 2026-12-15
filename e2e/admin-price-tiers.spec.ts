@@ -21,7 +21,6 @@ const sellerName = `e2e-seller-gia-${tag}`;
 // Giá dành riêng cho spec này (400.000–448.000 đ); không spec nào khác dùng.
 const P1 = 400_000 + randomInt(0, 24) * 2_000;
 const P2 = P1 + 1_000;
-const P2_EDITED = 449_000;
 const ids = { admin: "", seller: "", shop: "" };
 
 const label = (vnd: number) => `${vnd.toLocaleString("vi-VN")} đ`;
@@ -34,7 +33,7 @@ async function login(page: Page, username: string, home: RegExp) {
   await page.getByLabel("Tên đăng nhập").fill(username);
   await page.getByLabel("Mật khẩu").fill(PASSWORD);
   await page.getByRole("button", { name: "Đăng nhập" }).click();
-  await expect(page).toHaveURL(home);
+  await expect(page).toHaveURL(home, { timeout: 30_000 });
 }
 
 async function expectTouchSize(el: Locator) {
@@ -53,7 +52,7 @@ async function expectNoHorizontalScroll(page: Page) {
 async function hideReservedPrices() {
   const now = new Date();
   const stale = await prisma!.priceTier.findMany({
-    where: { priceVnd: { in: [P1, P2, P2_EDITED] }, deletedAt: null },
+    where: { priceVnd: { in: [P1, P2] }, deletedAt: null },
     select: { id: true },
   });
   const staleIds = stale.map((t) => t.id);
@@ -114,8 +113,11 @@ test.describe("quản trị mức giá chung (cần database)", () => {
       .getByRole("navigation", { name: "Điều hướng quản trị" })
       .getByRole("link", { name: "Mức giá", exact: true })
       .click();
-    await expect(page).toHaveURL(/\/admin\/muc-gia$/);
-    await expect(page.getByRole("heading", { name: "Mức giá", exact: true })).toBeVisible();
+    // Lần mở đầu tiên dev server còn phải biên dịch trang: chờ lâu hơn mặc định 5s.
+    await expect(page).toHaveURL(/\/admin\/muc-gia$/, { timeout: 30_000 });
+    await expect(page.getByRole("heading", { name: "Mức giá", exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
     expect(page.viewportSize()?.width).toBe(360);
 
     const addForm = page.getByRole("form", { name: "Thêm mức giá" });
@@ -130,7 +132,8 @@ test.describe("quản trị mức giá chung (cần database)", () => {
     for (const p of [P1, P2]) {
       await addForm.getByLabel("Giá mức mới").fill(String(p));
       await addButton.click();
-      await expect(addForm.getByRole("status")).toHaveText("Đã thêm mức giá.");
+      // Lần chạy trước có thể đã ẩn cùng giá: khi đó mức được hiện lại.
+      await expect(addForm.getByRole("status")).toHaveText(/^Đã (thêm mức giá|hiện lại mức giá đã ẩn)\.$/);
       await expect(page.getByRole("heading", { name: label(p), exact: true })).toBeVisible();
     }
     // Trùng mức đang có.
@@ -139,11 +142,28 @@ test.describe("quản trị mức giá chung (cần database)", () => {
     await expect(addForm.getByRole("alert")).toHaveText("Mức giá này đã có trong danh sách.");
     await expectNoHorizontalScroll(page);
 
-    // Sửa P2 -> P2_EDITED.
-    await page.getByLabel(`Giá mức ${label(P2)}`, { exact: true }).fill(String(P2_EDITED));
+    // Sửa mức: không có ô giá, chỉ đổi thứ tự (đưa P2 lên trước P1).
+    const editP2 = page.getByRole("form", { name: `Sửa mức ${label(P2)}` });
+    await expect(editP2.getByRole("textbox")).toHaveCount(1);
+    await expect(page.getByLabel(`Giá mức ${label(P2)}`, { exact: true })).toHaveCount(0);
+    const tierP2 = await prisma!.priceTier.findFirstOrThrow({ where: { priceVnd: P2, deletedAt: null } });
+    await page.getByLabel(`Thứ tự mức ${label(P2)}`, { exact: true }).fill("0");
     await page.getByRole("button", { name: `Lưu mức ${label(P2)}` }).click();
-    await expect(page.getByRole("heading", { name: label(P2_EDITED), exact: true })).toBeVisible();
+    await expect
+      .poll(async () => (await prisma!.priceTier.findUniqueOrThrow({ where: { id: tierP2.id } })).sortOrder)
+      .toBe(0);
+    expect((await prisma!.priceTier.findUniqueOrThrow({ where: { id: tierP2.id } })).priceVnd).toBe(P2);
+
+    // Ẩn P2 rồi thêm lại P2: hiện lại chính mức cũ (cùng id).
+    await page.getByRole("button", { name: `Ẩn mức ${label(P2)}` }).click();
+    await page.getByRole("button", { name: `Xác nhận ẩn mức ${label(P2)}` }).click();
     await expect(page.getByRole("heading", { name: label(P2), exact: true })).toHaveCount(0);
+    await addForm.getByLabel("Giá mức mới").fill(String(P2));
+    await addButton.click();
+    await expect(addForm.getByRole("status")).toHaveText("Đã hiện lại mức giá đã ẩn.");
+    await expect(page.getByRole("heading", { name: label(P2), exact: true })).toBeVisible();
+    const revived = await prisma!.priceTier.findFirstOrThrow({ where: { priceVnd: P2, deletedAt: null } });
+    expect(revived.id).toBe(tierP2.id);
     const tierP1 = await prisma!.priceTier.findFirstOrThrow({ where: { priceVnd: P1, deletedAt: null } });
 
     // Người bán tick hai mức chung.
@@ -154,9 +174,8 @@ test.describe("quản trị mức giá chung (cần database)", () => {
       await seller.goto("/quan/mon/gia");
       const box = (vnd: number) =>
         seller.getByRole("list", { name: "Danh sách mức giá" }).getByLabel(label(vnd), { exact: true });
-      await expect(box(P2)).toHaveCount(0);
       await box(P1).check();
-      await box(P2_EDITED).check();
+      await box(P2).check();
       await seller.getByRole("button", { name: "Lưu mức giá" }).click();
       await expect(seller.locator("form").getByRole("status")).toHaveText("Đã lưu mức giá.");
 
@@ -166,7 +185,7 @@ test.describe("quản trị mức giá chung (cần database)", () => {
       const tiers = customer.getByRole("group", { name: "Mức giá suất" }).getByRole("button");
       await expect(tiers).toHaveCount(2);
       await expect(tiers.nth(0)).toHaveText(priceText(P1));
-      await expect(tiers.nth(1)).toHaveText(priceText(P2_EDITED));
+      await expect(tiers.nth(1)).toHaveText(priceText(P2));
       await page.reload();
       await expect(
         page.locator(`[data-price-tier-id="${tierP1.id}"]`).getByText("1 quán đang dùng"),
@@ -186,17 +205,17 @@ test.describe("quản trị mức giá chung (cần database)", () => {
       // Khách không còn mức P1.
       await customer.reload();
       await expect(tiers).toHaveCount(1);
-      await expect(tiers.nth(0)).toHaveText(priceText(P2_EDITED));
+      await expect(tiers.nth(0)).toHaveText(priceText(P2));
 
       // Quán không còn ô tick P1; mức còn lại vẫn tick.
       await seller.reload();
       await expect(box(P1)).toHaveCount(0);
-      await expect(box(P2_EDITED)).toBeChecked();
+      await expect(box(P2)).toBeChecked();
       const ticks = await prisma!.shopPriceTier.findMany({
         where: { shopId: ids.shop, deletedAt: null },
         select: { priceVnd: true },
       });
-      expect(ticks.map((t) => t.priceVnd)).toEqual([P2_EDITED]);
+      expect(ticks.map((t) => t.priceVnd)).toEqual([P2]);
     } finally {
       await sellerCtx.close();
     }

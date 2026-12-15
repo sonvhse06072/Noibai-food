@@ -47,42 +47,50 @@ function TierFields({
   idPrefix,
   state,
   labelSuffix,
+  withPrice = true,
 }: {
   idPrefix: string;
   state: AdminPriceTierFormState;
   labelSuffix: string;
+  /** false ở form sửa: giá của mức không đổi được, chỉ đổi thứ tự. */
+  withPrice?: boolean;
 }) {
   const priceId = `${idPrefix}-price`;
   const sortId = `${idPrefix}-sort`;
   return (
-    <div key={state.version} className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
-      <div className="min-w-0">
-        <label htmlFor={priceId} className="text-sm font-medium text-stone-700">
-          Giá{labelSuffix}
-        </label>
-        <div className="relative mt-1">
-          <input
-            id={priceId}
-            name="priceVnd"
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            defaultValue={state.values.priceVnd}
-            placeholder="Ví dụ: 35000"
-            aria-invalid={state.fieldErrors.priceVnd ? true : undefined}
-            aria-describedby={state.fieldErrors.priceVnd ? `${priceId}-error` : undefined}
-            className={`${inputClass} pr-8`}
-          />
-          <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-stone-500">
-            đ
-          </span>
+    <div
+      key={state.version}
+      className={withPrice ? "grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2" : "grid gap-2"}
+    >
+      {withPrice ? (
+        <div className="min-w-0">
+          <label htmlFor={priceId} className="text-sm font-medium text-stone-700">
+            Giá{labelSuffix}
+          </label>
+          <div className="relative mt-1">
+            <input
+              id={priceId}
+              name="priceVnd"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              defaultValue={state.values.priceVnd}
+              placeholder="Ví dụ: 35000"
+              aria-invalid={state.fieldErrors.priceVnd ? true : undefined}
+              aria-describedby={state.fieldErrors.priceVnd ? `${priceId}-error` : undefined}
+              className={`${inputClass} pr-8`}
+            />
+            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-stone-500">
+              đ
+            </span>
+          </div>
+          {state.fieldErrors.priceVnd ? (
+            <p id={`${priceId}-error`} className="mt-1 text-sm text-red-700">
+              {state.fieldErrors.priceVnd}
+            </p>
+          ) : null}
         </div>
-        {state.fieldErrors.priceVnd ? (
-          <p id={`${priceId}-error`} className="mt-1 text-sm text-red-700">
-            {state.fieldErrors.priceVnd}
-          </p>
-        ) : null}
-      </div>
+      ) : null}
       <div className="min-w-0">
         <label htmlFor={sortId} className="text-sm font-medium text-stone-700">
           Thứ tự{labelSuffix}
@@ -222,7 +230,15 @@ export function PriceTierRow({
       >
         <input type="hidden" name="tierId" value={tier.id} />
         <Alerts state={state} />
-        <TierFields idPrefix={`tier-${tier.id}`} state={state} labelSuffix={` mức ${label}`} />
+        <p className="text-sm text-stone-600">
+          Giá của mức không sửa được. Muốn đổi giá: thêm mức mới rồi ẩn mức này.
+        </p>
+        <TierFields
+          idPrefix={`tier-${tier.id}`}
+          state={state}
+          labelSuffix={` mức ${label}`}
+          withPrice={false}
+        />
       </form>
       <div className="grid grid-cols-2 gap-2">
         <button
@@ -232,7 +248,7 @@ export function PriceTierRow({
           aria-label={`Lưu mức ${label}`}
           className="min-h-[44px] w-full rounded-lg border border-amber-600 bg-white px-3 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-60"
         >
-          {pending ? "Đang lưu…" : "Lưu"}
+          {pending ? "Đang lưu…" : "Lưu thứ tự"}
         </button>
         <HideTierButton tierId={tier.id} label={label} shopCount={tier.shopCount} />
       </div>

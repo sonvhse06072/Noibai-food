@@ -620,8 +620,8 @@ describe("tab Món theo kiểu bán", () => {
     );
     await expect(
       priceTierActions.savePriceTiersAction(
-        { version: 0, error: null, success: null, rowErrors: {}, values: [] },
-        form({ price: "30000" }),
+        { version: 0, error: null, success: null, checkedIds: [] },
+        form({ priceTierId: "pt_1" }),
       ),
     ).rejects.toThrow("REDIRECT:/quan/mon");
   });

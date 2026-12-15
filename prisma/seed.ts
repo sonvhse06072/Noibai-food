@@ -41,7 +41,7 @@ export interface DemoSeedDb extends SeedDb {
     PrismaClient["shopPriceTier"],
     "findFirst" | "create" | "update"
   >;
-  priceTier: Pick<PrismaClient["priceTier"], "findFirst" | "create">;
+  priceTier: Pick<PrismaClient["priceTier"], "findFirst" | "create" | "update">;
   dishCategory: Pick<PrismaClient["dishCategory"], "upsert">;
   shopDishCategory: Pick<PrismaClient["shopDishCategory"], "upsert">;
 }

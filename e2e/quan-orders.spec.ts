@@ -300,6 +300,8 @@ test.describe("tab Đơn của quán (cần database)", () => {
     await login(page, sellerC.username);
     await openOrders(page);
     const c = card(page, retailOrderId);
+    // 3 suất + 3 món lẻ: tóm tắt tách đơn vị, không gộp hết thành "suất".
+    await expect(c.locator("summary")).toContainText("3 suất, 3 món");
     await c.locator("summary").click();
     const rows = c.getByTestId("order-item");
     await expect(rows).toHaveCount(3);

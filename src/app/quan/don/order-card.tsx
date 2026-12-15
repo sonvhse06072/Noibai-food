@@ -2,7 +2,12 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { formatPriceVnd, formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
+import {
+  formatPriceVnd,
+  formatRetailLine,
+  lineTotalVnd,
+} from "@/lib/quan/format";
+import { formatPortionsAndItems } from "@/lib/order/custom-item";
 import { advanceOrderStatusAction, markOrderSeenAction } from "./actions";
 
 export interface OrderCardData {
@@ -45,7 +50,9 @@ const STATUS_STYLES: Record<string, string> = {
 
 const ACTION_ERROR_MESSAGE = "Chưa đổi được trạng thái. Vui lòng thử lại.";
 
-export function orderSeenVersion(order: Pick<OrderCardData, "unseen" | "updatedAt">): string {
+export function orderSeenVersion(
+  order: Pick<OrderCardData, "unseen" | "updatedAt">,
+): string {
   return `${order.unseen ? "1" : "0"}:${order.updatedAt}`;
 }
 
@@ -59,7 +66,9 @@ export function isOrderUnseen(
 export function OrderCard({ order }: { order: OrderCardData }) {
   const router = useRouter();
   const seenVersion = orderSeenVersion(order);
-  const [optimisticSeenFor, setOptimisticSeenFor] = useState<string | null>(null);
+  const [optimisticSeenFor, setOptimisticSeenFor] = useState<string | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const cancelled = order.status === "CANCELLED";
@@ -135,7 +144,9 @@ export function OrderCard({ order }: { order: OrderCardData }) {
       >
         <summary className="flex min-h-[44px] cursor-pointer list-none flex-col justify-center gap-1">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-base font-bold text-stone-900">#{order.code}</span>
+            <span className="font-mono text-base font-bold text-stone-900">
+              #{order.code}
+            </span>
             <span
               data-testid="order-status"
               className={`rounded-full px-2 py-0.5 text-sm font-semibold ${STATUS_STYLES[order.status] ?? ""}`}
@@ -177,9 +188,17 @@ export function OrderCard({ order }: { order: OrderCardData }) {
             </span>
           ) : null}
           <span className="break-words text-sm text-stone-700">
-            {order.portions} suất · Giao: <strong>{order.deliveryPointName}</strong>
+            {formatPortionsAndItems(
+              order.items.map((i) => ({
+                kind: i.retail ? "RETAIL" : null,
+                quantity: i.quantity,
+              })),
+            )}{" "}
+            · Giao: <strong>{order.deliveryPointName}</strong>
           </span>
-          <span className="text-xs font-semibold text-amber-800">Bấm để xem chi tiết</span>
+          <span className="text-xs font-semibold text-amber-800">
+            Bấm để xem chi tiết
+          </span>
         </summary>
         <div className="mt-2 space-y-2 border-t border-stone-100 pt-2">
           <a
@@ -200,17 +219,33 @@ export function OrderCard({ order }: { order: OrderCardData }) {
                 {item.retail && item.unitPriceVnd !== undefined ? (
                   <span className="flex items-start justify-between gap-2">
                     <span data-testid="order-item-retail" className="min-w-0">
-                      {formatRetailLine(item.quantity, item.itemName, item.unitPriceVnd)}
-                      <span className="text-stone-600"> · {item.ordererName}</span>
+                      {formatRetailLine(
+                        item.quantity,
+                        item.itemName,
+                        item.unitPriceVnd,
+                      )}
+                      <span className="text-stone-600">
+                        {" "}
+                        · {item.ordererName}
+                      </span>
                     </span>
-                    <span data-testid="order-item-total" className="shrink-0 font-semibold">
-                      {formatPriceVnd(lineTotalVnd(item.quantity, item.unitPriceVnd))}
+                    <span
+                      data-testid="order-item-total"
+                      className="shrink-0 font-semibold"
+                    >
+                      {formatPriceVnd(
+                        lineTotalVnd(item.quantity, item.unitPriceVnd),
+                      )}
                     </span>
                   </span>
                 ) : (
                   <>
-                    <span className="font-semibold">{item.quantity} ×</span> {item.itemName}
-                    <span className="text-stone-600"> — {item.ordererName}</span>
+                    <span className="font-semibold">{item.quantity} ×</span>{" "}
+                    {item.itemName}
+                    <span className="text-stone-600">
+                      {" "}
+                      — {item.ordererName}
+                    </span>
                   </>
                 )}
                 {item.note ? (
@@ -224,7 +259,9 @@ export function OrderCard({ order }: { order: OrderCardData }) {
               </li>
             ))}
           </ul>
-          <p className="text-sm text-stone-700">Tổng: {formatPriceVnd(order.totalVnd)}</p>
+          <p className="text-sm text-stone-700">
+            Tổng: {formatPriceVnd(order.totalVnd)}
+          </p>
         </div>
       </details>
       {order.buttonLabel ? (

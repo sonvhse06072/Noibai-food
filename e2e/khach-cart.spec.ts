@@ -52,8 +52,8 @@ test.describe("giỏ hàng của khách (cần database)", () => {
 
   test.beforeAll(async () => {
     const db = prisma!;
-    ids.shopA = (await db.shop.create({ data: { slug: `e2e-cart-a-${tag}`, name: `Quán giỏ A ${tag}` } })).id;
-    ids.shopB = (await db.shop.create({ data: { slug: `e2e-cart-b-${tag}`, name: `Quán giỏ B ${tag}` } })).id;
+    ids.shopA = (await db.shop.create({ data: { slug: `e2e-cart-a-${tag}`, name: `Quán giỏ A ${tag}`, saleMode: "COMBO" } })).id;
+    ids.shopB = (await db.shop.create({ data: { slug: `e2e-cart-b-${tag}`, name: `Quán giỏ B ${tag}`, saleMode: "COMBO" } })).id;
     const dish = async (shopId: string, name: string, priceVnd: number, isAvailable = true) =>
       (await db.dish.create({ data: { shopId, name: `${name} ${tag}`, priceVnd, isAvailable } })).id;
     ids.rice = await dish(ids.shopA, "Cơm trắng", 10000);

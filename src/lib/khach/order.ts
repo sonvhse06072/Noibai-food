@@ -3,11 +3,12 @@ import type { Cart } from "./cart";
 
 /**
  * Một dòng gửi lên server: chỉ id, mức giá (suất tự chọn), số lượng và ghi chú;
- * giá do server tính lại từ DB.
+ * giá do server tính lại từ DB. Món lẻ gửi `dishId` (giá lấy từ đơn giá món).
  */
 export type OrderLinePayload =
   | { setMealId: string; quantity: number; note?: string }
-  | { dishIds: string[]; priceTierId?: string; quantity: number; note?: string };
+  | { dishIds: string[]; priceTierId?: string; quantity: number; note?: string }
+  | { dishId: string; quantity: number; note?: string };
 
 export interface PlaceOrderPayload {
   shopId: string;
@@ -41,6 +42,12 @@ export function cartToOrderLines(cart: Cart): OrderLinePayload[] {
 export function unavailableItemsMessage(itemNames: readonly string[]): string {
   if (itemNames.length === 0) return "Có món đã hết hoặc không còn bán.";
   return `Món đã hết hoặc ngừng bán: ${itemNames.join(", ")}. Vui lòng bỏ món này khỏi giỏ rồi đặt lại.`;
+}
+
+/** Thêm tên món vào thông báo lỗi (nếu có), ví dụ món chưa có giá bán lẻ. */
+export function withItemNames(message: string, itemNames: readonly string[]): string {
+  if (itemNames.length === 0) return message;
+  return `${message.replace(/\.$/, "")}: ${itemNames.join(", ")}.`;
 }
 
 export const PLACE_ORDER_GENERIC_ERROR = "Chưa gửi được đơn. Vui lòng thử lại.";

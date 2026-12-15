@@ -49,7 +49,7 @@ async function createSeller(label: string): Promise<Seller> {
   const db = prisma!;
   const username = `e2e-qo-${label}-${tag}`;
   const shop = await db.shop.create({
-    data: { slug: `e2e-qo-${label}-${tag}`, name: `Quán đơn ${label} ${tag}` },
+    data: { slug: `e2e-qo-${label}-${tag}`, name: `Quán đơn ${label} ${tag}`, saleMode: "COMBO" },
   });
   const account = await db.account.create({
     data: {

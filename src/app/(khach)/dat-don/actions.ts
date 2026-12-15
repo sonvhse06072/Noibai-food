@@ -5,6 +5,7 @@ import { clientIp } from "@/lib/client-ip";
 import {
   PLACE_ORDER_GENERIC_ERROR,
   unavailableItemsMessage,
+  withItemNames,
   type PlaceOrderActionResult,
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
@@ -19,8 +20,8 @@ export async function suggestPhonesAction(prefix: string) {
 
 /**
  * Gửi đơn của khách. Không tin dữ liệu từ client: số điện thoại được kiểm lại,
- * giá (suất mẫu, mức giá của suất tự chọn), ghi chú (≤200 ký tự) và trạng thái
- * quán/món do `placeOrder` kiểm trong transaction.
+ * giá (suất mẫu, mức giá của suất tự chọn, đơn giá món lẻ), kiểu bán của quán,
+ * ghi chú (≤200 ký tự) và trạng thái quán/món do `placeOrder` kiểm trong transaction.
  */
 export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrderActionResult> {
   const input = (raw && typeof raw === "object" ? raw : {}) as Partial<PlaceOrderPayload>;
@@ -41,7 +42,7 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
     const message =
       result.code === "ITEM_UNAVAILABLE"
         ? unavailableItemsMessage(result.itemNames)
-        : PLACE_ORDER_ERROR_MESSAGES[result.code];
+        : withItemNames(PLACE_ORDER_ERROR_MESSAGES[result.code], result.itemNames);
     return { ok: false, code: result.code, message, itemNames: result.itemNames };
   } catch (err) {
     console.error("placeOrderAction failed", err);

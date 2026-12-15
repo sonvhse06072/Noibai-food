@@ -44,6 +44,11 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     tier35: `t-tier35-${tag}`,
     tierDeleted: `t-tierdel-${tag}`,
     tierOther: `t-tierother-${tag}`,
+    tea: `t-tea-${tag}`,
+    set40: `t-set40-${tag}`,
+    pho: `t-pho-${tag}`,
+    quay: `t-quay-${tag}`,
+    set2: `t-set2-${tag}`,
   };
   const phones: string[] = [];
   const created = {
@@ -81,7 +86,9 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     // Một ngày xa trong tương lai, 1 phút sau giờ bắt đầu bữa trưa (giờ VN).
     now = new Date(`2099-06-15T${windows.lunch.start}:00+07:00`);
     now = new Date(now.getTime() + 60_000);
-    await prisma.shop.create({ data: { id: ids.shop, slug: `t-shop-${tag}`, name: `Quán test ${tag}` } });
+    await prisma.shop.create({
+      data: { id: ids.shop, slug: `t-shop-${tag}`, name: `Quán test ${tag}`, saleMode: "COMBO" },
+    });
     created.shop = true;
     await prisma.deliveryPoint.createMany({
       data: [
@@ -94,6 +101,8 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
       data: [
         { id: ids.rice, shopId: ids.shop, name: "Cơm", priceVnd: 10000 },
         { id: ids.pork, shopId: ids.shop, name: "Thịt kho", priceVnd: 25000 },
+        // Món lẻ (có đơn giá) của quán COMBO.
+        { id: ids.tea, shopId: ids.shop, name: "Trà đá", unitPriceVnd: 5000 },
       ],
     });
     created.dishes = true;
@@ -104,6 +113,15 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
         name: "Suất thịt kho",
         priceVnd: 35000,
         items: { create: [{ dishId: ids.rice }, { dishId: ids.pork }] },
+      },
+    });
+    await prisma.setMeal.create({
+      data: {
+        id: ids.set40,
+        shopId: ids.shop,
+        name: "Suất 40",
+        priceVnd: 40000,
+        items: { create: [{ dishId: ids.rice }] },
       },
     });
     created.setMeal = true;
@@ -118,8 +136,36 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
       },
     });
     created.shopMeal = true;
-    await prisma.shop.create({ data: { id: ids.shop2, slug: `t-shop2-${tag}`, name: `Quán test 2 ${tag}` } });
+    // Quán 2 bán món lẻ (ITEM).
+    await prisma.shop.create({
+      data: { id: ids.shop2, slug: `t-shop2-${tag}`, name: `Quán test 2 ${tag}`, saleMode: "ITEM" },
+    });
     created.shop2 = true;
+    await prisma.dish.createMany({
+      data: [
+        { id: ids.pho, shopId: ids.shop2, name: "Phở bò", unitPriceVnd: 45000 },
+        { id: ids.quay, shopId: ids.shop2, name: "Quẩy" },
+      ],
+    });
+    await prisma.setMeal.create({
+      data: {
+        id: ids.set2,
+        shopId: ids.shop2,
+        name: "Suất phở",
+        priceVnd: 50000,
+        items: { create: [{ dishId: ids.quay }] },
+      },
+    });
+    await prisma.shopMeal.create({
+      data: {
+        shopId: ids.shop2,
+        serviceDate: vnServiceDate(now),
+        mealType: "LUNCH",
+        openAt: new Date(now.getTime() - 60_000),
+        closeAt: new Date(now.getTime() + 3_600_000),
+        isOpen: true,
+      },
+    });
     await prisma.shopPriceTier.createMany({
       data: [
         { id: ids.tier35, shopId: ids.shop, priceVnd: 35000 },
@@ -151,6 +197,12 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
         await prisma.shop.deleteMany({ where: { id: ids.shop } });
       }
       if (created.shop2) {
+        await prisma.notification.deleteMany({ where: { shopId: ids.shop2 } });
+        await prisma.orderItem.deleteMany({ where: { order: { shopId: ids.shop2 } } });
+        await prisma.order.deleteMany({ where: { shopId: ids.shop2 } });
+        await prisma.shopMeal.deleteMany({ where: { shopId: ids.shop2 } });
+        await prisma.setMeal.deleteMany({ where: { shopId: ids.shop2 } });
+        await prisma.dish.deleteMany({ where: { shopId: ids.shop2 } });
         await prisma.shopPriceTier.deleteMany({ where: { shopId: ids.shop2 } });
         await prisma.shop.deleteMany({ where: { id: ids.shop2 } });
       }
@@ -376,5 +428,122 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     expect(r.ok).toBe(true);
     const item = await prisma.orderItem.findFirstOrThrow({ where: { order: { phoneNormalized: phone } } });
     expect(item.note).toBe("Ít cơm không hành");
+  });
+
+  async function nothingWritten(phone: string) {
+    expect(await prisma.order.count({ where: { phoneNormalized: phone } })).toBe(0);
+    expect(await prisma.knownPhone.count({ where: { phoneNormalized: phone } })).toBe(0);
+  }
+
+  it("quán COMBO: 1 suất 40.000 + 2 trà đá 5.000 = 50.000 đ; giá món lẻ chụp vào dòng", async () => {
+    const phone = newPhone();
+    const r = await placeOrder(
+      input(phone, {
+        lines: [
+          { setMealId: ids.set40, quantity: 1 },
+          // Giá client gửi kèm bị bỏ qua.
+          { dishId: ids.tea, quantity: 2, unitPriceVnd: 1 } as unknown as PlaceOrderInput["lines"][number],
+        ],
+      }),
+      deps(),
+    );
+    expect(r).toMatchObject({ ok: true, merged: false, totalVnd: 50000 });
+
+    await prisma.dish.update({ where: { id: ids.tea }, data: { unitPriceVnd: 9000 } });
+    try {
+      const order = await prisma.order.findFirstOrThrow({
+        where: { shopId: ids.shop, phoneNormalized: phone },
+        include: { items: { orderBy: { itemName: "asc" } } },
+      });
+      expect(order.totalVnd).toBe(50000);
+      expect(order.items.map((i) => [i.itemName, i.kind, i.dishId, i.unitPriceVnd, i.quantity])).toEqual([
+        ["Suất 40", null, null, 40000, 1],
+        ["Trà đá", "RETAIL", ids.tea, 5000, 2],
+      ]);
+    } finally {
+      await prisma.dish.update({ where: { id: ids.tea }, data: { unitPriceVnd: 5000 } });
+    }
+  });
+
+  it("quán COMBO: món lẻ chưa có đơn giá bị từ chối, không ghi gì", async () => {
+    const phone = newPhone();
+    const r = await placeOrder(input(phone, { lines: [{ dishId: ids.rice, quantity: 1 }] }), deps());
+    expect(r).toMatchObject({ ok: false, code: "DISH_NOT_PRICED", itemNames: ["Cơm"] });
+    await nothingWritten(phone);
+  });
+
+  it("món lẻ bị ẩn hoặc đã hết bị từ chối, không ghi gì", async () => {
+    for (const data of [{ isHidden: true }, { isAvailable: false }]) {
+      const phone = newPhone();
+      await prisma.dish.update({ where: { id: ids.tea }, data });
+      try {
+        const r = await placeOrder(input(phone, { lines: [{ dishId: ids.tea, quantity: 1 }] }), deps());
+        expect(r).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Trà đá"] });
+      } finally {
+        await prisma.dish.update({ where: { id: ids.tea }, data: { isHidden: false, isAvailable: true } });
+      }
+      await nothingWritten(phone);
+    }
+  });
+
+  it("món có đơn giá bị từ chối trong suất tự chọn", async () => {
+    const phone = newPhone();
+    const r = await placeOrder(
+      input(phone, { lines: [{ dishIds: [ids.rice, ids.tea], priceTierId: ids.tier35, quantity: 1 }] }),
+      deps(),
+    );
+    expect(r).toMatchObject({ ok: false, code: "PRICED_DISH_IN_CUSTOM", itemNames: ["Trà đá"] });
+    await nothingWritten(phone);
+  });
+
+  it("quán ITEM: nhận món lẻ có đơn giá; từ chối suất mẫu, suất tự chọn và món chưa giá", async () => {
+    const ok = newPhone();
+    const placed = await placeOrder(
+      input(ok, { shopId: ids.shop2, lines: [{ dishId: ids.pho, quantity: 2 }] }),
+      deps(),
+    );
+    expect(placed).toMatchObject({ ok: true, totalVnd: 90000 });
+    const item = await prisma.orderItem.findFirstOrThrow({ where: { order: { phoneNormalized: ok } } });
+    expect(item).toMatchObject({ kind: "RETAIL", dishId: ids.pho, unitPriceVnd: 45000, itemName: "Phở bò" });
+
+    const rejected: [PlaceOrderInput["lines"], string][] = [
+      [[{ setMealId: ids.set2, quantity: 1 }], "RETAIL_ONLY"],
+      [[{ dishIds: [ids.quay], priceTierId: ids.tierOther, quantity: 1 }], "RETAIL_ONLY"],
+      [[{ dishId: ids.pho, quantity: 1 }, { setMealId: ids.set2, quantity: 1 }], "RETAIL_ONLY"],
+      [[{ dishId: ids.quay, quantity: 1 }], "DISH_NOT_PRICED"],
+    ];
+    for (const [lines, code] of rejected) {
+      const phone = newPhone();
+      const r = await placeOrder(input(phone, { shopId: ids.shop2, lines }), deps());
+      expect(r).toMatchObject({ ok: false, code });
+      await nothingWritten(phone);
+    }
+  });
+
+  it("đặt song song suất + món lẻ cùng số: một đơn, tổng đúng", async () => {
+    const phone = newPhone();
+    const n = 5;
+    const results = await Promise.all(
+      Array.from({ length: n }, (_, i) =>
+        placeOrder(
+          input(phone, {
+            customerName: `Người ${i}`,
+            lines: [
+              { setMealId: ids.set40, quantity: 1 },
+              { dishId: ids.tea, quantity: 2 },
+            ],
+          }),
+          deps(),
+        ),
+      ),
+    );
+    expect(results.every((r) => r.ok)).toBe(true);
+    const orders = await prisma.order.findMany({
+      where: { shopId: ids.shop, phoneNormalized: phone },
+      include: { items: true },
+    });
+    expect(orders).toHaveLength(1);
+    expect(orders[0].totalVnd).toBe(n * 50000);
+    expect(orders[0].items.filter((i) => i.kind === "RETAIL")).toHaveLength(n);
   });
 });

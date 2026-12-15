@@ -12,11 +12,22 @@ export interface OrderItemRef {
   dishId: string | null;
   itemName: string;
   customDishIds: string[];
+  /** `OrderItem.kind`: "RETAIL" = món lẻ; null/không có = suy như cũ. */
+  kind?: "RETAIL" | null;
 }
 
-/** Dòng tự chọn: không phải suất mẫu (một món lẻ, hoặc nhiều món ghép). */
+/** Dòng món lẻ (giá theo đơn giá món, không phải suất). */
+export function isRetailItem(item: OrderItemRef): boolean {
+  return item.kind === "RETAIL";
+}
+
+/**
+ * Dòng tự chọn: không phải suất mẫu, không phải món lẻ (suất một món, hoặc nhiều
+ * món ghép). Dòng cũ (kind null) suy như trước.
+ */
 export function isCustomItem(item: OrderItemRef): boolean {
   return (
+    !isRetailItem(item) &&
     item.setMealId === null &&
     (item.customDishIds.length > 0 || item.dishId !== null || item.itemName.startsWith(CUSTOM_PREFIX))
   );
@@ -28,6 +39,7 @@ export function isCustomItem(item: OrderItemRef): boolean {
  */
 export function isLegacyCustomItem(item: OrderItemRef): boolean {
   return (
+    !isRetailItem(item) &&
     item.setMealId === null &&
     item.dishId === null &&
     item.customDishIds.length === 0 &&

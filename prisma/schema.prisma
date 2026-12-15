@@ -31,6 +31,11 @@ enum SaleMode {
   COMBO
 }
 
+/// Loại dòng đơn. null = suy như cũ (suất mẫu / suất tự chọn); RETAIL = món lẻ.
+enum OrderItemKind {
+  RETAIL
+}
+
 model Shop {
   id          String   @id @default(cuid())
   slug        String   @unique
@@ -221,22 +226,24 @@ model Order {
 }
 
 model OrderItem {
-  id            String   @id @default(cuid())
+  id            String         @id @default(cuid())
   orderId       String
-  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
   dishId        String?
-  dish          Dish?    @relation(fields: [dishId], references: [id], onDelete: SetNull)
+  dish          Dish?          @relation(fields: [dishId], references: [id], onDelete: SetNull)
   setMealId     String?
-  setMeal       SetMeal? @relation(fields: [setMealId], references: [id], onDelete: SetNull)
+  setMeal       SetMeal?       @relation(fields: [setMealId], references: [id], onDelete: SetNull)
   /// Suất tự chọn: id các món khách đã chọn (để kiểm còn bán khi tăng suất lúc sửa đơn).
   /// Rỗng với suất mẫu và với dòng tự chọn đặt trước khi có cột này.
-  customDishIds String[] @default([])
+  customDishIds String[]       @default([])
+  /// RETAIL: món lẻ (giá chụp từ Dish.unitPriceVnd). null: suy như cũ.
+  kind          OrderItemKind?
   ordererName   String
   itemName      String
   unitPriceVnd  Int
-  quantity      Int      @default(1)
+  quantity      Int            @default(1)
   note          String?
-  createdAt     DateTime @default(now())
+  createdAt     DateTime       @default(now())
 
   @@index([orderId])
 }

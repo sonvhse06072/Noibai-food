@@ -1,8 +1,10 @@
 import { randomInt } from "node:crypto";
 import {
   MealType as DbMealType,
+  OrderItemKind,
   OrderStatus,
   Prisma,
+  SaleMode,
   type PrismaClient,
 } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -46,7 +48,10 @@ export type PlaceOrderErrorCode =
   | "ITEM_NOT_FOUND"
   | "ITEM_UNAVAILABLE"
   | "INVALID_NOTE"
-  | "PRICE_TIER_NOT_FOUND";
+  | "PRICE_TIER_NOT_FOUND"
+  | "RETAIL_ONLY"
+  | "DISH_NOT_PRICED"
+  | "PRICED_DISH_IN_CUSTOM";
 
 export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   INVALID_INPUT: "Đơn hàng không hợp lệ.",
@@ -61,16 +66,24 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   ITEM_UNAVAILABLE: "Có món đã hết hoặc không còn bán.",
   INVALID_NOTE: `Ghi chú mỗi suất tối đa ${ORDER_NOTE_MAX} ký tự.`,
   PRICE_TIER_NOT_FOUND: "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.",
+  RETAIL_ONLY: "Quán này chỉ bán món lẻ, không nhận suất. Vui lòng chọn món lẻ.",
+  DISH_NOT_PRICED: "Có món chưa có giá bán lẻ nên chưa đặt lẻ được.",
+  PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
 };
 
 /**
  * Một dòng đặt. Suất tự chọn bắt buộc gửi `priceTierId` (mức giá của quán); giá
  * suất là giá của mức đó, không cộng giá món. Thiếu mức giá thì bị từ chối
- * (PRICE_TIER_NOT_FOUND). `note` là ghi chú của suất (tùy chọn).
+ * (PRICE_TIER_NOT_FOUND). Món lẻ (`dishId`) lấy giá từ `Dish.unitPriceVnd`.
+ * `note` là ghi chú của dòng (tùy chọn).
+ *
+ * Kiểu bán của quán: quán ITEM chỉ nhận món lẻ; quán COMBO nhận suất mẫu, suất tự
+ * chọn và món lẻ (chỉ món có đơn giá). Món có đơn giá không được chọn vào suất tự chọn.
  */
 export type PlaceOrderLineInput =
   | { setMealId: string; quantity: number; note?: string | null }
-  | { dishIds: string[]; priceTierId?: string; quantity: number; note?: string | null };
+  | { dishIds: string[]; priceTierId?: string; quantity: number; note?: string | null }
+  | { dishId: string; quantity: number; note?: string | null };
 
 export interface PlaceOrderInput {
   shopId: string;
@@ -183,7 +196,8 @@ type ValidLine =
       priceTierId: string;
       quantity: number;
       note: string | null;
-    };
+    }
+  | { kind: "retail"; dishId: string; quantity: number; note: string | null };
 
 interface ValidInput {
   shopId: string;
@@ -224,8 +238,14 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
     const note = cleanNote(line.note);
     if (!note.ok) return fail("INVALID_NOTE");
 
-    if (line.setMealId !== undefined && line.dishIds !== undefined) return fail("INVALID_INPUT");
-    if (line.setMealId !== undefined) {
+    const shapes = [line.setMealId, line.dishIds, line.dishId].filter((v) => v !== undefined);
+    if (shapes.length !== 1) return fail("INVALID_INPUT");
+    if (line.dishId !== undefined) {
+      if (line.priceTierId !== undefined) return fail("INVALID_INPUT");
+      const dishId = cleanId(line.dishId);
+      if (!dishId) return fail("INVALID_INPUT");
+      lines.push({ kind: "retail", dishId, quantity, note: note.note });
+    } else if (line.setMealId !== undefined) {
       if (line.priceTierId !== undefined) return fail("INVALID_INPUT");
       const setMealId = cleanId(line.setMealId);
       if (!setMealId) return fail("INVALID_INPUT");
@@ -258,6 +278,7 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
 }
 
 interface PricedItem {
+  kind: OrderItemKind | null;
   setMealId: string | null;
   dishId: string | null;
   customDishIds: string[];
@@ -274,7 +295,8 @@ function assertVnd(value: number): number {
 
 export type AvailabilityLine =
   | { kind: "set"; setMealId: string }
-  | { kind: "custom"; dishIds: string[] };
+  | { kind: "custom"; dishIds: string[] }
+  | { kind: "retail"; dishId: string };
 
 export interface AvailabilityTx {
   setMeal: Pick<PrismaClient["setMeal"], "findMany">;
@@ -286,7 +308,11 @@ async function loadCatalog(tx: AvailabilityTx, shopId: string, lines: Availabili
     ...new Set(lines.flatMap((l) => (l.kind === "set" ? [l.setMealId] : []))),
   ];
   const dishIds = [
-    ...new Set(lines.flatMap((l) => (l.kind === "custom" ? l.dishIds : []))),
+    ...new Set(
+      lines.flatMap((l) =>
+        l.kind === "custom" ? l.dishIds : l.kind === "retail" ? [l.dishId] : [],
+      ),
+    ),
   ];
 
   const setMeals = setMealIds.length
@@ -312,7 +338,7 @@ async function loadCatalog(tx: AvailabilityTx, shopId: string, lines: Availabili
   const dishes = dishIds.length
     ? await tx.dish.findMany({
         where: { id: { in: dishIds }, shopId },
-        select: { id: true, name: true, isAvailable: true, isHidden: true },
+        select: { id: true, name: true, isAvailable: true, isHidden: true, unitPriceVnd: true },
       })
     : [];
   return {
@@ -336,7 +362,8 @@ function unavailableIn(line: AvailabilityLine, catalog: Catalog, shopId: string)
       }
     }
   } else {
-    for (const id of line.dishIds) {
+    const ids = line.kind === "retail" ? [line.dishId] : line.dishIds;
+    for (const id of ids) {
       const dish = catalog.dishById.get(id)!;
       if (!dish.isAvailable || dish.isHidden) names.push(dish.name);
     }
@@ -345,9 +372,9 @@ function unavailableIn(line: AvailabilityLine, catalog: Catalog, shopId: string)
 }
 
 function hasAll(line: AvailabilityLine, catalog: Catalog): boolean {
-  return line.kind === "set"
-    ? catalog.setMealById.has(line.setMealId)
-    : line.dishIds.every((id) => catalog.dishById.has(id));
+  if (line.kind === "set") return catalog.setMealById.has(line.setMealId);
+  if (line.kind === "retail") return catalog.dishById.has(line.dishId);
+  return line.dishIds.every((id) => catalog.dishById.has(id));
 }
 
 /**
@@ -387,9 +414,11 @@ async function loadPriceTiers(
 
 /**
  * Tính giá từ DB cho từng dòng. Suất mẫu lấy giá suất; suất tự chọn lấy giá của
- * mức giá (không đọc giá món). Trả lỗi ITEM_NOT_FOUND nếu id không thuộc quán,
- * PRICE_TIER_NOT_FOUND nếu mức giá không thuộc quán hoặc đã xóa, ITEM_UNAVAILABLE
- * (kèm tên) nếu món/suất đã hết hoặc bị ẩn.
+ * mức giá (không đọc giá món); món lẻ lấy `Dish.unitPriceVnd`. Trả lỗi
+ * ITEM_NOT_FOUND nếu id không thuộc quán, DISH_NOT_PRICED (kèm tên) nếu món lẻ chưa
+ * có đơn giá, PRICED_DISH_IN_CUSTOM (kèm tên) nếu suất tự chọn có món đã có đơn
+ * giá, PRICE_TIER_NOT_FOUND nếu mức giá không thuộc quán hoặc đã xóa,
+ * ITEM_UNAVAILABLE (kèm tên) nếu món/suất đã hết hoặc bị ẩn.
  */
 async function priceLines(
   tx: PlaceOrderTx,
@@ -398,6 +427,25 @@ async function priceLines(
 ): Promise<{ ok: true; items: PricedItem[] } | PlaceOrderFailure> {
   const catalog = await loadCatalog(tx, shopId, lines);
   if (lines.some((line) => !hasAll(line, catalog))) return fail("ITEM_NOT_FOUND");
+
+  const unpriced: string[] = [];
+  const pricedInCustom: string[] = [];
+  for (const line of lines) {
+    if (line.kind === "retail") {
+      const dish = catalog.dishById.get(line.dishId)!;
+      if (dish.unitPriceVnd === null && !unpriced.includes(dish.name)) unpriced.push(dish.name);
+    } else if (line.kind === "custom") {
+      for (const id of line.dishIds) {
+        const dish = catalog.dishById.get(id)!;
+        if (dish.unitPriceVnd !== null && !pricedInCustom.includes(dish.name)) {
+          pricedInCustom.push(dish.name);
+        }
+      }
+    }
+  }
+  if (unpriced.length > 0) return fail("DISH_NOT_PRICED", unpriced);
+  if (pricedInCustom.length > 0) return fail("PRICED_DISH_IN_CUSTOM", pricedInCustom);
+
   const tierPrice = await loadPriceTiers(tx, shopId, lines);
   if (lines.some((l) => l.kind === "custom" && !tierPrice.has(l.priceTierId))) {
     return fail("PRICE_TIER_NOT_FOUND");
@@ -413,6 +461,7 @@ async function priceLines(
     if (line.kind === "set") {
       const set = catalog.setMealById.get(line.setMealId)!;
       items.push({
+        kind: null,
         setMealId: set.id,
         dishId: null,
         customDishIds: [],
@@ -421,10 +470,23 @@ async function priceLines(
         quantity: line.quantity,
         note: line.note,
       });
+    } else if (line.kind === "retail") {
+      const dish = catalog.dishById.get(line.dishId)!;
+      items.push({
+        kind: OrderItemKind.RETAIL,
+        setMealId: null,
+        dishId: dish.id,
+        customDishIds: [],
+        itemName: dish.name,
+        unitPriceVnd: assertVnd(dish.unitPriceVnd!),
+        quantity: line.quantity,
+        note: line.note,
+      });
     } else {
       const picked = line.dishIds.map((id) => catalog.dishById.get(id)!);
       const unitPriceVnd = tierPrice.get(line.priceTierId)!;
       items.push({
+        kind: null,
         setMealId: null,
         dishId: picked.length === 1 ? picked[0].id : null,
         customDishIds: picked.map((d) => d.id),
@@ -459,10 +521,14 @@ async function placeInTx(
 
   const shop = await tx.shop.findUnique({
     where: { id: shopId },
-    select: { id: true, isLocked: true },
+    select: { id: true, isLocked: true, saleMode: true },
   });
   if (!shop) return fail("SHOP_NOT_FOUND");
   if (shop.isLocked) return fail("SHOP_LOCKED");
+  // Quán bán món lẻ (ITEM) không nhận suất mẫu/suất tự chọn.
+  if (shop.saleMode === SaleMode.ITEM && lines.some((l) => l.kind !== "retail")) {
+    return fail("RETAIL_ONLY");
+  }
 
   const windows = await getMealWindows({ db: tx });
   const meal = getCurrentMeal(current, windows);
@@ -540,6 +606,7 @@ async function placeInTx(
   await tx.orderItem.createMany({
     data: priced.items.map((item) => ({
       orderId: order.id,
+      kind: item.kind,
       setMealId: item.setMealId,
       dishId: item.dishId,
       customDishIds: item.customDishIds,

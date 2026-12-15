@@ -277,6 +277,9 @@ function createFakeDemoDb() {
   const shopCategories: Row[] = [];
   const shopMeals: Row[] = [];
   const orders: Row[] = [];
+  const dishGroups = fakeTable("grp");
+  const tierLimits: Row[] = [];
+  const groupLimits = fakeTable("gl");
   let shopMealSeq = 0;
 
   const shopMeal = {
@@ -357,6 +360,32 @@ function createFakeDemoDb() {
       },
       ...emptyArray(shopCategories),
     },
+    shopDishGroup: dishGroups.delegate,
+    shopTierLimit: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { shopId_priceTierId: { shopId: string; priceTierId: string } };
+        create: Record<string, unknown>;
+        update: Record<string, unknown>;
+      }) => {
+        const key = where.shopId_priceTierId;
+        const existing = tierLimits.find(
+          (r) => r.shopId === key.shopId && r.priceTierId === key.priceTierId,
+        );
+        if (existing) {
+          Object.assign(existing, update);
+          return { ...existing };
+        }
+        const row: Row = { ...create, id: `limit_${tierLimits.length + 1}` };
+        tierLimits.push(row);
+        return { ...row };
+      },
+      ...emptyArray(tierLimits),
+    },
+    shopTierGroupLimit: groupLimits.delegate,
     order: emptyArray(orders),
     notification: emptyArray([]),
     knownPhone: emptyArray([]),
@@ -375,6 +404,9 @@ function createFakeDemoDb() {
     shopCategories,
     shopMeals,
     orders,
+    dishGroups: dishGroups.rows,
+    tierLimits,
+    groupLimits: groupLimits.rows,
   };
 }
 
@@ -656,7 +688,7 @@ describe("prisma/seed", () => {
       reset: false,
       shopsCount: 3,
       sellerUsernames: ["comnha", "bunpho", "bepxanh"],
-      setMealsCount: 6,
+      setMealsCount: 4,
       deliveryPointsCount: 5,
       mealWindowsCount: 2,
       openedMeal: "lunch",
@@ -717,7 +749,7 @@ describe("prisma/seed", () => {
         expect(files).toContain(name);
       }
       const sets = fake.setMeals.filter((s) => s.shopId === shop.id);
-      expect(sets).toHaveLength(2);
+      expect(sets).toHaveLength(shop.saleMode === "ITEM" ? 0 : 2);
       for (const set of sets) {
         expect(tiers).toContain(set.priceVnd);
         expect(files).toContain(String(set.imageUrl).replace("/uploads/", ""));
@@ -735,6 +767,48 @@ describe("prisma/seed", () => {
       }
     }
     expect(fake.dishes).toHaveLength(result.dishesCount);
+
+    // Kiểu bán: Bún Phở = Món lẻ, hai quán còn lại = Suất.
+    const bySlug = (slug: string) => fake.shops.find((s) => s.slug === slug)!;
+    expect(bySlug("bun-pho-san-bay").saleMode).toBe("ITEM");
+    expect(bySlug("com-nha-noi-bai").saleMode).toBe("COMBO");
+    expect(bySlug("bep-xanh-healthy").saleMode).toBe("COMBO");
+
+    // Bún Phở: mọi món có đơn giá (bội số 1.000).
+    const bunPho = fake.dishes.filter((d) => d.shopId === bySlug("bun-pho-san-bay").id);
+    const unit = (shopId: string, name: string) =>
+      fake.dishes.find((d) => d.shopId === shopId && d.name === name)?.unitPriceVnd;
+    for (const d of bunPho) expect(Number(d.unitPriceVnd) % 1000).toBe(0);
+    expect(unit(bySlug("bun-pho-san-bay").id, "Bún chả Hà Nội")).toBe(45_000);
+    expect(unit(bySlug("bun-pho-san-bay").id, "Trà đá")).toBe(5_000);
+    expect(unit(bySlug("bun-pho-san-bay").id, "Quẩy")).toBe(5_000);
+
+    // Cơm Nhà: nhóm Mặn/Rau, giới hạn theo mức giá, trà đá bán lẻ; món trong suất không có đơn giá.
+    const comNha = bySlug("com-nha-noi-bai");
+    expect(unit(comNha.id, "Trà đá")).toBe(5_000);
+    expect(unit(comNha.id, "Cơm trắng")).toBeNull();
+    const groups = fake.dishGroups.filter((g) => g.shopId === comNha.id);
+    expect(groups.map((g) => g.name)).toEqual(["Mặn", "Rau"]);
+    const gid = (name: string) => groups.find((g) => g.name === name)!.id;
+    expect(unit(comNha.id, "Trà đá")).toBe(5_000);
+    expect(fake.dishes.find((d) => d.shopId === comNha.id && d.name === "Thịt kho trứng")?.groupId).toBe(gid("Mặn"));
+    expect(fake.dishes.find((d) => d.shopId === comNha.id && d.name === "Rau muống xào tỏi")?.groupId).toBe(gid("Rau"));
+    const limitOf = (vnd: number) => {
+      const shared = fake.sharedTiers.find((p) => p.priceVnd === vnd)!;
+      const limit = fake.tierLimits.find(
+        (l) => l.shopId === comNha.id && l.priceTierId === shared.id,
+      )!;
+      const g = Object.fromEntries(
+        fake.groupLimits
+          .filter((r) => r.limitId === limit.id)
+          .map((r) => [groups.find((x) => x.id === r.groupId)!.name, r.maxCount]),
+      );
+      return { maxDishes: limit.maxDishes, ...g };
+    };
+    expect(limitOf(35_000)).toEqual({ maxDishes: null, Mặn: 2, Rau: 1 });
+    expect(limitOf(40_000)).toEqual({ maxDishes: 4, Mặn: 3, Rau: 2 });
+    expect(limitOf(45_000)).toEqual({ maxDishes: 4, Mặn: 3, Rau: 2 });
+    expect(fake.tierLimits.filter((l) => l.shopId !== comNha.id)).toHaveLength(0);
 
     // Today's lunch is open for every shop until the window end (12:00 VN).
     expect(fake.shopMeals).toHaveLength(3);
@@ -779,6 +853,9 @@ describe("prisma/seed", () => {
       deliveryPoints: fake.deliveryPoints.length,
       mealWindows: fake.mealWindows.length,
       shopMeals: fake.shopMeals.length,
+      dishGroups: fake.dishGroups.length,
+      tierLimits: fake.tierLimits.length,
+      groupLimits: fake.groupLimits.length,
       files: (await readdir(dir)).length,
     };
 
@@ -812,6 +889,9 @@ describe("prisma/seed", () => {
       deliveryPoints: fake.deliveryPoints.length,
       mealWindows: fake.mealWindows.length,
       shopMeals: fake.shopMeals.length,
+      dishGroups: fake.dishGroups.length,
+      tierLimits: fake.tierLimits.length,
+      groupLimits: fake.groupLimits.length,
       files: (await readdir(dir)).length,
     }).toEqual(snapshot);
     expect(fake.sessions).toHaveLength(0);

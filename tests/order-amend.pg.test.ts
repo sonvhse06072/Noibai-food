@@ -69,7 +69,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     now = new Date(new Date(`2099-07-20T${windows.lunch.start}:00+07:00`).getTime() + 60_000);
     deps = { now: () => now, limiter: createRequestRateLimiter(100_000), ip: "pg-test" };
 
-    await prisma.shop.create({ data: { id: ids.shop, slug: ids.shop, name: `Quán ${tag}` } });
+    await prisma.shop.create({ data: { id: ids.shop, slug: ids.shop, name: `Quán ${tag}`, saleMode: "COMBO" } });
     await prisma.deliveryPoint.createMany({
       data: [
         { id: ids.dp1, name: `Điểm 1 ${tag}` },
@@ -305,7 +305,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
         deletedAt: new Date(),
       },
     });
-    await prisma.shop.create({ data: { id: ids.shop2, slug: ids.shop2, name: `Quán 2 ${tag}` } });
+    await prisma.shop.create({ data: { id: ids.shop2, slug: ids.shop2, name: `Quán 2 ${tag}`, saleMode: "COMBO" } });
     const foreign = await prisma.shopPriceTier.create({
       data: { shopId: ids.shop2, priceVnd: 20000, priceTierId: await sharedTierId(20000) },
     });

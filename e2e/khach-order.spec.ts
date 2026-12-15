@@ -213,7 +213,7 @@ test.describe("khách đặt đơn (cần database)", () => {
     await setWindowsAroundNow();
 
     const shop = async (key: string, name: string) =>
-      (await db.shop.create({ data: { slug: `e2e-order-${key}-${tag}`, name: `${name} ${tag}` } }))
+      (await db.shop.create({ data: { slug: `e2e-order-${key}-${tag}`, name: `${name} ${tag}`, saleMode: "COMBO" } }))
         .id;
     ids.shopOpen = await shop("open", "Quán đặt");
     ids.shopNotOpened = await shop("not", "Quán chưa mở");

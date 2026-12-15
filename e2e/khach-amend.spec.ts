@@ -154,7 +154,7 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
     const db = prisma!;
     pointA = (await db.deliveryPoint.create({ data: { name: `Điểm A sửa ${tag}`, sortOrder: 9400 } })).id;
     pointB = (await db.deliveryPoint.create({ data: { name: pointBName, sortOrder: 9401 } })).id;
-    shopId = (await db.shop.create({ data: { slug: `e2e-amend-${tag}`, name: `Quán sửa đơn ${tag}` } })).id;
+    shopId = (await db.shop.create({ data: { slug: `e2e-amend-${tag}`, name: `Quán sửa đơn ${tag}`, saleMode: "COMBO" } })).id;
     username = `e2e-amend-${tag}`;
     await db.account.create({
       data: {

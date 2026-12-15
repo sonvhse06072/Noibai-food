@@ -79,7 +79,7 @@ test.describe("khách tra cứu đơn (cần database)", () => {
 
   test.beforeAll(async () => {
     const db = prisma!;
-    shopId = (await db.shop.create({ data: { slug: `e2e-lookup-${tag}`, name: `Quán tra cứu ${tag}` } })).id;
+    shopId = (await db.shop.create({ data: { slug: `e2e-lookup-${tag}`, name: `Quán tra cứu ${tag}`, saleMode: "COMBO" } })).id;
     pointId = (await db.deliveryPoint.create({ data: { name: `Điểm tra cứu ${tag}`, sortOrder: 9100 } })).id;
     const now = Date.now();
     const todayDate = new Date(`${getVnDate()}T00:00:00.000Z`);

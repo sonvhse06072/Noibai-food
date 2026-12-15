@@ -43,7 +43,7 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
 
   test.beforeAll(async () => {
     const db = prisma!;
-    ids.shop = (await db.shop.create({ data: { slug: `e2e-custom-${tag}`, name: `Quán tự chọn ${tag}` } })).id;
+    ids.shop = (await db.shop.create({ data: { slug: `e2e-custom-${tag}`, name: `Quán tự chọn ${tag}`, saleMode: "COMBO" } })).id;
     for (let i = 0; i < DISH_COUNT; i++) {
       const dish = await db.dish.create({
         data: {

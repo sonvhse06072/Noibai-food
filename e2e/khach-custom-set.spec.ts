@@ -164,7 +164,6 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
     await expect(add).toBeDisabled(); // chưa chọn mức giá
 
     // Thanh đáy vẫn nằm trong màn hình khi đầu lưới đã bị cuộn khỏi màn hình.
-    const scrollBefore = await page.evaluate(() => window.scrollY);
     expect((await dishCard(page, 0).boundingBox())!.y).toBeLessThan(0);
     await expect(add).toBeInViewport();
     await expect(tiers.nth(1)).toBeInViewport();
@@ -185,6 +184,9 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
     await note.fill("  Nhiều rau  ");
     await expectTouchSize(add);
     await expect(add).toBeEnabled();
+    // Mở ô ghi chú làm trình duyệt cuộn để thấy ô vừa mở (focus); mốc cuộn lấy sau đó,
+    // vì điều cần giữ là việc thêm suất không làm khách nhảy màn hình.
+    const scrollBefore = await page.evaluate(() => window.scrollY);
     await add.click();
     await expect(bar.getByText("Đã thêm 1 suất vào giỏ.")).toBeVisible();
     // Không phải cuộn lên lần nào.
@@ -192,7 +194,9 @@ test.describe("tự chọn suất: lưới card + thanh đáy (cần database)",
 
     // Đặt lại để chọn suất mới.
     await expect(bar.getByTestId("custom-set-count")).toHaveText("Đã chọn 0 món");
-    await expect(bar.getByRole("button", { name: "+ Ghi chú" })).toBeVisible();
+    // Ô ghi chú giữ nguyên trạng thái mở (chỉ xóa chữ) để thanh không ngắn đi và trang không bị kéo lên.
+    await expect(note).toBeVisible();
+    await expect(note).toHaveValue("");
     await expect(tiers.nth(1)).toHaveAttribute("aria-pressed", "false");
 
     // Giỏ: đúng các món, giá 40.000, ghi chú.

@@ -65,7 +65,6 @@ export function CustomSetBuilder({
 }) {
   const { cart, add } = useCart(shopId, "COMBO");
   const uid = useId();
-  const [noteKey, setNoteKey] = useState(0);
   const [picked, setPicked] = useState<string[]>([]);
   const [tierId, setTierId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -129,7 +128,6 @@ export function CustomSetBuilder({
       setPicked([]);
       setTierId(null);
       setNote("");
-      setNoteKey((k) => k + 1);
     } else if (result.reason === "LIMIT") {
       setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} suất.`, error: true });
     } else {
@@ -288,7 +286,6 @@ export function CustomSetBuilder({
         <div className="flex min-w-0 flex-wrap items-start gap-2">
           <div className={note.length > 0 ? "basis-full" : "shrink-0"}>
             <CollapsibleNote
-              key={noteKey}
               value={note}
               onChange={(v) => {
                 setNote(v);

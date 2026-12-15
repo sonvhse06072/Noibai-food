@@ -16,6 +16,10 @@ export default defineConfig({
   testDir: "./e2e",
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: true,
+  // Một server `next dev` dùng chung cho mọi worker: mặc định Playwright mở số worker bằng
+  // nửa số lõi (12 trên máy 24 lõi), khi máy bận trang admin bị kẹt (đăng nhập, goto quá hạn).
+  // Cố định 4; đặt PLAYWRIGHT_WORKERS để đổi.
+  workers: Number(process.env.PLAYWRIGHT_WORKERS) || 4,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   reporter: "list",

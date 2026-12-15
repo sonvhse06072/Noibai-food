@@ -8,6 +8,7 @@ import { hashPassword } from "../src/lib/auth/password";
 import { categoryKey, cleanCategoryName } from "../src/lib/admin/category-match";
 import { normalizeUsername } from "../src/lib/auth/username";
 import { getCurrentMeal, getVnDate, type MealWindows } from "../src/lib/time";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 import { UPLOAD_NAME_PATTERN } from "../src/lib/upload";
 
 export type SeedEnv = Record<string, string | undefined>;
@@ -40,6 +41,7 @@ export interface DemoSeedDb extends SeedDb {
     PrismaClient["shopPriceTier"],
     "findFirst" | "create" | "update"
   >;
+  priceTier: Pick<PrismaClient["priceTier"], "findFirst" | "create" | "update">;
   dishCategory: Pick<PrismaClient["dishCategory"], "upsert">;
   shopDishCategory: Pick<PrismaClient["shopDishCategory"], "upsert">;
 }
@@ -52,6 +54,7 @@ export const RESET_TABLES = [
   "setMeal",
   "dish",
   "shopPriceTier",
+  "priceTier",
   "shopDishCategory",
   "dishCategory",
   "session",
@@ -500,21 +503,25 @@ async function upsertSetMeal(
   });
 }
 
-/** Makes the shop's active price tiers exactly `DEMO_PRICE_TIERS`. */
+/**
+ * Ticks `DEMO_PRICE_TIERS` for the shop: each price is a shared PriceTier
+ * (found or created), and the shop's tick points to it.
+ */
 async function upsertPriceTiers(db: DemoSeedDb, shopId: string): Promise<void> {
   for (const [index, priceVnd] of DEMO_PRICE_TIERS.entries()) {
+    const shared = await findOrCreatePriceTier(db, priceVnd, index + 1);
     const existing = await db.shopPriceTier.findFirst({
-      where: { shopId, priceVnd, deletedAt: null },
+      where: { shopId, priceTierId: shared.id, deletedAt: null },
       select: { id: true },
     });
     if (existing) {
       await db.shopPriceTier.update({
         where: { id: existing.id },
-        data: { sortOrder: index + 1 },
+        data: { priceVnd: shared.priceVnd, sortOrder: shared.sortOrder },
       });
     } else {
       await db.shopPriceTier.create({
-        data: { shopId, priceVnd, sortOrder: index + 1 },
+        data: { shopId, priceTierId: shared.id, priceVnd, sortOrder: shared.sortOrder },
       });
     }
   }

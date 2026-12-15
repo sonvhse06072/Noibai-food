@@ -272,6 +272,7 @@ function createFakeDemoDb() {
   const setMeals = fakeTable("set", { isAvailable: true, isHidden: false });
   const setMealItems = fakeTable("item");
   const priceTiers = fakeTable("tier", { deletedAt: null });
+  const sharedTiers = fakeTable("pt", { deletedAt: null });
   const categories: Row[] = [];
   const shopCategories: Row[] = [];
   const shopMeals: Row[] = [];
@@ -318,6 +319,7 @@ function createFakeDemoDb() {
     setMealItem: setMealItems.delegate,
     shopMeal,
     shopPriceTier: priceTiers.delegate,
+    priceTier: sharedTiers.delegate,
     dishCategory: {
       upsert: async ({
         where,
@@ -368,6 +370,7 @@ function createFakeDemoDb() {
     setMeals: setMeals.rows,
     setMealItems: setMealItems.rows,
     priceTiers: priceTiers.rows,
+    sharedTiers: sharedTiers.rows,
     categories,
     shopCategories,
     shopMeals,
@@ -696,6 +699,11 @@ describe("prisma/seed", () => {
         .filter((t) => t.shopId === shop.id && t.deletedAt === null)
         .map((t) => t.priceVnd);
       expect(tiers).toEqual([35_000, 40_000, 45_000, 50_000]);
+      // Mỗi tick trỏ vào mức chung cùng giá.
+      for (const t of fake.priceTiers.filter((r) => r.shopId === shop.id)) {
+        const shared = fake.sharedTiers.find((p) => p.id === t.priceTierId);
+        expect(shared?.priceVnd).toBe(t.priceVnd);
+      }
       expect(
         fake.shopCategories.filter((c) => c.shopId === shop.id).length,
       ).toBeGreaterThan(0);
@@ -765,6 +773,7 @@ describe("prisma/seed", () => {
       setMeals: fake.setMeals.length,
       setMealItems: fake.setMealItems.length,
       priceTiers: fake.priceTiers.length,
+      sharedTiers: fake.sharedTiers.length,
       categories: fake.categories.length,
       shopCategories: fake.shopCategories.length,
       deliveryPoints: fake.deliveryPoints.length,
@@ -797,6 +806,7 @@ describe("prisma/seed", () => {
       setMeals: fake.setMeals.length,
       setMealItems: fake.setMealItems.length,
       priceTiers: fake.priceTiers.length,
+      sharedTiers: fake.sharedTiers.length,
       categories: fake.categories.length,
       shopCategories: fake.shopCategories.length,
       deliveryPoints: fake.deliveryPoints.length,
@@ -902,6 +912,7 @@ describe("prisma/seed", () => {
     expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("shop"));
     expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("deliveryPoint"));
     expect(RESET_TABLES.indexOf("order")).toBeLessThan(RESET_TABLES.indexOf("shopMeal"));
+    expect(RESET_TABLES.indexOf("shopPriceTier")).toBeLessThan(RESET_TABLES.indexOf("priceTier"));
   });
 
   it("removeUploadedImages deletes only regular files named by the upload rule", async () => {

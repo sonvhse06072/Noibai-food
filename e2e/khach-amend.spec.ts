@@ -3,6 +3,7 @@ import { MealType, OrderStatus, PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { hashPassword } from "../src/lib/auth/password";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 /**
  * Khách sửa/hủy đơn ở trang Tra cứu; quán đang mở tab Đơn thấy Đã sửa / Đã hủy
@@ -352,8 +353,8 @@ test.describe("khách sửa/hủy đơn, quán thấy ngay (cần database)", ()
     );
     await db.shopPriceTier.createMany({
       data: [
-        { shopId, priceVnd: 35000, sortOrder: 0 },
-        { shopId, priceVnd: 40000, sortOrder: 1 },
+        { shopId, priceVnd: 35000, sortOrder: 0, priceTierId: (await findOrCreatePriceTier(db, 35000)).id },
+        { shopId, priceVnd: 40000, sortOrder: 1, priceTierId: (await findOrCreatePriceTier(db, 40000)).id },
       ],
     });
     const customName = `Suất tự chọn: ${rice.name} + ${meat.name} + ${greens.name}`;

@@ -13,6 +13,7 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   { href: "/admin/tai-khoan", label: "Tài khoản quán" },
   { href: "/admin/diem-giao", label: "Điểm giao" },
   { href: "/admin/khung-gio", label: "Khung giờ" },
+  { href: "/admin/muc-gia", label: "Mức giá" },
 ] as const;
 
 export function AdminNav() {

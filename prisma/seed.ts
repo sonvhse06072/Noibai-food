@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MealType, PrismaClient, Role } from "@prisma/client";
+import { MealType, PrismaClient, Role, type SaleMode } from "@prisma/client";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { categoryKey, cleanCategoryName } from "../src/lib/admin/category-match";
@@ -44,6 +44,9 @@ export interface DemoSeedDb extends SeedDb {
   priceTier: Pick<PrismaClient["priceTier"], "findFirst" | "create" | "update">;
   dishCategory: Pick<PrismaClient["dishCategory"], "upsert">;
   shopDishCategory: Pick<PrismaClient["shopDishCategory"], "upsert">;
+  shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findFirst" | "create" | "update">;
+  shopTierLimit: Pick<PrismaClient["shopTierLimit"], "upsert">;
+  shopTierGroupLimit: Pick<PrismaClient["shopTierGroupLimit"], "deleteMany" | "createMany">;
 }
 
 /** Tables wiped by `--demo --reset`, in an order that respects foreign keys. */
@@ -110,6 +113,17 @@ export interface DemoDish {
   description: string;
   /** Background colour of the generated sample image. */
   color: string;
+  /** Đơn giá bán lẻ (bội số 1.000); bỏ trống = món chỉ nằm trong suất. */
+  unitPriceVnd?: number;
+  /** Tên nhóm món (một trong `DemoShop.groups`); bỏ trống = "Không tính". */
+  group?: string;
+}
+
+/** Giới hạn chọn món của một mức giá: số món tối đa theo nhóm và tổng. */
+export interface DemoTierLimit {
+  priceVnd: number;
+  groups: Readonly<Record<string, number>>;
+  maxDishes?: number;
 }
 
 export interface DemoSetMeal {
@@ -132,6 +146,12 @@ export interface DemoShop {
   categories: readonly string[];
   color: string;
   seller: { username: string; displayName: string };
+  /** Kiểu bán: ITEM = món lẻ theo đơn giá, COMBO = suất. */
+  saleMode: SaleMode;
+  /** Nhóm món của quán, theo thứ tự hiện. */
+  groups?: readonly string[];
+  /** Giới hạn chọn món theo mức giá (chỉ cho quán có nhóm). */
+  limits?: readonly DemoTierLimit[];
   dishes: readonly DemoDish[];
   setMeals: readonly DemoSetMeal[];
 }
@@ -146,12 +166,21 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     categories: ["Cơm văn phòng", "Món mặn"],
     color: "#c2410c",
     seller: { username: "comnha", displayName: "Chủ quán Cơm Nhà" },
+    saleMode: "COMBO",
+    groups: ["Mặn", "Rau"],
+    limits: [
+      { priceVnd: 35_000, groups: { Mặn: 2, Rau: 1 } },
+      { priceVnd: 40_000, groups: { Mặn: 3, Rau: 2 }, maxDishes: 4 },
+      { priceVnd: 45_000, groups: { Mặn: 3, Rau: 2 }, maxDishes: 4 },
+    ],
     dishes: [
       { name: "Cơm trắng", description: "Một bát cơm trắng.", color: "#f5f5f4" },
-      { name: "Thịt kho trứng", description: "Thịt ba chỉ kho trứng vịt.", color: "#92400e" },
-      { name: "Cá rô phi sốt cà chua", description: "Cá rô phi chiên sốt cà chua.", color: "#dc2626" },
-      { name: "Rau muống xào tỏi", description: "Rau muống xào tỏi giòn.", color: "#16a34a" },
-      { name: "Canh bí nấu tôm", description: "Canh bí xanh nấu tôm khô.", color: "#65a30d" },
+      { name: "Thịt kho trứng", description: "Thịt ba chỉ kho trứng vịt.", color: "#92400e", group: "Mặn" },
+      { name: "Cá rô phi sốt cà chua", description: "Cá rô phi chiên sốt cà chua.", color: "#dc2626", group: "Mặn" },
+      { name: "Gà rang gừng", description: "Gà ta rang gừng.", color: "#b45309", group: "Mặn" },
+      { name: "Rau muống xào tỏi", description: "Rau muống xào tỏi giòn.", color: "#16a34a", group: "Rau" },
+      { name: "Canh bí nấu tôm", description: "Canh bí xanh nấu tôm khô.", color: "#65a30d", group: "Rau" },
+      { name: "Trà đá", description: "Một cốc trà đá.", color: "#78716c", unitPriceVnd: 5_000 },
     ],
     setMeals: [
       {
@@ -179,29 +208,15 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     categories: ["Bún phở", "Món nước"],
     color: "#b45309",
     seller: { username: "bunpho", displayName: "Chủ quán Bún Phở" },
+    saleMode: "ITEM",
     dishes: [
-      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", color: "#ca8a04" },
-      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", color: "#a16207" },
-      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", color: "#b91c1c" },
-      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", color: "#eab308" },
-      { name: "Trà đá", description: "Một cốc trà đá.", color: "#78716c" },
+      { name: "Phở bò tái", description: "Phở bò tái nước dùng xương.", color: "#ca8a04", unitPriceVnd: 50_000 },
+      { name: "Bún chả Hà Nội", description: "Bún chả nướng than hoa.", color: "#a16207", unitPriceVnd: 45_000 },
+      { name: "Bún bò Huế", description: "Bún bò Huế cay nhẹ.", color: "#b91c1c", unitPriceVnd: 45_000 },
+      { name: "Quẩy", description: "Hai chiếc quẩy giòn.", color: "#eab308", unitPriceVnd: 5_000 },
+      { name: "Trà đá", description: "Một cốc trà đá.", color: "#78716c", unitPriceVnd: 5_000 },
     ],
-    setMeals: [
-      {
-        name: "Suất phở đầy đủ",
-        description: "Phở bò tái, quẩy, trà đá.",
-        priceVnd: 50_000,
-        color: "#ca8a04",
-        dishNames: ["Phở bò tái", "Quẩy", "Trà đá"],
-      },
-      {
-        name: "Suất bún chả",
-        description: "Bún chả Hà Nội kèm trà đá.",
-        priceVnd: 45_000,
-        color: "#a16207",
-        dishNames: ["Bún chả Hà Nội", "Trà đá"],
-      },
-    ],
+    setMeals: [],
   },
   {
     slug: "bep-xanh-healthy",
@@ -212,6 +227,7 @@ export const DEMO_SHOPS: readonly DemoShop[] = [
     categories: ["Healthy", "Salad"],
     color: "#15803d",
     seller: { username: "bepxanh", displayName: "Chủ quán Bếp Xanh" },
+    saleMode: "COMBO",
     dishes: [
       { name: "Cơm gạo lứt", description: "Một hộp cơm gạo lứt.", color: "#78350f" },
       { name: "Ức gà áp chảo", description: "Ức gà áp chảo sốt tiêu đen.", color: "#d97706" },
@@ -433,10 +449,13 @@ async function upsertDish(
   dish: DemoDish,
   sortOrder: number,
   imageUrl: string,
+  groupId: string | null,
 ): Promise<string> {
   const data = {
     description: dish.description,
     priceVnd: null,
+    unitPriceVnd: dish.unitPriceVnd ?? null,
+    groupId,
     imageUrl,
     isAvailable: true,
     isHidden: false,
@@ -524,6 +543,67 @@ async function upsertPriceTiers(db: DemoSeedDb, shopId: string): Promise<void> {
         data: { shopId, priceTierId: shared.id, priceVnd, sortOrder: shared.sortOrder },
       });
     }
+  }
+}
+
+/** Tạo/cập nhật nhóm món của quán; trả về id theo tên nhóm. */
+async function upsertDishGroups(
+  db: DemoSeedDb,
+  shopId: string,
+  names: readonly string[],
+): Promise<Map<string, string>> {
+  const ids = new Map<string, string>();
+  for (const [index, raw] of names.entries()) {
+    const name = cleanCategoryName(raw);
+    const nameKey = categoryKey(name);
+    const existing = await db.shopDishGroup.findFirst({
+      where: { shopId, nameKey },
+      select: { id: true },
+    });
+    if (existing) {
+      await db.shopDishGroup.update({
+        where: { id: existing.id },
+        data: { name, sortOrder: index },
+      });
+      ids.set(raw, existing.id);
+    } else {
+      const created = await db.shopDishGroup.create({
+        data: { shopId, name, nameKey, sortOrder: index },
+        select: { id: true },
+      });
+      ids.set(raw, created.id);
+    }
+  }
+  return ids;
+}
+
+/** Giới hạn chọn món theo mức giá; mức giá phải nằm trong `DEMO_PRICE_TIERS`. */
+async function upsertTierLimits(
+  db: DemoSeedDb,
+  shopId: string,
+  limits: readonly DemoTierLimit[],
+  groupIds: Map<string, string>,
+): Promise<void> {
+  for (const limit of limits) {
+    if (!(DEMO_PRICE_TIERS as readonly number[]).includes(limit.priceVnd)) {
+      throw new Error(`Giới hạn món có mức giá ${limit.priceVnd} không thuộc mức giá của quán.`);
+    }
+    const shared = await findOrCreatePriceTier(db, limit.priceVnd);
+    const maxDishes = limit.maxDishes ?? null;
+    const row = await db.shopTierLimit.upsert({
+      where: { shopId_priceTierId: { shopId, priceTierId: shared.id } },
+      update: { maxDishes },
+      create: { shopId, priceTierId: shared.id, maxDishes },
+      select: { id: true },
+    });
+    await db.shopTierGroupLimit.deleteMany({ where: { limitId: row.id } });
+    await db.shopTierGroupLimit.createMany({
+      data: Object.entries(limit.groups).map(([name, maxCount]) => {
+        const groupId = groupIds.get(name);
+        if (!groupId) throw new Error(`Giới hạn món dùng nhóm không có: ${name}`);
+        return { limitId: row.id, groupId, maxCount };
+      }),
+    });
   }
 }
 
@@ -711,6 +791,7 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
       phone: shop.phone,
       imageUrl: `/uploads/${shopImage}`,
       isLocked: false,
+      saleMode: shop.saleMode,
     };
     const row = await db.shop.upsert({
       where: { slug: shop.slug },
@@ -721,18 +802,27 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     await upsertSeller(db, row.id, shop.seller, sellerPassword);
     sellerUsernames.push(normalizeUsername(shop.seller.username));
 
+    const groupIds = await upsertDishGroups(db, row.id, shop.groups ?? []);
     const dishIds = new Map<string, string>();
     for (const [index, dish] of shop.dishes.entries()) {
       const image = await writeDemoImage(uploadDir, dish.color);
       images.add(image);
       dishIds.set(
         dish.name,
-        await upsertDish(db, row.id, dish, index + 1, `/uploads/${image}`),
+        await upsertDish(
+          db,
+          row.id,
+          dish,
+          index + 1,
+          `/uploads/${image}`,
+          dish.group ? (groupIds.get(dish.group) ?? null) : null,
+        ),
       );
       dishesCount += 1;
     }
 
     await upsertPriceTiers(db, row.id);
+    await upsertTierLimits(db, row.id, shop.limits ?? [], groupIds);
     await upsertShopCategories(db, row.id, shop.categories);
 
     for (const [index, setMeal] of shop.setMeals.entries()) {

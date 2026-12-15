@@ -1,4 +1,8 @@
 import { randomBytes, randomInt } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { MealType, PrismaClient } from "@prisma/client";
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
@@ -49,6 +53,10 @@ const names = {
   pointHidden: `Điểm ẩn ${tag}`,
 };
 const phones: string[] = [];
+const SEED_PASSWORD = "mat-khau-seed-e2e-1";
+const seedAdmin = `e2eseed${tag}`;
+const SEED_SLUGS = ["com-nha-noi-bai", "bun-pho-san-bay", "bep-xanh-healthy"];
+let seeded = false;
 let savedWindows: { mealType: MealType; startTime: string; endTime: string }[] = [];
 let snapshotted = false;
 
@@ -350,6 +358,13 @@ test.describe("khách đặt đơn (cần database)", () => {
     await prisma.shopMeal.deleteMany({ where: { shopId: { in: shopIds } } });
     await prisma.shop.deleteMany({ where: { id: { in: shopIds } } });
     await prisma.knownPhone.deleteMany({ where: { phoneNormalized: { in: phones } } });
+    if (seeded) {
+      // Dữ liệu seed (quán, món) được giữ; chỉ dọn đơn thử và tài khoản quản trị tạm.
+      const seedShops = await prisma.shop.findMany({ where: { slug: { in: SEED_SLUGS } }, select: { id: true } });
+      await prisma.order.deleteMany({ where: { shopId: { in: seedShops.map((x) => x.id) } } });
+      await prisma.account.deleteMany({ where: { username: seedAdmin } });
+      await prisma.loginAttempt.deleteMany({ where: { identifier: seedAdmin } });
+    }
     await prisma.deliveryPoint.deleteMany({
       where: { id: { in: [ids.pointA, ids.pointB, ids.pointHidden].filter(Boolean) } },
     });
@@ -881,5 +896,171 @@ test.describe("khách đặt đơn (cần database)", () => {
       await expect(page.getByTestId("order-done-total")).toHaveText(priceText(2 * 20000 + 35000));
       expect(await orderCount(phone), c.label).toBe(1);
     }
+  });
+
+  /** Chạy seed demo hai lần (lần hai phải không lỗi) trên database e2e. */
+  async function ensureSeed() {
+    if (seeded) return;
+    const uploadDir = await mkdtemp(path.join(tmpdir(), "e2e-seed-"));
+    // prisma/seed.ts dùng import.meta nên chạy bằng tsx như `npm run seed -- --demo`.
+    const run = () =>
+      execFileSync(path.resolve(__dirname, "..", "node_modules", ".bin", "tsx"), ["prisma/seed.ts", "--demo"], {
+        cwd: path.resolve(__dirname, ".."),
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          ADMIN_USERNAME: seedAdmin,
+          ADMIN_PASSWORD: SEED_PASSWORD,
+          DEMO_SELLER_PASSWORD: SEED_PASSWORD,
+          UPLOAD_DIR: uploadDir,
+        },
+      });
+    seeded = true;
+    await run();
+    await run();
+  }
+
+  const seedShop = async (slug: string) => prisma!.shop.findUniqueOrThrow({ where: { slug } });
+  const seedDish = async (shopId: string, name: string) =>
+    (await prisma!.dish.findFirstOrThrow({ where: { shopId, name } })).id;
+
+  async function fillAndConfirmByPointName(page: Page, phone: string, name: string, pointName: string) {
+    await phoneInput(page).fill(phone);
+    await page.getByLabel("Tên người đặt").fill(name);
+    await pointSelect(page).selectOption({ label: pointName });
+    await page.getByRole("button", { name: "Tiếp tục" }).click();
+    await expect(page.getByTestId("order-confirm")).toBeVisible();
+  }
+
+  test("dữ liệu seed, Bún Phở (Món lẻ): 3 bún chả 45k + 2 trà đá 5k + 1 quẩy 5k, đặt đơn, tổng 150.000 đ; 360px", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await ensureSeed();
+    const shop = await seedShop("bun-pho-san-bay");
+    expect(shop.saleMode).toBe("ITEM");
+    const bunCha = await seedDish(shop.id, "Bún chả Hà Nội");
+    const traDa = await seedDish(shop.id, "Trà đá");
+    const quay = await seedDish(shop.id, "Quẩy");
+
+    await page.goto(`/quan/${shop.id}`);
+    await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
+    await expect(page.getByTestId("custom-set")).toHaveCount(0);
+    await addRetail(page, bunCha, 3);
+    await addRetail(page, traDa, 2);
+    await addRetail(page, quay, 1);
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(150000));
+    await expectNoHorizontalScroll(page);
+
+    await page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    const phone = newPhone();
+    await fillAndConfirmByPointName(page, phone, "Khách seed bún chả", "Nhà ga T1 - Cổng nhân viên");
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(150000));
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(150000));
+
+    const order = await prisma!.order.findFirst({ where: { phoneNormalized: phone }, include: { items: true } });
+    expect(order?.shopId).toBe(shop.id);
+    expect(order?.totalVnd).toBe(150000);
+    expect(order?.items.every((i) => i.kind === "RETAIL")).toBe(true);
+    expect(Object.fromEntries(order!.items.map((i) => [i.dishId, i.quantity]))).toEqual({
+      [bunCha]: 3,
+      [traDa]: 2,
+      [quay]: 1,
+    });
+  });
+
+  test("dữ liệu seed, Cơm Nhà (Suất): 35k chặn mặn thứ 3; 40k 3 mặn + 1 rau + 1 trà đá lẻ, tổng 45.000 đ; 360px", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await ensureSeed();
+    const shop = await seedShop("com-nha-noi-bai");
+    expect(shop.saleMode).toBe("COMBO");
+    const [m1, m2, m3] = [
+      await seedDish(shop.id, "Thịt kho trứng"),
+      await seedDish(shop.id, "Cá rô phi sốt cà chua"),
+      await seedDish(shop.id, "Gà rang gừng"),
+    ];
+    const r1 = await seedDish(shop.id, "Rau muống xào tỏi");
+    const traDa = await seedDish(shop.id, "Trà đá");
+
+    await page.goto(`/quan/${shop.id}`);
+    const b = page.getByTestId("custom-set");
+    const bar = b.getByTestId("custom-set-bar");
+    const tier = (vnd: number) =>
+      bar.getByRole("group", { name: "Mức giá suất" }).locator("button", {
+        hasText: new RegExp(`^${vnd.toLocaleString("vi-VN").replace(/\./g, "\\.")}`),
+      });
+    const tick = (id: string) =>
+      b.locator(`[data-builder-dish-id="${id}"] label`).click({ position: { x: 20, y: 20 } });
+    const box = (id: string) => b.locator(`[data-builder-dish-id="${id}"] input[type=checkbox]`);
+
+    await tier(35000).click();
+    await tick(m1);
+    await tick(m2);
+    await tick(m3);
+    await expect(box(m3)).not.toBeChecked();
+    await expect(bar.getByRole("alert")).toHaveText("Suất 35.000 đ tối đa 2 món mặn");
+
+    await tier(40000).click();
+    await tick(m3);
+    await tick(r1);
+    await expect(bar.getByTestId("custom-set-group-counts")).toHaveText("Mặn 3/3 · Rau 1/2 · Tổng 4/4");
+    await bar.getByRole("button", { name: "Thêm suất vào giỏ" }).click();
+    await expect(bar.getByText("Đã thêm 1 suất vào giỏ.")).toBeVisible();
+    await addRetail(page, traDa, 1);
+    await expect(page.getByTestId("cart-total")).toHaveText(priceText(45000));
+    await expectNoHorizontalScroll(page);
+
+    await page.getByTestId("cart").getByRole("link", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-total")).toHaveText(priceText(45000));
+    const phone = newPhone();
+    await fillAndConfirmByPointName(page, phone, "Khách seed cơm nhà", "Nhà ga T2 - Sảnh đến");
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(45000));
+    const order = await prisma!.order.findFirst({ where: { phoneNormalized: phone }, include: { items: true } });
+    expect(order?.totalVnd).toBe(45000);
+    expect(order?.items.find((i) => i.dishId === traDa)).toMatchObject({ kind: "RETAIL", unitPriceVnd: 5000 });
+  });
+
+  test("dữ liệu seed: admin đổi kiểu bán Cơm Nhà sang Món lẻ thì trang khách đổi theo, rồi trả lại Suất", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await ensureSeed();
+    const shop = await seedShop("com-nha-noi-bai");
+    const traDa = await seedDish(shop.id, "Trà đá");
+
+    await page.goto("/dang-nhap");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel("Tên đăng nhập").fill(seedAdmin);
+    await page.getByLabel("Mật khẩu").fill(SEED_PASSWORD);
+    await page.getByRole("button", { name: "Đăng nhập" }).click();
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    await page.goto(`/quan/${shop.id}`);
+    await expect(page.getByTestId("custom-set")).toBeVisible();
+
+    try {
+      await page.goto(`/admin/quan/${shop.id}/sua`);
+      await page.waitForLoadState("networkidle");
+      await page.getByLabel("Kiểu bán").selectOption("ITEM");
+      await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+      await expect(page).toHaveURL(/\/admin\/quan$/);
+      expect((await seedShop("com-nha-noi-bai")).saleMode).toBe("ITEM");
+
+      await page.goto(`/quan/${shop.id}`);
+      await expect(page.locator("[data-set-meal-id]")).toHaveCount(0);
+      await expect(page.getByTestId("custom-set")).toHaveCount(0);
+      await expect(page.locator(`li[data-retail-dish-id="${traDa}"]`)).toBeVisible();
+      await expectNoHorizontalScroll(page);
+    } finally {
+      await prisma!.shop.update({ where: { id: shop.id }, data: { saleMode: "COMBO" } });
+    }
+    await page.goto(`/quan/${shop.id}`);
+    await expect(page.getByTestId("custom-set")).toBeVisible();
   });
 });

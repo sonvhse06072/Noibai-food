@@ -14,6 +14,7 @@ import {
   type AdminPriceTierFormState,
   type HidePriceTierState,
 } from "./actions";
+import { editTierFieldsKey, editTierSortOrderValue } from "@/lib/admin/price-tier-edit-form";
 
 const inputClass =
   "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-200";
@@ -48,18 +49,24 @@ function TierFields({
   state,
   labelSuffix,
   withPrice = true,
+  sortOrderValue,
+  fieldsKey,
 }: {
   idPrefix: string;
   state: AdminPriceTierFormState;
   labelSuffix: string;
   /** false ở form sửa: giá của mức không đổi được, chỉ đổi thứ tự. */
   withPrice?: boolean;
+  /** Giá trị ô thứ tự; mặc định lấy từ `state.values`. */
+  sortOrderValue?: string;
+  /** Key nạp lại các ô; mặc định là `state.version`. */
+  fieldsKey?: string;
 }) {
   const priceId = `${idPrefix}-price`;
   const sortId = `${idPrefix}-sort`;
   return (
     <div
-      key={state.version}
+      key={fieldsKey ?? state.version}
       className={withPrice ? "grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2" : "grid gap-2"}
     >
       {withPrice ? (
@@ -101,7 +108,7 @@ function TierFields({
           type="text"
           inputMode="numeric"
           autoComplete="off"
-          defaultValue={state.values.sortOrder}
+          defaultValue={sortOrderValue ?? state.values.sortOrder}
           placeholder="Tự động"
           aria-invalid={state.fieldErrors.sortOrder ? true : undefined}
           aria-describedby={state.fieldErrors.sortOrder ? `${sortId}-error` : undefined}
@@ -214,6 +221,7 @@ export function PriceTierRow({
   };
   const [state, formAction, pending] = useActionState(updatePriceTierAction, initial);
   const formId = `edit-tier-${tier.id}`;
+  const sortOrderValue = editTierSortOrderValue(state, tier.sortOrder);
 
   return (
     <div className="space-y-3">
@@ -238,6 +246,8 @@ export function PriceTierRow({
           state={state}
           labelSuffix={` mức ${label}`}
           withPrice={false}
+          sortOrderValue={sortOrderValue}
+          fieldsKey={editTierFieldsKey(state.version, sortOrderValue)}
         />
       </form>
       <div className="grid grid-cols-2 gap-2">

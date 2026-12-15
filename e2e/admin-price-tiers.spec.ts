@@ -149,6 +149,20 @@ test.describe("quản trị mức giá chung (cần database)", () => {
     const tierP2 = await prisma!.priceTier.findFirstOrThrow({ where: { priceVnd: P2, deletedAt: null } });
     await page.getByLabel(`Thứ tự mức ${label(P2)}`, { exact: true }).fill("0");
     await page.getByRole("button", { name: `Lưu mức ${label(P2)}` }).click();
+    // Chờ giao diện: thông báo "Đã lưu thứ tự." rồi danh sách đã đổi thứ tự (P2 trước P1).
+    // Nếu bấm "Ẩn mức" khi phản hồi chưa về, trang render lại và hộp xác nhận bị gỡ.
+    await expect(editP2.getByRole("status")).toHaveText("Đã lưu thứ tự.");
+    await expect(page.getByLabel(`Thứ tự mức ${label(P2)}`, { exact: true })).toHaveValue("0");
+    // Danh sách sắp theo thứ tự rồi theo giá. P1 < P2 nên P2 chỉ đứng trước P1 khi thứ tự
+    // của P1 > 0 (DB trống thì P1 được thứ tự 0, hai mức hòa và P1 vẫn đứng trước).
+    const p1SortOrder = (await prisma!.priceTier.findFirstOrThrow({ where: { priceVnd: P1, deletedAt: null } }))
+      .sortOrder;
+    await expect
+      .poll(async () => {
+        const heads = await page.getByRole("heading", { level: 2 }).allTextContents();
+        return heads.indexOf(label(P2)) < heads.indexOf(label(P1));
+      })
+      .toBe(p1SortOrder > 0);
     await expect
       .poll(async () => (await prisma!.priceTier.findUniqueOrThrow({ where: { id: tierP2.id } })).sortOrder)
       .toBe(0);

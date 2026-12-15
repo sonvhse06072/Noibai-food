@@ -205,7 +205,9 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
       orderBefore.indexOf(point2Name),
     );
 
+    await page.waitForLoadState("networkidle");
     const moveUpBtn = card2.getByRole("button", { name: `Đưa ${point2Name} lên` });
+    await expect(moveUpBtn).toBeEnabled();
     expect((await moveUpBtn.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await moveUpBtn.click();
 

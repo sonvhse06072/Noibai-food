@@ -239,6 +239,9 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
       await page.getByLabel(/^Mật khẩu mới/).fill(newPassword);
       await page.getByLabel(/Nhập lại mật khẩu mới/).fill(newPassword);
 
+      // Chờ giá trị đã nằm trong ô (sau hydrate) trước khi gửi form.
+      await expect(page.getByLabel(/^Mật khẩu mới/)).toHaveValue(newPassword);
+      await expect(page.getByLabel(/Nhập lại mật khẩu mới/)).toHaveValue(newPassword);
       const resetSubmit = page.getByRole("button", { name: "Lưu mật khẩu mới" });
       expect(
         (await resetSubmit.boundingBox())?.height ?? 0,

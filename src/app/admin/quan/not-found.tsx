@@ -9,7 +9,7 @@ export default function AdminShopNotFound() {
       </p>
       <Link
         href="/admin/quan"
-        className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white hover:bg-amber-700"
+        className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-700 px-4 text-sm font-semibold text-white hover:bg-amber-800 active:bg-amber-900"
       >
         Về danh sách quán
       </Link>

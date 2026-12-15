@@ -233,7 +233,7 @@ export function OrderCard({ order }: { order: OrderCardData }) {
           onClick={advance}
           disabled={pending}
           data-testid="order-advance"
-          className="mt-3 min-h-[52px] w-full rounded-xl bg-amber-600 px-4 text-lg font-bold text-white hover:bg-amber-700 disabled:opacity-60"
+          className="mt-3 min-h-[52px] w-full rounded-xl bg-amber-700 px-4 text-lg font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-60"
         >
           {order.buttonLabel}
         </button>

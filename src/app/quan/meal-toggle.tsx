@@ -22,7 +22,7 @@ export function MealToggle({ meal, isOpen }: { meal: MealType; isOpen: boolean }
         className={`min-h-[44px] w-full rounded-lg px-4 text-base font-semibold disabled:opacity-60 ${
           isOpen
             ? "border border-red-300 bg-red-50 text-red-800 hover:bg-red-100"
-            : "bg-amber-600 text-white hover:bg-amber-700"
+            : "bg-amber-700 text-white hover:bg-amber-800 active:bg-amber-900"
         }`}
       >
         {label}

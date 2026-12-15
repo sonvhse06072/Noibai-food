@@ -39,7 +39,7 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
         <button
           type="submit"
           disabled={pending}
-          className="min-h-[44px] w-full rounded-xl bg-stone-900 px-4 text-base font-semibold text-white disabled:opacity-60"
+          className="min-h-[44px] w-full rounded-xl bg-amber-700 px-4 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50"
         >
           {pending ? "Đang tra cứu..." : "Tra cứu"}
         </button>

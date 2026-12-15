@@ -37,7 +37,7 @@ export default async function AdminShopsPage({
         </div>
         <Link
           href="/admin/quan/them"
-          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-amber-600 px-4 text-base font-semibold text-white hover:bg-amber-700 sm:w-auto"
+          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-amber-700 px-4 text-base font-semibold text-white hover:bg-amber-800 active:bg-amber-900 sm:w-auto"
         >
           Thêm quán mới
         </Link>
@@ -84,7 +84,7 @@ export default async function AdminShopsPage({
                   ) : (
                     <div
                       aria-hidden="true"
-                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-lg font-bold text-white"
+                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-amber-700 text-lg font-bold text-white"
                     >
                       {initial}
                     </div>

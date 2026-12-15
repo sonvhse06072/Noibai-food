@@ -41,7 +41,7 @@ export default async function SellerMenuPage({
         <h2 className="text-lg font-bold text-stone-900">Món ({dishes.length})</h2>
         <Link
           href="/quan/mon/them"
-          className="flex min-h-[44px] items-center justify-center rounded-lg bg-amber-600 px-4 text-base font-semibold text-white hover:bg-amber-700"
+          className="flex min-h-[44px] items-center justify-center rounded-lg bg-amber-700 px-4 text-base font-semibold text-white hover:bg-amber-800 active:bg-amber-900"
         >
           Thêm món
         </Link>

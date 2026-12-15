@@ -94,7 +94,7 @@ export function ResetPasswordForm({ accountId }: ResetPasswordFormProps) {
         <button
           type="submit"
           disabled={pending}
-          className="min-h-[44px] w-full rounded-lg bg-amber-600 px-4 text-base font-semibold text-white hover:bg-amber-700 disabled:opacity-60 sm:w-auto sm:min-w-[180px]"
+          className="min-h-[44px] w-full rounded-lg bg-amber-700 px-4 text-base font-semibold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-60 sm:w-auto sm:min-w-[180px]"
         >
           {pending ? "Đang lưu..." : "Lưu mật khẩu mới"}
         </button>

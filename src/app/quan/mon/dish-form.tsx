@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useActionState } from "react";
+import { NO_GROUP_LABEL } from "@/lib/admin/dish-group-rules";
 import { DISH_DESCRIPTION_MAX, DISH_NAME_MAX } from "@/lib/quan/format";
 import {
   createDishAction,
@@ -20,6 +21,11 @@ export interface DishFormProps {
   initialValues?: Partial<DishFormValues>;
   /** Quán bán món lẻ (ITEM) bắt buộc có đơn giá; quán bán suất được để trống. */
   unitPriceRequired: boolean;
+  /**
+   * Nhóm món của quán (chỉ quán bán suất; null = không hiện ô nhóm). Quán chỉ
+   * chọn nhóm, không thấy giới hạn.
+   */
+  groupOptions?: readonly { id: string; name: string }[] | null;
 }
 
 export function DishForm({
@@ -28,6 +34,7 @@ export function DishForm({
   currentImageUrl,
   initialValues,
   unitPriceRequired,
+  groupOptions = null,
 }: DishFormProps) {
   const initialState: DishFormState = {
     error: null,
@@ -36,6 +43,7 @@ export function DishForm({
       name: initialValues?.name ?? "",
       description: initialValues?.description ?? "",
       unitPrice: initialValues?.unitPrice ?? "",
+      groupId: initialValues?.groupId ?? "",
     },
   };
   const action =
@@ -114,6 +122,36 @@ export function DishForm({
           <p className="mt-1 text-sm text-red-700">{state.fieldErrors.unitPrice}</p>
         ) : null}
       </div>
+
+      {groupOptions ? (
+        <div>
+          <label htmlFor="dish-group" className="text-sm font-medium text-stone-700">
+            Nhóm món
+          </label>
+          <select
+            id="dish-group"
+            name="groupId"
+            defaultValue={state.values.groupId ?? ""}
+            aria-describedby="dish-group-hint"
+            className={inputClass}
+          >
+            <option value="">{NO_GROUP_LABEL}</option>
+            {groupOptions.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+          <p id="dish-group-hint" className="mt-1 text-xs text-stone-500">
+            {groupOptions.length === 0
+              ? `Quán chưa có nhóm món; món được tính là "${NO_GROUP_LABEL}".`
+              : `Chọn "${NO_GROUP_LABEL}" nếu món không thuộc nhóm nào.`}
+          </p>
+          {state.fieldErrors.group ? (
+            <p className="mt-1 text-sm text-red-700">{state.fieldErrors.group}</p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div>
         <label htmlFor="dish-image" className="text-sm font-medium text-stone-700">

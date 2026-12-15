@@ -232,6 +232,24 @@ describe("Price tiers & dish categories", () => {
     expect(sql).toContain('ALTER COLUMN "priceTierId" SET NOT NULL');
     expect(sql).not.toMatch(/DROP COLUMN|DROP TABLE|DELETE FROM|"OrderItem"/);
   });
+
+  it("dish groups + per-tier limits: nullable Dish.groupId (SET NULL), limits keyed by shop + shared tier", () => {
+    expect(getField("Dish", "groupId").isRequired).toBe(false);
+    expect(getField("ShopDishGroup", "nameKey").type).toBe("String");
+    expect(getField("ShopTierLimit", "priceTierId").isRequired).toBe(true);
+    expect(getField("ShopTierLimit", "maxDishes").isRequired).toBe(false);
+    expect(getField("ShopTierGroupLimit", "maxCount").type).toBe("Int");
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((entry) => /^\d{14}_dish_groups_tier_limits$/.test(entry));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toContain('ALTER TABLE "Dish" ADD COLUMN     "groupId" TEXT;');
+    expect(sql).toMatch(/"Dish_groupId_fkey"[^;]*ON DELETE SET NULL/);
+    expect(sql).toMatch(/UNIQUE INDEX "[^"]+" ON "ShopTierLimit"\("shopId", "priceTierId"\)/);
+    expect(sql).toMatch(/UNIQUE INDEX "[^"]+" ON "ShopDishGroup"\("shopId", "nameKey"\)/);
+    expect(sql).not.toMatch(/DROP COLUMN|DROP TABLE|DELETE FROM|UPDATE "/);
+  });
 });
 
 describe("Prisma client singleton (src/lib/db.ts)", () => {

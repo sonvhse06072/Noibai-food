@@ -2,12 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getShopCategoryNames, listCategoryNames } from "@/lib/admin/categories";
+import { listDishGroupsWithCount, listShopTierLimits } from "@/lib/admin/dish-groups";
 import { getShopById } from "@/lib/admin/shops";
 import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { countDishesWithoutUnitPrice } from "@/lib/quan/dishes";
 import { toggleShopLockAction } from "../../actions";
 import { ShopForm } from "../../shop-form";
+import { DishGroupsSection } from "./dish-groups-section";
 
 export const metadata: Metadata = {
   title: `Sửa quán - ${APP_NAME}`,
@@ -32,6 +34,11 @@ export default async function EditShopPage({
     getShopCategoryNames([shop.id]),
     countDishesWithoutUnitPrice(shop.id),
   ]);
+  // Nhóm món và giới hạn theo mức giá chỉ dùng cho quán bán suất.
+  const isCombo = shop.saleMode === "COMBO";
+  const [dishGroups, tierLimits] = isCombo
+    ? await Promise.all([listDishGroupsWithCount(shop.id), listShopTierLimits(shop.id)])
+    : [[], []];
 
   return (
     <section className="space-y-4">
@@ -65,6 +72,12 @@ export default async function EditShopPage({
           }}
         />
       </div>
+
+      {isCombo ? (
+        <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-6">
+          <DishGroupsSection shopId={shop.id} groups={dishGroups} tiers={tierLimits} />
+        </div>
+      ) : null}
 
       <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

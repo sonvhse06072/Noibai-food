@@ -415,6 +415,32 @@ Tiêu chí: P1.10 (phần khung giờ), P2.8
 
 - [ ] Đạt
 
+#### C3. Nhóm món và giới hạn theo mức giá
+
+Tiêu chí: Plan #107 (W8)
+
+**Tiền đề:** Cửa sổ A đăng nhập quản trị; cửa sổ Q đăng nhập một quán bán suất/combo đang tick mức 35.000 đ.
+
+**Các bước:**
+1. Cửa sổ A: "Quán" → "Sửa" quán đó. Ở "Nhóm món" thêm "Mặn" rồi "Rau". Thử thêm "man".
+2. Ở "Giới hạn theo mức giá", mức 35.000 đ: "Mặn tối đa" 2, "Rau tối đa" 1, để trống "Tổng tối đa", bấm "Lưu giới hạn". Tải lại trang.
+3. Cửa sổ Q: tab Món → sửa một món, ô "Nhóm món" chọn "Rau", lưu.
+4. Cửa sổ Q: tab Món → Mức giá, bỏ tick 35.000 đ, lưu, rồi tick lại. Cửa sổ A tải lại trang.
+5. Cửa sổ A: bấm "Xóa" ở nhóm "Rau", đọc hộp xác nhận, bấm "Xác nhận xóa". Cửa sổ Q mở lại món ở bước 3.
+6. Mở trang sửa một quán bán món lẻ.
+
+**Kết quả mong đợi:**
+- Bước 1: hai nhóm hiện trong danh sách; "man" bị từ chối "Quán đã có nhóm tên này."
+- Bước 2: báo "Đã lưu giới hạn."; tải lại vẫn thấy 2 và 1.
+- Bước 3: ô nhóm có "Không tính", "Mặn", "Rau"; quán không thấy số tối đa hay chữ "giới hạn" ở đâu.
+- Bước 4: giới hạn 35.000 đ vẫn là Mặn 2, Rau 1.
+- Bước 5: hộp xác nhận ghi số món sẽ về "Không tính"; sau khi xóa, món đó hiện "Không tính".
+- Bước 6: không có phần "Nhóm món" / "Giới hạn theo mức giá".
+
+**Test tự động:** `tests/dish-groups.test.ts`, `e2e/admin-shops.spec.ts`, `e2e/quan-dishes.spec.ts`.
+
+- [ ] Đạt
+
 ### D. Màn quán: món, suất, mở/đóng bữa
 
 #### D1. Thêm món có ảnh

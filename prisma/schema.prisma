@@ -58,6 +58,8 @@ model Shop {
   notifications  Notification[]
   priceTiers     ShopPriceTier[]
   dishCategories ShopDishCategory[]
+  dishGroups     ShopDishGroup[]
+  tierLimits     ShopTierLimit[]
 }
 
 model Account {
@@ -106,6 +108,9 @@ model Dish {
   isAvailable  Boolean  @default(true)
   isHidden     Boolean  @default(false)
   sortOrder    Int      @default(0)
+  /// Nhóm món của quán (để giới hạn theo mức giá); null = "Không tính".
+  groupId      String?
+  group        ShopDishGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -115,6 +120,7 @@ model Dish {
   @@index([shopId])
   @@index([shopId, isAvailable])
   @@index([shopId, isHidden])
+  @@index([groupId])
 }
 
 model SetMeal {
@@ -303,6 +309,7 @@ model PriceTier {
   createdAt  DateTime        @default(now())
   updatedAt  DateTime        @updatedAt
   shopTiers  ShopPriceTier[]
+  shopLimits ShopTierLimit[]
 
   @@index([deletedAt, sortOrder])
 }
@@ -347,4 +354,56 @@ model ShopDishCategory {
 
   @@id([shopId, categoryId])
   @@index([categoryId])
+}
+
+/// Nhóm món của một quán (ví dụ "Mặn", "Rau"), do quản trị đặt. Khác DishCategory (loại
+/// món chung để lọc quán). Xóa nhóm: món về "Không tính" (Dish.groupId = null), giới hạn
+/// của nhóm bị xóa theo.
+model ShopDishGroup {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name      String
+  /// Lowercase, accent-stripped name; unique per shop.
+  nameKey   String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  dishes Dish[]
+  limits ShopTierGroupLimit[]
+
+  @@unique([shopId, nameKey])
+  @@index([shopId, sortOrder])
+}
+
+/// Giới hạn chọn món của một quán ở một mức giá chung. Gắn theo PriceTier (không theo
+/// dấu tick ShopPriceTier), nên quán bỏ tick rồi tick lại vẫn giữ giới hạn.
+model ShopTierLimit {
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  priceTierId String
+  priceTier   PriceTier @relation(fields: [priceTierId], references: [id], onDelete: Cascade)
+  /// Tổng số món tối đa của suất; null = không giới hạn tổng.
+  maxDishes   Int?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  groups ShopTierGroupLimit[]
+
+  @@unique([shopId, priceTierId])
+  @@index([priceTierId])
+}
+
+/// Số món tối đa của một nhóm trong một ShopTierLimit. Không có dòng = nhóm không giới hạn.
+model ShopTierGroupLimit {
+  limitId  String
+  limit    ShopTierLimit @relation(fields: [limitId], references: [id], onDelete: Cascade)
+  groupId  String
+  group    ShopDishGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  maxCount Int
+
+  @@id([limitId, groupId])
+  @@index([groupId])
 }

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Page } from "@playwright/test";
 import { hashPassword } from "../src/lib/auth/password";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -387,5 +388,105 @@ test.describe("admin quản lý quán (cần database)", () => {
     expect(rows[0].shops.map((link) => link.shop.slug).sort()).toEqual(
       [firstSlug, secondSlug].sort(),
     );
+  });
+
+  test("quán COMBO: admin tạo nhóm, cấu hình 35k = mặn ≤2, rau ≤1; xóa nhóm đưa món về Không tính", async ({
+    page,
+  }) => {
+    const slug = unique("e2e-nhom-mon");
+    createdShopSlugs.push(slug);
+    const shop = await prisma!.shop.create({
+      data: { slug, name: `Quán ${slug}`, saleMode: "COMBO" },
+    });
+    const tier35 = await findOrCreatePriceTier(prisma!, 35000);
+    await prisma!.shopPriceTier.create({
+      data: { shopId: shop.id, priceTierId: tier35.id, priceVnd: 35000, sortOrder: tier35.sortOrder },
+    });
+    const itemSlug = unique("e2e-nhom-mon-le");
+    createdShopSlugs.push(itemSlug);
+    const itemShop = await prisma!.shop.create({
+      data: { slug: itemSlug, name: `Quán ${itemSlug}`, saleMode: "ITEM" },
+    });
+
+    const admin = await createAccount(Role.ADMIN);
+    await login(page, admin.username);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    // Quán món lẻ: không có phần nhóm món / giới hạn.
+    await page.goto(`/admin/quan/${itemShop.id}/sua`);
+    await expect(page.getByRole("heading", { name: "Sửa quán" })).toBeVisible();
+    await expect(page.getByTestId("dish-groups-section")).toHaveCount(0);
+
+    await page.goto(`/admin/quan/${shop.id}/sua`);
+    await page.waitForLoadState("networkidle");
+    const section = page.getByTestId("dish-groups-section");
+    await expect(section).toBeVisible();
+    await expect(section.getByText("Quán chưa chọn mức giá nào.")).toHaveCount(0);
+
+    for (const name of ["Mặn", "Rau"]) {
+      await page.getByLabel("Tên nhóm mới").fill(name);
+      await page.getByRole("button", { name: "Thêm nhóm" }).click();
+      await expect(page.getByRole("status").filter({ hasText: `Đã thêm nhóm "${name}".` })).toBeVisible();
+    }
+    // Trùng tên (không dấu) bị từ chối.
+    await page.getByLabel("Tên nhóm mới").fill("man");
+    await page.getByRole("button", { name: "Thêm nhóm" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Quán đã có nhóm tên này." })).toBeVisible();
+
+    const groups = await prisma!.shopDishGroup.findMany({ where: { shopId: shop.id } });
+    const man = groups.find((g) => g.name === "Mặn")!;
+    const rau = groups.find((g) => g.name === "Rau")!;
+    expect(groups).toHaveLength(2);
+
+    const limitForm = page.getByRole("form", { name: "Giới hạn mức 35.000 đ" });
+    await expect(limitForm.getByLabel("Mức 35.000 đ: Mặn tối đa")).toBeVisible();
+    await limitForm.getByLabel("Mức 35.000 đ: Mặn tối đa").fill("2");
+    await limitForm.getByLabel("Mức 35.000 đ: Rau tối đa").fill("1");
+    await expect(limitForm.getByLabel("Mức 35.000 đ: Tổng tối đa")).toHaveValue("");
+    expect(
+      (await limitForm.getByLabel("Mức 35.000 đ: Mặn tối đa").boundingBox())?.height ?? 0,
+    ).toBeGreaterThanOrEqual(44);
+    await assertNoHorizontalOverflow(page);
+    await limitForm.getByRole("button", { name: "Lưu giới hạn mức 35.000 đ" }).click();
+    await expect(limitForm.getByRole("status")).toHaveText("Đã lưu giới hạn.");
+
+    const saved = await prisma!.shopTierLimit.findUniqueOrThrow({
+      where: { shopId_priceTierId: { shopId: shop.id, priceTierId: tier35.id } },
+      include: { groups: true },
+    });
+    expect(saved.maxDishes).toBeNull();
+    expect(Object.fromEntries(saved.groups.map((g) => [g.groupId, g.maxCount]))).toEqual({
+      [man.id]: 2,
+      [rau.id]: 1,
+    });
+
+    // Tải lại vẫn thấy giá trị đã lưu.
+    await page.reload();
+    await expect(page.getByLabel("Mức 35.000 đ: Mặn tối đa")).toHaveValue("2");
+    await expect(page.getByLabel("Mức 35.000 đ: Rau tối đa")).toHaveValue("1");
+
+    // Xóa nhóm (có hộp xác nhận): món của nhóm về "Không tính".
+    const rauDish = await prisma!.dish.create({
+      data: { shopId: shop.id, name: "Rau muống xào", groupId: rau.id },
+    });
+    const manDish = await prisma!.dish.create({
+      data: { shopId: shop.id, name: "Thịt kho", groupId: man.id },
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Xóa nhóm Rau" }).click();
+    const confirm = page.getByRole("alertdialog", { name: "Xác nhận xóa nhóm Rau" });
+    await expect(confirm).toContainText('1 món của nhóm sẽ về "Không tính"');
+    await confirm.getByRole("button", { name: "Không xóa" }).click();
+    expect(await prisma!.shopDishGroup.count({ where: { id: rau.id } })).toBe(1);
+    await page.getByRole("button", { name: "Xóa nhóm Rau" }).click();
+    await page.getByRole("button", { name: "Xác nhận xóa nhóm Rau" }).click();
+    await expect(page.getByRole("button", { name: "Xóa nhóm Rau" })).toHaveCount(0);
+    await expect(page.getByLabel("Mức 35.000 đ: Rau tối đa")).toHaveCount(0);
+
+    expect(await prisma!.shopDishGroup.count({ where: { id: rau.id } })).toBe(0);
+    expect((await prisma!.dish.findUniqueOrThrow({ where: { id: rauDish.id } })).groupId).toBeNull();
+    expect((await prisma!.dish.findUniqueOrThrow({ where: { id: manDish.id } })).groupId).toBe(man.id);
+    expect(await prisma!.shopTierGroupLimit.count({ where: { limitId: saved.id } })).toBe(1);
+    await expect(page.getByLabel("Mức 35.000 đ: Mặn tối đa")).toHaveValue("2");
   });
 });

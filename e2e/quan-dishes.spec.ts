@@ -5,6 +5,7 @@ import { MealType, PrismaClient, Role, type SaleMode } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
+import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
 import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
@@ -416,5 +417,69 @@ test.describe("tab Món của quán (cần database)", () => {
     const created = await prisma!.dish.findFirstOrThrow({ where: { shopId: sellerCombo.shopId, name } });
     expect(created.unitPriceVnd).toBeNull();
     expect(created.priceVnd).toBeNull();
+  });
+
+  test("quán COMBO gắn nhóm cho món; không thấy giao diện giới hạn; quán ITEM không có ô nhóm", async ({
+    page,
+  }) => {
+    const man = await prisma!.shopDishGroup.create({
+      data: { shopId: sellerCombo.shopId, name: "Mặn", nameKey: "man", sortOrder: 0 },
+    });
+    const rau = await prisma!.shopDishGroup.create({
+      data: { shopId: sellerCombo.shopId, name: "Rau", nameKey: "rau", sortOrder: 1 },
+    });
+    // Nhóm của quán khác không được hiện cho quán này.
+    const foreign = await prisma!.shopDishGroup.create({
+      data: { shopId: sellerB.shopId, name: `Nhóm B ${tag}`, nameKey: `nhom b ${tag}`, sortOrder: 0 },
+    });
+    const tier35 = await findOrCreatePriceTier(prisma!, 35000);
+    await prisma!.shopTierLimit.create({
+      data: {
+        shopId: sellerCombo.shopId,
+        priceTierId: tier35.id,
+        maxDishes: 3,
+        groups: { create: [{ groupId: man.id, maxCount: 2 }, { groupId: rau.id, maxCount: 1 }] },
+      },
+    });
+
+    await login(page, sellerCombo.username);
+    await page.goto("/quan/mon/them");
+    const select = page.getByLabel("Nhóm món");
+    await expect(select).toHaveValue("");
+    await expect(select.locator("option")).toHaveText(["Không tính", "Mặn", "Rau"]);
+    await expect(select.locator("option", { hasText: foreign.name })).toHaveCount(0);
+    expect((await select.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    // Quán không thấy giới hạn.
+    const limitText = /(Mặn|Rau|Tổng) tối đa|giới hạn/i;
+    await expect(page.getByText(limitText)).toHaveCount(0);
+    await expect(page.locator("input[name^='group:'], input[name='maxTotal']")).toHaveCount(0);
+
+    const name = `Thịt kho ${tag}`;
+    await page.getByLabel("Tên món").fill(name);
+    await select.selectOption({ label: "Mặn" });
+    await page.getByRole("button", { name: "Thêm món" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    const created = await prisma!.dish.findFirstOrThrow({ where: { shopId: sellerCombo.shopId, name } });
+    expect(created.groupId).toBe(man.id);
+
+    await page.goto(`/quan/mon/${created.id}/sua`);
+    await expect(page.getByLabel("Nhóm món")).toHaveValue(man.id);
+    await expect(page.getByText(limitText)).toHaveCount(0);
+    await page.getByLabel("Nhóm món").selectOption({ label: "Không tính" });
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    expect((await prisma!.dish.findUniqueOrThrow({ where: { id: created.id } })).groupId).toBeNull();
+
+    // Trang cấu hình quán của quản trị: tài khoản quán bị chuyển về trang Món.
+    await page.goto(`/admin/quan/${sellerCombo.shopId}/sua`);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    await expect(page.getByTestId("dish-groups-section")).toHaveCount(0);
+
+    // Quán bán món lẻ: không có ô nhóm.
+    await page.context().clearCookies();
+    await login(page, sellerA.username);
+    await page.goto("/quan/mon/them");
+    await expect(page.getByLabel("Tên món")).toBeVisible();
+    await expect(page.getByLabel("Nhóm món")).toHaveCount(0);
   });
 });

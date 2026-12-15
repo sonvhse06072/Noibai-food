@@ -247,6 +247,7 @@ function seedDish(shopId: string, extra: Partial<Dish> = {}): Dish {
     imageUrl: null,
     priceVnd: 30000,
     unitPriceVnd: null,
+    groupId: null,
     isAvailable: true,
     isHidden: false,
     sortOrder: 0,

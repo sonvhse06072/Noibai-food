@@ -12,6 +12,9 @@ import { UPLOAD_NAME_PATTERN } from "@/lib/upload";
  * buộc với quán bán món lẻ (ITEM), không bắt buộc với quán bán suất (COMBO).
  * Kiểu bán luôn đọc từ DB theo `shopId`. Cột `priceVnd` cũ vẫn còn trong DB
  * nhưng không được đọc hay ghi ở đây.
+ *
+ * Quán bán suất (COMBO) gắn món vào một nhóm món của chính quán (`groupId`,
+ * null = "Không tính"). Nhóm và giới hạn do quản trị đặt; quán chỉ chọn nhóm.
  */
 
 import { DISH_DESCRIPTION_MAX, DISH_NAME_MAX } from "./format";
@@ -21,12 +24,14 @@ export { DISH_DESCRIPTION_MAX, DISH_NAME_MAX, formatPriceVnd } from "./format";
 export type DishErrorCode =
   | "khong-tim-thay"
   | "du-lieu-khong-hop-le"
-  | "anh-khong-hop-le";
+  | "anh-khong-hop-le"
+  | "nhom-khong-hop-le";
 
 export const DISH_ERROR_MESSAGES: Readonly<Record<DishErrorCode, string>> = {
   "khong-tim-thay": "Không tìm thấy món.",
   "du-lieu-khong-hop-le": "Vui lòng kiểm tra lại thông tin món.",
   "anh-khong-hop-le": "Ảnh món không hợp lệ.",
+  "nhom-khong-hop-le": "Nhóm món không hợp lệ (có thể đã bị xóa). Vui lòng chọn lại.",
 };
 
 export const DISH_UNIT_PRICE_MIN = 1_000;
@@ -38,7 +43,7 @@ export const DISH_UNIT_PRICE_MESSAGES = {
   invalid: "Đơn giá từ 1.000 đ đến 1.000.000 đ và là bội số của 1.000 đ.",
 } as const;
 
-export type DishFieldName = "name" | "description" | "unitPrice" | "image";
+export type DishFieldName = "name" | "description" | "unitPrice" | "image" | "group";
 export type DishFieldErrors = Partial<Record<DishFieldName, string>>;
 
 export interface DishInput {
@@ -46,6 +51,11 @@ export interface DishInput {
   description?: string | null;
   /** Đơn giá dạng chữ người bán nhập ("35.000", "35000"...); rỗng = không có. */
   unitPrice?: string | null;
+  /**
+   * Nhóm món (chỉ quán COMBO). `undefined` = giữ nguyên; "" hoặc null = "Không
+   * tính". Quán bán món lẻ (ITEM) bỏ qua trường này.
+   */
+  groupId?: string | null;
 }
 
 export interface ValidatedDishInput {
@@ -73,6 +83,7 @@ export interface DishDb {
     "findMany" | "findFirst" | "create" | "updateMany"
   >;
   shop: Pick<PrismaClient["shop"], "findUnique">;
+  shopDishGroup?: Pick<PrismaClient["shopDishGroup"], "findFirst" | "findMany">;
 }
 
 export interface DishDeps {
@@ -152,6 +163,67 @@ export function validateDishInput(raw: DishInput, saleMode: SaleMode): DishValid
   return { ok: true, data: { name, description, unitPriceVnd } };
 }
 
+export interface DishGroupOption {
+  id: string;
+  name: string;
+}
+
+/**
+ * Nhóm món của quán để quán gắn cho món (chỉ tên; quán không thấy giới hạn).
+ * `shopId` lấy từ phiên.
+ */
+export async function listDishGroupOptions(
+  shopId: string,
+  deps?: DishDeps,
+): Promise<DishGroupOption[]> {
+  const shop = cleanId(shopId);
+  const table = getDb(deps).shopDishGroup;
+  if (!shop || !table) return [];
+  return table.findMany({
+    where: { shopId: shop },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, name: true },
+  });
+}
+
+type GroupResolution = { ok: true; groupId: string | null | undefined } | DishFailure;
+
+/**
+ * Nhóm gửi lên phải là nhóm của chính quán. Quán ITEM: luôn bỏ qua (undefined).
+ */
+async function resolveDishGroup(
+  db: DishDb,
+  shopId: string,
+  saleMode: SaleMode,
+  raw: string | null | undefined,
+): Promise<GroupResolution> {
+  if (raw === undefined || saleMode !== "COMBO") return { ok: true, groupId: undefined };
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return { ok: true, groupId: null };
+  const id = cleanId(text);
+  const group =
+    id && db.shopDishGroup
+      ? await db.shopDishGroup.findFirst({ where: { id, shopId }, select: { id: true } })
+      : null;
+  if (!group) {
+    return fail("nhom-khong-hop-le", { group: DISH_ERROR_MESSAGES["nhom-khong-hop-le"] });
+  }
+  return { ok: true, groupId: group.id };
+}
+
+/** Kiểm tra nhóm trước khi lưu ảnh (action), để không để lại file thừa. */
+export async function checkDishGroup(
+  shopId: string,
+  saleMode: SaleMode,
+  raw: string | null | undefined,
+  deps?: DishDeps,
+): Promise<{ ok: true } | DishFailure> {
+  const shop = cleanId(shopId);
+  if (!shop) return fail("khong-tim-thay");
+  const result = await resolveDishGroup(getDb(deps), shop, saleMode, raw);
+  return result.ok ? { ok: true } : result;
+}
+
 /** Kiểu bán của quán; null nếu quán không tồn tại. */
 async function shopSaleMode(db: DishDb, shopId: string): Promise<SaleMode | null> {
   const shop = await db.shop.findUnique({ where: { id: shopId }, select: { saleMode: true } });
@@ -214,10 +286,19 @@ export async function createDish(
     imageUrl = imageUrlFromUploadName(options.imageName);
     if (!imageUrl) return fail("anh-khong-hop-le", { image: DISH_ERROR_MESSAGES["anh-khong-hop-le"] });
   }
+  const group = await resolveDishGroup(db, shop, saleMode, raw.groupId);
+  if (!group.ok) return group;
 
   const { name, description, unitPriceVnd } = validated.data;
   const dish = await db.dish.create({
-    data: { name, description, unitPriceVnd, imageUrl, shopId: shop },
+    data: {
+      name,
+      description,
+      unitPriceVnd,
+      imageUrl,
+      shopId: shop,
+      ...(group.groupId !== undefined ? { groupId: group.groupId } : {}),
+    },
   });
   return { ok: true, dish };
 }
@@ -226,7 +307,9 @@ export async function createDish(
 async function updateOwnDish(
   shopId: string,
   dishId: string,
-  data: Partial<Pick<Dish, "name" | "description" | "unitPriceVnd" | "imageUrl" | "isAvailable" | "isHidden">>,
+  data: Partial<
+    Pick<Dish, "name" | "description" | "unitPriceVnd" | "imageUrl" | "isAvailable" | "isHidden" | "groupId">
+  >,
   deps?: DishDeps,
 ): Promise<DishResult> {
   const shop = cleanId(shopId);
@@ -252,16 +335,20 @@ export async function updateDish(
 ): Promise<DishResult> {
   const shop = cleanId(shopId);
   if (!shop) return fail("khong-tim-thay");
-  const saleMode = await shopSaleMode(getDb(deps), shop);
+  const db = getDb(deps);
+  const saleMode = await shopSaleMode(db, shop);
   if (!saleMode) return fail("khong-tim-thay");
   const validated = validateDishInput(raw, saleMode);
   if (!validated.ok) return validated;
+  const group = await resolveDishGroup(db, shop, saleMode, raw.groupId);
+  if (!group.ok) return group;
 
   const data: Parameters<typeof updateOwnDish>[2] = {
     name: validated.data.name,
     description: validated.data.description,
     unitPriceVnd: validated.data.unitPriceVnd,
   };
+  if (group.groupId !== undefined) data.groupId = group.groupId;
   if (options.imageName) {
     const imageUrl = imageUrlFromUploadName(options.imageName);
     if (!imageUrl) return fail("anh-khong-hop-le", { image: DISH_ERROR_MESSAGES["anh-khong-hop-le"] });

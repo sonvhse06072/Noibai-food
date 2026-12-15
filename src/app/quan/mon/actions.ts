@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { AuthError, requireSeller } from "@/lib/auth/guards";
 import { LOGIN_PATH } from "@/lib/auth/routes";
 import {
+  checkDishGroup,
   createDish,
   DISH_ERROR_MESSAGES,
   getShopDish,
@@ -22,6 +23,8 @@ export interface DishFormValues {
   name: string;
   description: string;
   unitPrice: string;
+  /** Nhóm món đã chọn ("" = Không tính). */
+  groupId?: string;
 }
 
 export interface DishFormState {
@@ -55,6 +58,7 @@ function readValues(formData: FormData): DishFormValues {
     name: readString(formData, "name"),
     description: readString(formData, "description"),
     unitPrice: readString(formData, "unitPrice"),
+    groupId: readString(formData, "groupId"),
   };
 }
 
@@ -81,6 +85,8 @@ async function saveDish(
     name: values.name,
     description: values.description,
     unitPrice: values.unitPrice,
+    // Form chỉ có ô nhóm ở quán COMBO; không gửi = giữ nguyên nhóm của món.
+    groupId: formData.has("groupId") ? values.groupId : undefined,
   };
 
   if (mode.kind === "update") {
@@ -101,6 +107,11 @@ async function saveDish(
   const checked = validateDishInput(input, saleMode);
   if (!checked.ok) {
     return { error: checked.message, fieldErrors: checked.fieldErrors, values };
+  }
+  // Nhóm phải thuộc chính quán của phiên.
+  const group = await checkDishGroup(shopId, saleMode, input.groupId);
+  if (!group.ok) {
+    return { error: group.message, fieldErrors: group.fieldErrors, values };
   }
 
   const image = await saveOptionalImage(formData);

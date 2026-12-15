@@ -40,8 +40,9 @@ export default async function AdminPriceTiersPage() {
               data-price-tier-id={tier.id}
               className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm"
             >
+              {/* Không đặt key theo sortOrder: lưu thứ tự xong form không bị dựng lại,
+                  nên thông báo "Đã lưu thứ tự." còn hiện sau khi danh sách sắp lại. */}
               <PriceTierRow
-                key={`${tier.priceVnd}-${tier.sortOrder}`}
                 tier={{
                   id: tier.id,
                   priceVnd: tier.priceVnd,

@@ -16,6 +16,7 @@ import {
 } from "@/lib/order/tier-limits";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { ShopImage } from "../../shop-image";
+import { CollapsibleNote } from "./collapsible-note";
 import { useCart } from "./use-cart";
 
 export interface BuilderDish {
@@ -64,7 +65,7 @@ export function CustomSetBuilder({
 }) {
   const { cart, add } = useCart(shopId, "COMBO");
   const uid = useId();
-  const noteId = `${uid}-note`;
+  const [noteKey, setNoteKey] = useState(0);
   const [picked, setPicked] = useState<string[]>([]);
   const [tierId, setTierId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -128,6 +129,7 @@ export function CustomSetBuilder({
       setPicked([]);
       setTierId(null);
       setNote("");
+      setNoteKey((k) => k + 1);
     } else if (result.reason === "LIMIT") {
       setMessage({ text: `Giỏ tối đa ${CART_MAX_PORTIONS} suất.`, error: true });
     } else {
@@ -229,23 +231,29 @@ export function CustomSetBuilder({
         data-testid="custom-set-bar"
         className="sticky bottom-0 z-20 -mx-4 mt-3 min-w-0 space-y-2 border-t-2 border-amber-300 bg-white px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 shadow-[0_-4px_12px_rgba(0,0,0,0.08)]"
       >
-        <p className="text-base font-bold text-stone-900" data-testid="custom-set-count">
-          Đã chọn {selected.length} món
-        </p>
-        {groupCounts.length > 0 || maxTotal !== null ? (
-          <p
-            data-testid="custom-set-group-counts"
-            className="break-words text-sm font-semibold text-stone-800"
-          >
-            {[
-              ...groupCounts.map((g) =>
-                g.max === undefined ? `${g.name} ${g.count}` : `${g.name} ${g.count}/${g.max}`,
-              ),
-              ...(maxTotal !== null ? [`Tổng ${check.total}/${maxTotal}`] : []),
-            ].join(" · ")}
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+          <p className="text-base font-bold text-stone-900" data-testid="custom-set-count">
+            Đã chọn {selected.length} món
           </p>
-        ) : null}
-        <div role="group" aria-label="Mức giá suất" className="flex min-w-0 flex-wrap gap-2">
+          {groupCounts.length > 0 || maxTotal !== null ? (
+            <p
+              data-testid="custom-set-group-counts"
+              className="break-words text-sm font-semibold text-stone-800"
+            >
+              {[
+                ...groupCounts.map((g) =>
+                  g.max === undefined ? `${g.name} ${g.count}` : `${g.name} ${g.count}/${g.max}`,
+                ),
+                ...(maxTotal !== null ? [`Tổng ${check.total}/${maxTotal}`] : []),
+              ].join(" · ")}
+            </p>
+          ) : null}
+        </div>
+        <div
+          role="group"
+          aria-label="Mức giá suất"
+          className="-mx-4 flex min-w-0 gap-2 overflow-x-auto px-4"
+        >
           {priceTiers.map((t) => {
             const active = t.id === tierId;
             const fit = active ? null : checkTierLimits(selected.map(toLimitDish), t.limit);
@@ -259,7 +267,7 @@ export function CustomSetBuilder({
                 aria-disabled={reason ? true : undefined}
                 data-tier-fits={reason ? "false" : "true"}
                 onClick={() => chooseTier(t, reason)}
-                className={`flex min-h-[44px] min-w-[44px] flex-col items-center justify-center rounded-lg border-2 px-3 font-semibold ${
+                className={`flex min-h-[44px] min-w-[44px] shrink-0 flex-col items-center justify-center rounded-lg border-2 px-3 font-semibold ${
                   active
                     ? "border-amber-700 bg-amber-700 text-white"
                     : reason
@@ -269,7 +277,7 @@ export function CustomSetBuilder({
               >
                 <span className="text-base">{formatPriceVnd(t.priceVnd)}</span>
                 {reason ? (
-                  <span data-testid="tier-reason" className="text-xs font-normal">
+                  <span data-testid="tier-reason" className="whitespace-nowrap text-xs font-normal">
                     {reason}
                   </span>
                 ) : null}
@@ -277,31 +285,26 @@ export function CustomSetBuilder({
             );
           })}
         </div>
-        <div className="flex min-w-0 items-center gap-2">
-          <label htmlFor={noteId} className="shrink-0 text-sm font-semibold text-stone-700">
-            Ghi chú
-          </label>
-          <input
-            id={noteId}
-            type="text"
-            maxLength={NOTE_MAX}
-            value={note}
-            onChange={(e) => {
-              setNote(e.target.value);
-              setMessage(null);
-            }}
-            placeholder="Vd: ít cơm, không hành"
-            className="block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 px-3 text-base text-stone-900"
-          />
+        <div className="flex min-w-0 flex-wrap items-start gap-2">
+          <div className={note.length > 0 ? "basis-full" : "shrink-0"}>
+            <CollapsibleNote
+              key={noteKey}
+              value={note}
+              onChange={(v) => {
+                setNote(v);
+                setMessage(null);
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={!item || room < 1}
+            onClick={handleAdd}
+            className="min-h-[44px] min-w-0 flex-1 rounded-xl bg-amber-700 px-3 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50"
+          >
+            Thêm suất vào giỏ
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={!item || room < 1}
-          onClick={handleAdd}
-          className="min-h-[44px] w-full rounded-xl bg-amber-700 px-3 text-base font-bold text-white hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50"
-        >
-          Thêm suất vào giỏ
-        </button>
         {message ? (
           <p
             role={message.error ? "alert" : "status"}

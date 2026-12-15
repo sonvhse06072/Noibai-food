@@ -231,7 +231,7 @@ function TierLimitForm({
     >
       <input type="hidden" name="shopId" value={shopId} />
       <input type="hidden" name="priceTierId" value={tier.priceTierId} />
-      <h4 className="text-base font-bold text-stone-900">Mức {label}</h4>
+      <h3 className="text-base font-bold text-stone-900">Mức {label}</h3>
       <Alerts error={state.error} success={state.success} />
       <div key={state.version} className="grid grid-cols-2 gap-2">
         {groups.map((g) => {

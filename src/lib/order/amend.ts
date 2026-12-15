@@ -1,4 +1,4 @@
-import { OrderStatus, type PrismaClient } from "@prisma/client";
+import { OrderStatus, type OrderItemKind, type SaleMode, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
@@ -10,6 +10,8 @@ import {
   customDishIdsOf,
   isCustomItem,
   isLegacyCustomItem,
+  isRetailItem,
+  isRetiredLine,
 } from "./custom-item";
 import { publishShopEvent } from "./events";
 import {
@@ -41,6 +43,12 @@ import {
  * - Tăng suất tự chọn: kiểm từng món đã lưu (`customDishIds`) còn bán, cùng quy
  *   tắc với `placeOrder`. Dòng tự chọn nhiều món kiểu cũ (không lưu id món) không
  *   tăng được (CUSTOM_NOT_INCREASABLE); giảm/bỏ/đổi tên/ghi chú vẫn được.
+ * - Tăng dòng món lẻ (`kind` RETAIL): món còn bán và `Dish.unitPriceVnd` phải bằng
+ *   giá đã chụp; quán đổi giá thì từ chối (RETAIL_PRICE_CHANGED), khách đặt đơn
+ *   mới với giá mới. Giảm/bỏ/ghi chú không kiểm giá; giá dòng không bao giờ đổi.
+ * - Dòng thuộc kiểu bán quán không còn dùng (quán ITEM mà dòng là suất mẫu/suất tự
+ *   chọn) không tăng, không đổi mức giá được (SALE_MODE_RETIRED); giảm/bỏ/đổi
+ *   tên/ghi chú vẫn được.
  * - Bỏ hết suất thì đơn thành CANCELLED. Thêm suất mới không xử lý ở đây:
  *   khách đặt mới qua `placeOrder` (sẽ được gộp vào đơn).
  * - Sự kiện SSE cho quán chỉ phát sau khi transaction đã commit.
@@ -72,12 +80,21 @@ export type AmendErrorCode =
   | "SHOP_LOCKED"
   | "ITEM_UNAVAILABLE"
   | "CUSTOM_NOT_INCREASABLE"
+  | "RETAIL_PRICE_CHANGED"
+  | "SALE_MODE_RETIRED"
   | "TOO_MANY_PORTIONS"
   | "ORDER_READY"
   | "ORDER_SHIPPED"
   | "ORDER_CANCELLED";
 
 export type AmendAction = "amend" | "cancel";
+
+/** Tăng dòng món lẻ khi quán đã đổi đơn giá món so với giá đã chụp. */
+export const RETAIL_PRICE_CHANGED_MESSAGE = "Giá món đã đổi, vui lòng đặt thêm đơn mới";
+
+/** Dòng thuộc kiểu bán quán không còn dùng: chỉ giảm, bỏ, sửa ghi chú. */
+export const SALE_MODE_RETIRED_MESSAGE =
+  "Quán không còn bán kiểu này, chỉ giảm, bỏ hoặc sửa ghi chú được.";
 
 const VERB: Record<AmendAction, string> = { amend: "sửa", cancel: "hủy" };
 
@@ -122,6 +139,10 @@ export function amendErrorMessage(
         : "Có món đã hết hoặc không còn bán, không tăng thêm được.";
     case "CUSTOM_NOT_INCREASABLE":
       return CUSTOM_NOT_INCREASABLE_MESSAGE;
+    case "RETAIL_PRICE_CHANGED":
+      return RETAIL_PRICE_CHANGED_MESSAGE;
+    case "SALE_MODE_RETIRED":
+      return SALE_MODE_RETIRED_MESSAGE;
     case "TOO_MANY_PORTIONS":
       return `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`;
     case "ORDER_READY":
@@ -354,7 +375,7 @@ interface LockedOrder {
   deliveryPointId: string;
   deliveryChanged: boolean;
   deliveryPoint: { name: string };
-  shop: { isLocked: boolean };
+  shop: { isLocked: boolean; saleMode: SaleMode };
   shopMeal: { isOpen: boolean; openAt: Date; closeAt: Date };
 }
 
@@ -400,7 +421,7 @@ async function lockOrder(
       deliveryPointId: true,
       deliveryChanged: true,
       deliveryPoint: { select: { name: true } },
-      shop: { select: { isLocked: true } },
+      shop: { select: { isLocked: true, saleMode: true } },
       shopMeal: { select: { isOpen: true, openAt: true, closeAt: true } },
     },
   });
@@ -492,6 +513,7 @@ async function assertCanAddMore(
   tx: AmendTx,
   order: LockedOrder,
   increased: {
+    kind: OrderItemKind | null;
     setMealId: string | null;
     dishId: string | null;
     customDishIds: string[];
@@ -501,6 +523,11 @@ async function assertCanAddMore(
   remaining: { quantity: number }[],
   current: Date,
 ): Promise<void> {
+  // Quán đã chuyển kiểu bán: dòng kiểu cũ chỉ giảm/bỏ/ghi chú được.
+  if (increased.some((i) => isRetiredLine(order.shop.saleMode, i))) {
+    throw new AmendAbort(fail("SALE_MODE_RETIRED", "amend"));
+  }
+
   // Suất tự chọn cũ (không lưu id từng món): báo đúng lý do, không phải "món đã hết".
   if (increased.some(isLegacyCustomItem)) {
     throw new AmendAbort(fail("CUSTOM_NOT_INCREASABLE", "amend"));
@@ -532,13 +559,19 @@ async function assertCanAddMore(
   const mark = (name: string) => {
     if (!unavailable.includes(name)) unavailable.push(name);
   };
-  // Suất mẫu kiểm theo suất; suất tự chọn kiểm từng món đã lưu (`customDishIds`,
-  // hoặc `dishId` với dòng một món kiểu cũ). Dòng không còn tham chiếu kiểm được
-  // (suất mẫu đã bị xóa) thì coi như không còn bán.
+  // Suất mẫu kiểm theo suất; món lẻ kiểm theo món; suất tự chọn kiểm từng món đã
+  // lưu (`customDishIds`, hoặc `dishId` với dòng một món kiểu cũ). Dòng không còn
+  // tham chiếu kiểm được (suất mẫu/món đã bị xóa) thì coi như không còn bán.
   const checkable: { line: AvailabilityLine; itemName: string }[] = [];
   for (const item of increased) {
-    const dishIds = item.setMealId ? null : customDishIdsOf(item);
-    if (item.setMealId) {
+    const dishIds = item.setMealId || isRetailItem(item) ? null : customDishIdsOf(item);
+    if (isRetailItem(item)) {
+      if (item.dishId) {
+        checkable.push({ line: { kind: "retail", dishId: item.dishId }, itemName: item.itemName });
+      } else {
+        mark(item.itemName);
+      }
+    } else if (item.setMealId) {
       checkable.push({ line: { kind: "set", setMealId: item.setMealId }, itemName: item.itemName });
     } else if (dishIds) {
       checkable.push({ line: { kind: "custom", dishIds }, itemName: item.itemName });
@@ -557,6 +590,20 @@ async function assertCanAddMore(
   });
   if (unavailable.length > 0) {
     throw new AmendAbort(fail("ITEM_UNAVAILABLE", "amend", unavailable));
+  }
+
+  // Món lẻ: chỉ tăng theo đúng giá đã chụp. Quán đổi (hoặc bỏ) đơn giá thì khách
+  // đặt đơn mới với giá mới, không đổi giá dòng cũ.
+  const retail = increased.filter((i) => isRetailItem(i) && i.dishId);
+  if (retail.length > 0) {
+    const dishes = await tx.dish.findMany({
+      where: { id: { in: [...new Set(retail.map((i) => i.dishId!))] }, shopId: order.shopId },
+      select: { id: true, unitPriceVnd: true },
+    });
+    const price = new Map(dishes.map((d) => [d.id, d.unitPriceVnd]));
+    if (retail.some((i) => price.get(i.dishId!) !== i.unitPriceVnd)) {
+      throw new AmendAbort(fail("RETAIL_PRICE_CHANGED", "amend"));
+    }
   }
 }
 
@@ -598,6 +645,7 @@ async function amendInTx(
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
+      kind: true,
       setMealId: true,
       dishId: true,
       customDishIds: true,
@@ -653,7 +701,13 @@ async function amendInTx(
     if (!qtyChanged && !nameChanged && !noteChanged && !priceChanged) continue;
     // Giá sau khi sửa (đã áp mức giá mới nếu có) để kiểm khi tăng suất.
     if (change.quantity > item.quantity) increased.push({ ...item, unitPriceVnd });
-    if (priceChanged) repriced = true;
+    if (priceChanged) {
+      // Đổi mức giá là bán thêm theo kiểu cũ: không cho với dòng kiểu bán đã bỏ.
+      if (isRetiredLine(order.shop.saleMode, item)) {
+        throw new AmendAbort(fail("SALE_MODE_RETIRED", "amend"));
+      }
+      repriced = true;
+    }
     if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} suất`);
     if (priceChanged) {
       parts.push(`Đổi mức giá ${label}: ${vnd(item.unitPriceVnd)} → ${vnd(unitPriceVnd)}`);

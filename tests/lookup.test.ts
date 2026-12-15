@@ -11,7 +11,11 @@ interface FakeOrderRow {
   totalVnd: number;
   phoneNormalized: string;
   serviceDate: Date;
-  shop: { name: string; priceTiers?: { id: string; priceVnd: number }[] };
+  shop: {
+    name: string;
+    saleMode?: "ITEM" | "COMBO";
+    priceTiers?: { id: string; priceVnd: number }[];
+  };
   shopMeal: { mealType: "LUNCH" | "DINNER" };
   items: {
     itemName: string;
@@ -23,6 +27,8 @@ interface FakeOrderRow {
     setMealId?: string | null;
     dishId?: string | null;
     customDishIds?: string[];
+    kind?: "RETAIL" | null;
+    dish?: { unitPriceVnd: number | null } | null;
   }[];
 }
 
@@ -111,8 +117,8 @@ describe("lookupOrdersByPhone", () => {
     });
     expect(r.ok && r.orders[0].totalVnd).toBe(95000);
     expect(r.ok && r.orders[0].items).toEqual([
-      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm", custom: false, canIncrease: true },
-      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null, custom: false, canIncrease: true },
+      { id: "i1", name: "Suất trứng", ordererName: "An", unitPriceVnd: 32500, quantity: 2, note: "Ít cơm", custom: false, retail: false, canIncrease: true },
+      { id: "i2", name: "Suất gà", ordererName: "Bình", unitPriceVnd: 30000, quantity: 1, note: null, custom: false, retail: false, canIncrease: true },
     ]);
     expect(r.ok && r.orders[0].priceTiers).toEqual([]);
   });
@@ -153,6 +159,46 @@ describe("lookupOrdersByPhone", () => {
       ["i2", true, true],
       ["i3", true, false],
       ["i4", true, true],
+    ]);
+  });
+
+  it("món lẻ: retail; không tăng được khi quán đổi/bỏ giá hoặc dòng thuộc kiểu bán đã bỏ", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
+    const { db, findMany } = fakeDb([
+      {
+        code: "RETL2345",
+        status: "NEW",
+        totalVnd: 100000,
+        phoneNormalized: "0901234567",
+        serviceDate: vnServiceDate(now),
+        shop: { name: "Quán A", saleMode: "ITEM" },
+        shopMeal: { mealType: "LUNCH" },
+        items: [
+          { id: "i1", itemName: "Cá kho", quantity: 1, unitPriceVnd: 30000, dishId: "ca", kind: "RETAIL", dish: { unitPriceVnd: 30000 } },
+          { id: "i2", itemName: "Gà rán", quantity: 1, unitPriceVnd: 30000, dishId: "ga", kind: "RETAIL", dish: { unitPriceVnd: 35000 } },
+          { id: "i3", itemName: "Rau", quantity: 1, unitPriceVnd: 10000, dishId: "rau", kind: "RETAIL", dish: { unitPriceVnd: null } },
+          { id: "i4", itemName: "Trứng", quantity: 1, unitPriceVnd: 10000, dishId: null, kind: "RETAIL", dish: null },
+          { id: "i5", itemName: "Suất thịt kho", quantity: 1, unitPriceVnd: 20000, setMealId: "set1", kind: null },
+        ],
+      },
+    ]);
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      select: {
+        shop: { select: { saleMode: true } },
+        items: { select: { kind: true, dish: { select: { unitPriceVnd: true } } } },
+      },
+    });
+    expect(r.ok && r.orders[0].items.map((i) => [i.id, i.retail, i.custom, i.canIncrease])).toEqual([
+      ["i1", true, false, true],
+      ["i2", true, false, false],
+      ["i3", true, false, false],
+      ["i4", true, false, false],
+      ["i5", false, false, false],
     ]);
   });
 

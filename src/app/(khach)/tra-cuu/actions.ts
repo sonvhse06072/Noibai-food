@@ -60,7 +60,9 @@ async function reload(result: AmendResult, phone: string): Promise<ChangeOrderRe
  * giới hạn theo IP với tra cứu. Mọi trường trong `input` đều được kiểm lại ở server:
  * ghi chú từng suất (≤200 ký tự) và mức giá của suất tự chọn (`priceTierId` phải
  * thuộc quán, chưa bị xóa). Giá do client gửi lên không được dùng; suất không đổi
- * mức giá giữ giá đã chụp lúc đặt.
+ * mức giá giữ giá đã chụp lúc đặt. Dòng món lẻ chỉ tăng được khi món còn bán và
+ * đơn giá món vẫn bằng giá đã chụp (khác thì RETAIL_PRICE_CHANGED); dòng thuộc kiểu
+ * bán quán không còn dùng chỉ giảm, bỏ, sửa ghi chú (SALE_MODE_RETIRED).
  */
 export async function amendOrderAction(input: AmendOrderInput): Promise<AmendResult> {
   return amendOrder(input, { ip: clientIp(await headers()) });

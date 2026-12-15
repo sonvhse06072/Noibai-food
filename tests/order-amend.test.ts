@@ -31,6 +31,7 @@ interface Item {
   setMealId: string | null;
   dishId: string | null;
   customDishIds: string[];
+  kind: "RETAIL" | null;
   ordererName: string;
   itemName: string;
   unitPriceVnd: number;
@@ -43,11 +44,14 @@ interface Dish {
   shopId: string;
   name: string;
   priceVnd: number;
+  /** Đơn giá bán lẻ (null = chưa có giá). */
+  unitPriceVnd?: number | null;
   isAvailable: boolean;
   isHidden: boolean;
 }
 interface State {
   shopLocked: boolean;
+  shopSaleMode: "ITEM" | "COMBO";
   dishes: Dish[];
   setMeals: (Omit<Dish, "shopId"> & { shopId: string; dishIds: string[] })[];
   shopMeals: { id: string; serviceDate: Date; isOpen: boolean; openAt: Date; closeAt: Date }[];
@@ -89,6 +93,7 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
     setMealId: null,
     dishId: null,
     customDishIds: [],
+    kind: null,
     ordererName: "An",
     itemName: "Suất",
     unitPriceVnd: 10000,
@@ -100,6 +105,7 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
   if (!over.totalVnd) order.totalVnd = rows.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0);
   return {
     shopLocked: false,
+    shopSaleMode: "COMBO",
     dishes: [
       { id: "com", shopId: "shop1", name: "Cơm", priceVnd: 10000, isAvailable: true, isHidden: false },
       { id: "thit", shopId: "shop1", name: "Thịt kho", priceVnd: 25000, isAvailable: true, isHidden: false },
@@ -159,7 +165,7 @@ function fakeDb(state: State, hooks: Hooks = {}): AmendDb {
       const dp = s.deliveryPoints.find((d) => d.id === o.deliveryPointId)!;
       return {
         ...o,
-        shop: { isLocked: s.shopLocked },
+        shop: { isLocked: s.shopLocked, saleMode: s.shopSaleMode },
         shopMeal: { ...sm },
         deliveryPoint: { name: dp.name },
       };
@@ -875,6 +881,140 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
     expect(
       await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, deps(state)),
     ).toMatchObject({ ok: true, totalVnd: 70000 + 2 * 40000 });
+  });
+});
+
+describe("dòng món lẻ (kind RETAIL) khi sửa đơn", () => {
+  const base = { code: "ABCD2345", phone: PHONE };
+  // i1: món lẻ Cá kho 30.000 đ x2 (giá đã chụp); i2: suất mẫu 35.000 đ x1.
+  function seedRetail(saleMode: "ITEM" | "COMBO" = "ITEM") {
+    const state = seed({}, [
+      { itemName: "Cá kho", unitPriceVnd: 30000, quantity: 2, dishId: "cakho", kind: "RETAIL" },
+      { itemName: "Suất thịt kho", unitPriceVnd: 35000, quantity: 1, setMealId: "set1" },
+    ]);
+    state.shopSaleMode = saleMode;
+    state.dishes.push({
+      id: "cakho",
+      shopId: "shop1",
+      name: "Cá kho",
+      priceVnd: 0,
+      unitPriceVnd: 30000,
+      isAvailable: true,
+      isHidden: false,
+    });
+    return state;
+  }
+  const dish = (state: State) => state.dishes.find((d) => d.id === "cakho")!;
+
+  it("tăng món lẻ khi còn bán và đúng giá đã chụp: được, giữ giá", async () => {
+    for (const mode of ["ITEM", "COMBO"] as const) {
+      const state = seedRetail(mode);
+      const r = await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, deps(state));
+      expect(r).toMatchObject({ ok: true, totalVnd: 3 * 30000 + 35000 });
+      expect(state.items[0]).toMatchObject({ quantity: 3, unitPriceVnd: 30000 });
+    }
+  });
+
+  it("quán đổi giá hoặc bỏ giá: tăng bị từ chối đúng thông báo; giảm/xóa/ghi chú vẫn được, giữ giá cũ", async () => {
+    for (const price of [35000, 25000, null]) {
+      const state = seedRetail();
+      dish(state).unitPriceVnd = price;
+      const d = deps(state);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d),
+      ).toEqual({
+        ok: false,
+        code: "RETAIL_PRICE_CHANGED",
+        message: "Giá món đã đổi, vui lòng đặt thêm đơn mới",
+      });
+      expect(state.items[0]).toMatchObject({ quantity: 2, unitPriceVnd: 30000 });
+      expect(state.orders[0].editedAt).toBeNull();
+
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1, note: "ít cay" }] }, d),
+      ).toMatchObject({ ok: true, totalVnd: 30000 + 35000 });
+      expect(state.items[0]).toMatchObject({ quantity: 1, note: "ít cay", unitPriceVnd: 30000 });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1, note: null }] }, d),
+      ).toMatchObject({ ok: true });
+      expect(state.items[0].note).toBeNull();
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 0 }] }, d),
+      ).toMatchObject({ ok: true, totalVnd: 35000 });
+      expect(state.items.map((i) => i.id)).toEqual(["i2"]);
+    }
+  });
+
+  it("món lẻ hết, bị ẩn hoặc đã xóa: tăng bị từ chối kèm tên món", async () => {
+    for (const change of [{ isAvailable: false }, { isHidden: true }]) {
+      const state = seedRetail();
+      Object.assign(dish(state), change);
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, deps(state)),
+      ).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Cá kho"] });
+    }
+    const state = seedRetail();
+    state.items[0].dishId = null; // món đã bị xóa (SetNull)
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, deps(state)),
+    ).toMatchObject({ ok: false, code: "ITEM_UNAVAILABLE", itemNames: ["Cá kho"] });
+  });
+
+  it("món lẻ không đổi được mức giá (không phải suất tự chọn)", async () => {
+    const state = seedRetail("COMBO");
+    state.priceTiers.push({ id: "t30", shopId: "shop1", priceVnd: 30000, deletedAt: null });
+    expect(
+      await amendOrder(
+        { ...base, items: [{ itemId: "i1", quantity: 2, priceTierId: "t30" }] },
+        deps(state),
+      ),
+    ).toMatchObject({ ok: false, code: "NOT_CUSTOM_ITEM" });
+  });
+
+  it("dòng suất ở quán đã chuyển sang bán món lẻ: không tăng, không đổi mức giá; giảm/xóa/ghi chú vẫn được", async () => {
+    const state = seedRetail("ITEM");
+    state.items.push({
+      ...state.items[1],
+      id: "i3",
+      setMealId: null,
+      itemName: "Suất tự chọn: Cơm + Thịt kho",
+      customDishIds: ["com", "thit"],
+      unitPriceVnd: 32000,
+      createdAt: new Date(NOW.getTime() - 1000),
+    });
+    state.orders[0].totalVnd += 32000;
+    state.priceTiers.push({ id: "t30", shopId: "shop1", priceVnd: 30000, deletedAt: null });
+    const d = deps(state);
+    for (const items of [
+      [{ itemId: "i2", quantity: 2 }],
+      [{ itemId: "i3", quantity: 2 }],
+      [{ itemId: "i3", quantity: 1, priceTierId: "t30" }],
+    ]) {
+      expect(await amendOrder({ ...base, items }, d)).toEqual({
+        ok: false,
+        code: "SALE_MODE_RETIRED",
+        message: "Quán không còn bán kiểu này, chỉ giảm, bỏ hoặc sửa ghi chú được.",
+      });
+    }
+    expect(state.orders[0].editedAt).toBeNull();
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i3", quantity: 1, note: "thêm rau" }] }, d),
+    ).toMatchObject({ ok: true });
+    expect(state.items.find((i) => i.id === "i3")).toMatchObject({ note: "thêm rau", unitPriceVnd: 32000 });
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 0 }] }, d),
+    ).toMatchObject({ ok: true, totalVnd: 2 * 30000 + 32000 });
+    // Món lẻ trong cùng đơn vẫn tăng được.
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 4 }] }, d),
+    ).toMatchObject({ ok: true, totalVnd: 4 * 30000 + 32000 });
+  });
+
+  it("quán COMBO: dòng suất vẫn tăng được như cũ", async () => {
+    const state = seedRetail("COMBO");
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, deps(state)),
+    ).toMatchObject({ ok: true, totalVnd: 2 * 30000 + 2 * 35000 });
   });
 });
 

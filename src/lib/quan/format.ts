@@ -48,3 +48,13 @@ export const PRICE_TIER_MAX_COUNT = 6;
 export const PRICE_TIER_MIN_VND = 10_000;
 export const PRICE_TIER_MAX_VND = 500_000;
 export const PRICE_TIER_STEP_VND = 1_000;
+
+/** Dòng món lẻ: "3 × Trà đá — 5.000 đ" (đơn giá đã chụp, không ghi đ/suất hay đ/món). */
+export function formatRetailLine(quantity: number, name: string, unitPriceVnd: number): string {
+  return `${quantity} × ${name} — ${formatPriceVnd(unitPriceVnd)}`;
+}
+
+/** Tổng tiền của một dòng (đơn giá đã chụp × số lượng). */
+export function lineTotalVnd(quantity: number, unitPriceVnd: number): number {
+  return quantity * unitPriceVnd;
+}

@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { NOTE_MAX, normalizeNote } from "@/lib/khach/cart";
 import type { LookupOrder, LookupPriceTier, LookupResult } from "@/lib/khach/lookup";
 import type { AmendItemChange } from "@/lib/order/amend";
+import { formatRetailLine, lineTotalVnd } from "@/lib/quan/format";
 import { CUSTOM_NOT_INCREASABLE_MESSAGE } from "@/lib/order/custom-item";
 import {
   amendFromLookupAction,
@@ -14,12 +15,16 @@ import {
 
 const vnd = (n: number) => `${n.toLocaleString("vi-VN")} đ`;
 
+/** Cùng lời với server (`RETAIL_PRICE_CHANGED_MESSAGE`); không import amend.ts vào client. */
+export const RETAIL_PRICE_CHANGED_MESSAGE = "Giá món đã đổi, vui lòng đặt thêm đơn mới";
 export const CHANGE_ERROR_MESSAGE = "Chưa lưu được thay đổi. Vui lòng thử lại.";
 export const PICK_TIER_MESSAGE = "Vui lòng chọn mức giá cho suất tự chọn trước khi tăng suất.";
 
 interface Line {
   id: string;
   name: string;
+  /** Dòng món lẻ: hiển thị theo đơn giá. */
+  retail: boolean;
   /** Giá đã chụp lúc đặt. */
   unitPriceVnd: number;
   /** Suất tự chọn và quán có mức giá: khách chọn được mức giá. */
@@ -46,6 +51,7 @@ function initialLines(order: LookupOrder): Line[] {
     return {
       id: i.id,
       name: i.name,
+      retail: i.retail,
       unitPriceVnd: i.unitPriceVnd,
       tierPick,
       originalTierId: matched,
@@ -259,7 +265,14 @@ export function OrderActions({
                   className="min-w-0 space-y-2 rounded-lg border border-stone-200 bg-white p-2"
                 >
                   <p className={`break-words text-base font-semibold ${removed ? "text-stone-400 line-through" : "text-stone-900"}`}>
-                    {l.name} · {vnd(linePrice(l, tiers))}/suất
+                    {l.retail
+                      ? formatRetailLine(l.quantity, l.name, l.unitPriceVnd)
+                      : `${l.name} · ${vnd(linePrice(l, tiers))}/suất`}
+                    {l.retail ? (
+                      <span data-testid="edit-line-total" className="ml-2 font-bold">
+                        {vnd(lineTotalVnd(l.quantity, l.unitPriceVnd))}
+                      </span>
+                    ) : null}
                   </p>
                   {removed ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -320,7 +333,7 @@ export function OrderActions({
                       </div>
                       {!l.canIncrease ? (
                         <p data-testid="edit-no-increase" className="text-sm text-stone-600">
-                          {CUSTOM_NOT_INCREASABLE_MESSAGE}
+                          {l.retail ? RETAIL_PRICE_CHANGED_MESSAGE : CUSTOM_NOT_INCREASABLE_MESSAGE}
                         </p>
                       ) : null}
                       {l.tierPick ? (

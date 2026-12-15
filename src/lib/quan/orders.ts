@@ -37,6 +37,10 @@ export interface SellerOrderItem {
   ordererName: string;
   itemName: string;
   quantity: number;
+  /** Giá đã chụp lúc đặt (đơn cũ giữ đúng giá cũ). */
+  unitPriceVnd: number;
+  /** Dòng món lẻ (hiển thị theo đơn giá). */
+  retail: boolean;
   note: string | null;
 }
 
@@ -146,7 +150,15 @@ export async function listSellerOrders(
       deliveryPoint: { select: { name: true } },
       items: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { id: true, ordererName: true, itemName: true, quantity: true, note: true },
+        select: {
+          id: true,
+          kind: true,
+          ordererName: true,
+          itemName: true,
+          quantity: true,
+          unitPriceVnd: true,
+          note: true,
+        },
       },
       notifications: {
         where: { shopId, isRead: false },
@@ -176,6 +188,8 @@ export async function listSellerOrders(
         ordererName: i.ordererName,
         itemName: i.itemName,
         quantity: i.quantity,
+        unitPriceVnd: i.unitPriceVnd,
+        retail: i.kind === "RETAIL",
         note: i.note,
       })),
     })),

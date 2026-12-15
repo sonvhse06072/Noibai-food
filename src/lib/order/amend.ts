@@ -18,12 +18,15 @@ import { publishShopEvent } from "./events";
 import {
   checkLinesAvailability,
   cleanNote,
+  loadTierLimitRules,
+  tierLimitError,
   CUSTOMER_NAME_MAX,
   MERGEABLE_STATUSES,
   ORDER_MAX_PORTIONS,
   ORDER_NOTE_MAX,
   type AvailabilityLine,
   type AvailabilityTx,
+  type TierLimitTx,
 } from "./place";
 
 /**
@@ -72,6 +75,7 @@ export type AmendErrorCode =
   | "INVALID_QUANTITY"
   | "INVALID_NOTE"
   | "PRICE_TIER_NOT_FOUND"
+  | "PRICE_TIER_LIMIT"
   | "NOT_CUSTOM_ITEM"
   | "ORDER_NOT_FOUND"
   | "ITEM_NOT_FOUND"
@@ -120,6 +124,8 @@ export function amendErrorMessage(
       return `Ghi chú mỗi suất tối đa ${ORDER_NOTE_MAX} ký tự.`;
     case "PRICE_TIER_NOT_FOUND":
       return "Mức giá suất tự chọn không còn áp dụng. Vui lòng chọn lại mức giá.";
+    case "PRICE_TIER_LIMIT":
+      return "Suất có nhiều món hơn mức giá mới cho phép. Vui lòng chọn mức giá khác.";
     case "NOT_CUSTOM_ITEM":
       return "Chỉ suất tự chọn mới đổi được mức giá.";
     case "ORDER_NOT_FOUND":
@@ -207,7 +213,7 @@ export interface CancelOrderInput {
   phone: string;
 }
 
-export interface AmendTx extends AvailabilityTx {
+export interface AmendTx extends AvailabilityTx, TierLimitTx {
   $executeRaw: PrismaClient["$executeRaw"];
   order: Pick<PrismaClient["order"], "findUnique" | "updateMany">;
   orderItem: Pick<PrismaClient["orderItem"], "findMany" | "update" | "delete">;
@@ -231,11 +237,16 @@ export interface AmendDeps {
   ip?: string;
 }
 
-function fail(code: AmendErrorCode, action: AmendAction, itemNames?: string[]): AmendFailure {
+function fail(
+  code: AmendErrorCode,
+  action: AmendAction,
+  itemNames?: string[],
+  message?: string,
+): AmendFailure {
   return {
     ok: false,
     code,
-    message: amendErrorMessage(code, action, itemNames),
+    message: message ?? amendErrorMessage(code, action, itemNames),
     ...(itemNames ? { itemNames } : {}),
   };
 }
@@ -608,6 +619,12 @@ async function assertCanAddMore(
   }
 }
 
+interface ChosenTier {
+  priceVnd: number;
+  /** Mức giá chung (PriceTier) mà giới hạn món gắn theo. */
+  priceTierId: string | null;
+}
+
 /**
  * Giá các mức giá được chọn: phải thuộc quán và chưa bị xóa mềm (cùng quy tắc
  * với `placeOrder`), nếu không thì PRICE_TIER_NOT_FOUND.
@@ -616,18 +633,59 @@ async function loadTierPrices(
   tx: AmendTx,
   shopId: string,
   ids: string[],
-): Promise<Map<string, number>> {
+): Promise<Map<string, ChosenTier>> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return new Map();
   const tiers = await tx.shopPriceTier.findMany({
     where: { id: { in: unique }, shopId, deletedAt: null },
-    select: { id: true, priceVnd: true },
+    select: { id: true, priceVnd: true, priceTierId: true },
   });
-  const prices = new Map(tiers.map((t) => [t.id, t.priceVnd]));
+  const prices = new Map(
+    tiers.map((t) => [t.id, { priceVnd: t.priceVnd, priceTierId: t.priceTierId ?? null }]),
+  );
   if (unique.some((id) => !prices.has(id))) {
     throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
   }
   return prices;
+}
+
+/**
+ * Đổi mức giá thì suất phải hợp giới hạn món của mức mới (đọc trong transaction).
+ * Dòng không đổi mức không bị kiểm lại, kể cả khi quán đã đổi giới hạn. Món đã bị
+ * xóa khỏi quán không còn nhóm nên không được đếm.
+ */
+async function assertTierLimits(
+  tx: AmendTx,
+  shopId: string,
+  retiered: { item: Parameters<typeof customDishIdsOf>[0]; tier: ChosenTier }[],
+): Promise<void> {
+  if (retiered.length === 0) return;
+  const rules = await loadTierLimitRules(
+    tx,
+    shopId,
+    retiered.map((r) => r.tier.priceTierId),
+  );
+  const limited = retiered.filter((r) => r.tier.priceTierId && rules.has(r.tier.priceTierId));
+  if (limited.length === 0) return;
+  const dishIds = [...new Set(limited.flatMap((r) => customDishIdsOf(r.item) ?? []))];
+  const dishes = dishIds.length
+    ? await tx.dish.findMany({
+        where: { id: { in: dishIds }, shopId },
+        select: { id: true, groupId: true },
+      })
+    : [];
+  const groupOf = new Map(dishes.map((d) => [d.id, d.groupId ?? null]));
+  for (const { item, tier } of limited) {
+    const ids = customDishIdsOf(item) ?? [];
+    const message = await tierLimitError(
+      tx,
+      shopId,
+      tier.priceVnd,
+      ids.map((id) => ({ groupId: groupOf.get(id) ?? null })),
+      rules.get(tier.priceTierId!),
+    );
+    if (message) throw new AmendAbort(fail("PRICE_TIER_LIMIT", "amend", undefined, message));
+  }
 }
 
 function quoteNote(note: string | null): string {
@@ -665,7 +723,7 @@ async function amendInTx(
   if (tierChanges.some((c) => !isCustomItem(byId.get(c.itemId)!))) {
     throw new AmendAbort(fail("NOT_CUSTOM_ITEM", "amend"));
   }
-  const tierPrice = await loadTierPrices(
+  const tierOf = await loadTierPrices(
     tx,
     order.shopId,
     tierChanges.map((c) => c.priceTierId!),
@@ -680,6 +738,8 @@ async function amendInTx(
     unitPriceVnd: number;
   }[] = [];
   const increased: typeof items = [];
+  /** Dòng đổi sang mức giá khác: kiểm giới hạn món của mức mới. */
+  const retiered: { item: (typeof items)[number]; tier: ChosenTier }[] = [];
   let repriced = false;
   for (const item of items) {
     const change = input.changes.find((c) => c.itemId === item.id);
@@ -694,7 +754,7 @@ async function amendInTx(
     }
     // Không đổi mức giá thì giữ giá đã chụp lúc đặt (kể cả đơn đặt trước khi có mức giá).
     const unitPriceVnd =
-      change.priceTierId !== null ? tierPrice.get(change.priceTierId)! : item.unitPriceVnd;
+      change.priceTierId !== null ? tierOf.get(change.priceTierId)!.priceVnd : item.unitPriceVnd;
     const qtyChanged = change.quantity !== item.quantity;
     const nameChanged = name !== item.ordererName;
     const noteChanged = note !== item.note;
@@ -708,6 +768,7 @@ async function amendInTx(
         throw new AmendAbort(fail("SALE_MODE_RETIRED", "amend"));
       }
       repriced = true;
+      retiered.push({ item, tier: tierOf.get(change.priceTierId!)! });
     }
     if (qtyChanged) parts.push(`${label}: ${item.quantity} → ${change.quantity} ${itemUnit(item)}`);
     if (priceChanged) {
@@ -730,7 +791,10 @@ async function amendInTx(
     return cancelInTx(tx, order, current, clip(`Khách bỏ hết suất, đơn bị hủy. ${parts.join("; ")}`));
   }
 
-  if (repriced) assertOpenForMore(order, current);
+  if (repriced) {
+    assertOpenForMore(order, current);
+    await assertTierLimits(tx, order.shopId, retiered);
+  }
   if (increased.length > 0) await assertCanAddMore(tx, order, increased, remaining, current);
 
   let moved: { id: string; name: string } | null = null;
@@ -827,7 +891,11 @@ async function run(
     }
     return result;
   } catch (err) {
-    if (err instanceof AmendAbort) return fail(err.failure.code, action, err.failure.itemNames);
+    if (err instanceof AmendAbort) {
+      // Câu báo giới hạn món đã nêu nhóm cụ thể: giữ nguyên.
+      if (err.failure.code === "PRICE_TIER_LIMIT") return err.failure;
+      return fail(err.failure.code, action, err.failure.itemNames);
+    }
     throw err;
   }
 }

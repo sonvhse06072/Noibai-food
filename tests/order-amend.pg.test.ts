@@ -542,6 +542,94 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     }
   });
 
+  it("giới hạn món theo mức giá: đổi sang mức vượt giới hạn bị từ chối PRICE_TIER_LIMIT; đổi giới hạn sau khi đặt không kiểm lại đơn cũ", async () => {
+    const t38 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 38000, priceTierId: await sharedTierId(38000) },
+    });
+    const t48 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 48000, sortOrder: 1, priceTierId: await sharedTierId(48000) },
+    });
+    const man = await prisma.shopDishGroup.create({
+      data: { shopId: ids.shop, name: "Mặn", nameKey: `man-${tag}` },
+    });
+    const dishes = await Promise.all(
+      [1, 2, 3].map((n) =>
+        prisma.dish.create({ data: { shopId: ids.shop, name: `Mặn ${n} ${tag}`, groupId: man.id } }),
+      ),
+    );
+    const limit48 = await prisma.shopTierLimit.create({
+      data: {
+        shopId: ids.shop,
+        priceTierId: t48.priceTierId,
+        maxDishes: 4,
+        groups: { create: [{ groupId: man.id, maxCount: 2 }] },
+      },
+    });
+    try {
+      const phone = newPhone();
+      const placed = await placeOrder(
+        {
+          shopId: ids.shop,
+          customerName: "An",
+          phone,
+          deliveryPointId: ids.dp1,
+          lines: [{ dishIds: [ids.rice, ...dishes.map((d) => d.id)], priceTierId: t38.id, quantity: 1 }],
+        },
+        { now: () => now },
+      );
+      if (!placed.ok) throw new Error(placed.code);
+      const [line] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+
+      // Mức 48k chỉ cho 2 món mặn: đổi mức bị từ chối, không ghi gì.
+      const bad = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 1, priceTierId: t48.id }] },
+        deps,
+      );
+      expect(bad).toEqual({
+        ok: false,
+        code: "PRICE_TIER_LIMIT",
+        message: "Suất 48.000 đ tối đa 2 món mặn.",
+      });
+      expect(await prisma.orderItem.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+        unitPriceVnd: 38000,
+        quantity: 1,
+      });
+
+      // Quán đặt giới hạn cho mức 38k sau khi khách đã đặt: dòng cũ không bị kiểm lại.
+      await prisma.shopTierLimit.create({
+        data: {
+          shopId: ids.shop,
+          priceTierId: t38.priceTierId,
+          maxDishes: 1,
+          groups: { create: [{ groupId: man.id, maxCount: 1 }] },
+        },
+      });
+      const kept = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 2, note: "ít cơm" }] },
+        deps,
+      );
+      expect(kept).toMatchObject({ ok: true, totalVnd: 2 * 38000 });
+
+      // Nới giới hạn mức 48k: đổi mức được.
+      await prisma.shopTierGroupLimit.update({
+        where: { limitId_groupId: { limitId: limit48.id, groupId: man.id } },
+        data: { maxCount: 3 },
+      });
+      const moved = await amendOrder(
+        { code: placed.code, phone, items: [{ itemId: line.id, quantity: 2, priceTierId: t48.id }] },
+        deps,
+      );
+      expect(moved).toMatchObject({ ok: true, totalVnd: 2 * 48000 });
+    } finally {
+      await prisma.shopTierLimit.deleteMany({
+        where: { shopId: ids.shop, priceTierId: { in: [t38.priceTierId, t48.priceTierId] } },
+      });
+      await prisma.dish.deleteMany({ where: { id: { in: dishes.map((d) => d.id) } } });
+      await prisma.shopDishGroup.deleteMany({ where: { id: man.id } });
+      await prisma.shopPriceTier.deleteMany({ where: { id: { in: [t38.id, t48.id] } } });
+    }
+  });
+
   it(`tăng làm đơn quá ${ORDER_MAX_PORTIONS} suất thì từ chối`, async () => {
     const phone = newPhone();
     const placed = await place(phone, "An", 2);

@@ -444,6 +444,87 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     expect(await prisma.knownPhone.count({ where: { phoneNormalized: phone } })).toBe(0);
   }
 
+  it("giới hạn món theo mức giá: gửi thẳng suất vượt giới hạn bị từ chối PRICE_TIER_LIMIT, không ghi gì", async () => {
+    const t40 = await prisma.shopPriceTier.create({
+      data: { shopId: ids.shop, priceVnd: 42000, priceTierId: await sharedTierId(42000) },
+    });
+    const man = await prisma.shopDishGroup.create({
+      data: { shopId: ids.shop, name: "Mặn", nameKey: `man-${tag}` },
+    });
+    const rau = await prisma.shopDishGroup.create({
+      data: { shopId: ids.shop, name: "Rau", nameKey: `rau-${tag}`, sortOrder: 1 },
+    });
+    const mk = (name: string, groupId: string) =>
+      prisma.dish.create({ data: { shopId: ids.shop, name: `${name} ${tag}`, groupId } });
+    const m = await Promise.all([1, 2, 3, 4].map((n) => mk(`Mặn ${n}`, man.id)));
+    const r = await Promise.all([1, 2, 3].map((n) => mk(`Rau ${n}`, rau.id)));
+    // Ví dụ của plan (mặn ≤ 3, rau ≤ 2, tổng ≤ 4), gắn theo mức giá chung.
+    await prisma.shopTierLimit.create({
+      data: {
+        shopId: ids.shop,
+        priceTierId: t40.priceTierId,
+        maxDishes: 4,
+        groups: {
+          create: [
+            { groupId: man.id, maxCount: 3 },
+            { groupId: rau.id, maxCount: 2 },
+          ],
+        },
+      },
+    });
+    const line = (dishIds: string[]) => [{ dishIds, priceTierId: t40.id, quantity: 1 }];
+    try {
+      // 3 mặn + 1 rau và 2 mặn + 2 rau được; cơm ("Không tính") không đếm.
+      for (const dishIds of [
+        [ids.rice, m[0].id, m[1].id, m[2].id, r[0].id],
+        [m[0].id, m[1].id, r[0].id, r[1].id],
+      ]) {
+        const ok = await placeOrder(input(newPhone(), { lines: line(dishIds) }), deps());
+        expect(ok).toMatchObject({ ok: true, totalVnd: 42000 });
+      }
+
+      const rejected: [string[], string][] = [
+        [[m[0].id, m[1].id, m[2].id, r[0].id, r[1].id], "Suất 42.000 đ tối đa 4 món (tính các món thuộc nhóm)."],
+        [[m[0].id, m[1].id, m[2].id, m[3].id], "Suất 42.000 đ tối đa 3 món mặn."],
+        [[r[0].id, r[1].id, r[2].id], "Suất 42.000 đ tối đa 2 món rau."],
+      ];
+      for (const [dishIds, message] of rejected) {
+        const phone = newPhone();
+        const res = await placeOrder(input(phone, { lines: line(dishIds) }), deps());
+        expect(res).toEqual({ ok: false, code: "PRICE_TIER_LIMIT", message, itemNames: [] });
+        await nothingWritten(phone);
+      }
+
+      // Một dòng hợp lệ đi kèm một dòng vượt: cả lần đặt bị từ chối.
+      const phone = newPhone();
+      const mixed = await placeOrder(
+        input(phone, {
+          lines: [
+            { setMealId: ids.set, quantity: 1 },
+            ...line([m[0].id, m[1].id, m[2].id, m[3].id]),
+          ],
+        }),
+        deps(),
+      );
+      expect(mixed).toMatchObject({ ok: false, code: "PRICE_TIER_LIMIT" });
+      await nothingWritten(phone);
+
+      // Mức chưa cấu hình giới hạn (35k) thì không giới hạn.
+      const free = await placeOrder(
+        input(newPhone(), {
+          lines: [{ dishIds: [...m, ...r].map((d) => d.id), priceTierId: ids.tier35, quantity: 1 }],
+        }),
+        deps(),
+      );
+      expect(free).toMatchObject({ ok: true, totalVnd: 35000 });
+    } finally {
+      await prisma.shopTierLimit.deleteMany({ where: { shopId: ids.shop } });
+      await prisma.dish.deleteMany({ where: { id: { in: [...m, ...r].map((d) => d.id) } } });
+      await prisma.shopDishGroup.deleteMany({ where: { shopId: ids.shop } });
+      await prisma.shopPriceTier.deleteMany({ where: { id: t40.id } });
+    }
+  });
+
   it("quán COMBO: 1 suất 40.000 + 2 trà đá 5.000 = 50.000 đ; giá món lẻ chụp vào dòng", async () => {
     const phone = newPhone();
     const r = await placeOrder(

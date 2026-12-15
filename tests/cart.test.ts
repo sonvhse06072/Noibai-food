@@ -11,6 +11,7 @@ import {
   customSetPriceVnd,
   emptyCart,
   isLineAllowed,
+  itemPortionsInCart,
   lineKey,
   loadCart,
   loadCartForMode,
@@ -327,6 +328,21 @@ describe("món lẻ và kiểu bán", () => {
     let cart = add(emptyCart(), { ...bunCha, note: " Ít bún " }, 1);
     cart = add(cart, bunCha, 1);
     expect(cart.lines.map(lineKey)).toEqual(["item:bunCha#Ít bún", "item:bunCha"]);
+  });
+
+  it('"Trong giỏ: N" đếm mọi dòng cùng món/suất, bất kể ghi chú', () => {
+    expect(itemPortionsInCart(emptyCart(), bunCha)).toBe(0);
+    let cart = add(emptyCart(), bunCha, 1);
+    expect(itemPortionsInCart(cart, bunCha)).toBe(1);
+    cart = add(cart, { ...bunCha, note: "Ít bún" }, 2);
+    cart = add(cart, traDa, 4);
+    cart = add(cart, setA, 3);
+    expect(itemPortionsInCart(cart, bunCha)).toBe(3);
+    expect(itemPortionsInCart(cart, { ...bunCha, note: "khác" })).toBe(3);
+    expect(itemPortionsInCart(cart, traDa)).toBe(1 * 4);
+    expect(itemPortionsInCart(cart, quay)).toBe(0);
+    expect(itemPortionsInCart(cart, setA)).toBe(3);
+    expect(itemPortionsInCart(cart, setB)).toBe(0);
   });
 
   it("COMBO: 1 suất 40k + 2 trà đá = 50.000 đ; tên dòng tự chọn có tiền tố", () => {

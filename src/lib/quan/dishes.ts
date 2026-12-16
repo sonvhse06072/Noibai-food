@@ -5,8 +5,10 @@ import { UPLOAD_NAME_PATTERN } from "@/lib/upload";
 /**
  * Món của một quán. Mọi hàm nhận `shopId` lấy từ phiên đăng nhập (không bao
  * giờ từ dữ liệu client gửi lên) và chỉ đụng tới món của đúng quán đó; món
- * của quán khác được xử lý như không tồn tại. Không có xóa cứng: "Ẩn món" chỉ
- * bật cờ `isHidden`, nên các đơn cũ vẫn giữ nguyên liên kết tới món.
+ * của quán khác được xử lý như không tồn tại. Không có xóa cứng: "Ẩn với khách"
+ * chỉ bật cờ `isHidden` (khách không thấy, không đặt được), "Hiện lại" tắt cờ;
+ * các đơn cũ vẫn giữ nguyên liên kết tới món. Quán vẫn thấy và sửa được món đã
+ * ẩn (xếp cuối danh sách của quán).
  *
  * Đơn giá món nằm ở cột `unitPriceVnd` (1.000–1.000.000, bội số 1.000): bắt
  * buộc với quán bán món lẻ (ITEM), không bắt buộc với quán bán suất (COMBO).
@@ -240,7 +242,7 @@ export async function countDishesWithoutUnitPrice(
   return db.dish.count({ where: { shopId: shop, isHidden: false, unitPriceVnd: null } });
 }
 
-/** Món đang hiện của quán (món đã ẩn không trả về). */
+/** Món đang hiện của quán (món đã ẩn không trả về) — dùng để chọn món vào suất. */
 export async function listShopDishes(
   shopId: string,
   deps?: DishDeps,
@@ -253,7 +255,29 @@ export async function listShopDishes(
   });
 }
 
-/** Một món đang hiện của quán; null nếu không có hoặc thuộc quán khác. */
+/**
+ * Mọi món của quán cho màn Món của quán: món đang hiện trước, món đã ẩn xếp
+ * cuối; trong mỗi phần giữ thứ tự hiện có.
+ */
+export async function listShopDishesForSeller(
+  shopId: string,
+  deps?: DishDeps,
+): Promise<Dish[]> {
+  const shop = cleanId(shopId);
+  if (!shop) return [];
+  const dishes = await getDb(deps).dish.findMany({
+    where: { shopId: shop },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+  return hiddenLast(dishes);
+}
+
+/** Đưa bản ghi đã ẩn xuống cuối, giữ nguyên thứ tự còn lại (sắp xếp ổn định). */
+export function hiddenLast<T extends { isHidden: boolean }>(list: T[]): T[] {
+  return [...list.filter((x) => !x.isHidden), ...list.filter((x) => x.isHidden)];
+}
+
+/** Một món của quán (kể cả đã ẩn, để quán sửa được); null nếu thuộc quán khác. */
 export async function getShopDish(
   shopId: string,
   dishId: string,
@@ -263,7 +287,7 @@ export async function getShopDish(
   const id = cleanId(dishId);
   if (!shop || !id) return null;
   return getDb(deps).dish.findFirst({
-    where: { id, shopId: shop, isHidden: false },
+    where: { id, shopId: shop },
   });
 }
 
@@ -317,7 +341,7 @@ async function updateOwnDish(
   if (!shop || !id) return fail("khong-tim-thay");
   const db = getDb(deps);
   const { count } = await db.dish.updateMany({
-    where: { id, shopId: shop, isHidden: false },
+    where: { id, shopId: shop },
     data,
   });
   if (count === 0) return fail("khong-tim-thay");
@@ -357,13 +381,25 @@ export async function updateDish(
   return updateOwnDish(shopId, dishId, data, deps);
 }
 
-/** Ẩn món (không xóa): món mất khỏi danh sách, đơn cũ vẫn giữ nguyên. */
+/**
+ * Ẩn với khách (không xóa): khách không thấy, không đặt được; quán vẫn thấy
+ * món ở cuối danh sách. Đơn cũ vẫn giữ nguyên.
+ */
 export async function hideDish(
   shopId: string,
   dishId: string,
   deps?: DishDeps,
 ): Promise<DishResult> {
   return updateOwnDish(shopId, dishId, { isHidden: true }, deps);
+}
+
+/** Hiện lại món đã ẩn: khách thấy lại và đặt được. */
+export async function unhideDish(
+  shopId: string,
+  dishId: string,
+  deps?: DishDeps,
+): Promise<DishResult> {
+  return updateOwnDish(shopId, dishId, { isHidden: false }, deps);
 }
 
 /** Báo hết (false) / Làm đầy (true). */

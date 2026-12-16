@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { MealType, PrismaClient, Role } from "@prisma/client";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { getUploadDir, UPLOAD_NAME_PATTERN } from "../src/lib/upload";
@@ -94,6 +94,39 @@ async function expectNoHorizontalScroll(page: Page) {
     cw: document.documentElement.clientWidth,
   }));
   expect(sw).toBeLessThanOrEqual(cw);
+}
+
+/** Chạy axe-core (đã có trong node_modules) trên trang, trả về các lỗi a11y. */
+async function axeViolations(page: Page): Promise<Array<{ id: string; targets: string[] }>> {
+  const axePath = path.join(process.cwd(), "node_modules/axe-core/axe.min.js");
+  await page.addScriptTag({ path: axePath });
+  return page.evaluate(async () => {
+    const w = window as unknown as {
+      axe: { run: (ctx: Document) => Promise<{ violations: Array<{ id: string; nodes: Array<{ target: unknown[] }> }> }> };
+    };
+    const res = await w.axe.run(document);
+    return res.violations.map((v) => ({
+      id: v.id,
+      targets: v.nodes.map((n) => n.target.map(String).join(" ")),
+    }));
+  });
+}
+
+/** Thứ tự id suất trên màn Suất của quán. */
+async function sellerSetMealOrder(page: Page): Promise<string[]> {
+  return page
+    .getByRole("list", { name: "Danh sách suất mẫu" })
+    .locator(":scope > li[data-set-meal-id]")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-set-meal-id") ?? ""));
+}
+
+/** Mở trang quán phía khách trong phiên riêng (không đăng nhập). */
+async function openCustomerShop(browser: Browser, shopId: string): Promise<Page> {
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(`/quan/${shopId}`);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  return page;
 }
 
 async function expectTouchSize(el: Locator) {
@@ -279,19 +312,19 @@ test.describe("suất mẫu của quán (cần database)", () => {
     await expectNoHorizontalScroll(page);
     for (const el of [
       c.getByRole("link", { name: "Sửa" }),
-      c.getByRole("button", { name: "Ẩn suất" }),
+      c.getByRole("button", { name: "Ẩn với khách" }),
       page.getByRole("link", { name: "Tạo suất" }),
       page.getByRole("link", { name: "Món lẻ" }),
       page.getByRole("link", { name: "Suất mẫu" }),
     ]) {
       await expectTouchSize(el);
     }
-    // Card hàng ngang: ảnh 64px bên trái, nút Sửa / Ẩn suất cùng một hàng.
+    // Card hàng ngang: ảnh 64px bên trái, nút Sửa / Ẩn với khách cùng một hàng.
     const imgBox = await img.boundingBox();
     expect(Math.round(imgBox?.width ?? 0)).toBe(64);
     const [editBox, hideBox] = await Promise.all([
       c.getByRole("link", { name: "Sửa" }).boundingBox(),
-      c.getByRole("button", { name: "Ẩn suất" }).boundingBox(),
+      c.getByRole("button", { name: "Ẩn với khách" }).boundingBox(),
     ]);
     expect(Math.abs(editBox!.y - hideBox!.y)).toBeLessThanOrEqual(1);
     expect(editBox!.x).toBeLessThan(hideBox!.x);
@@ -362,17 +395,45 @@ test.describe("suất mẫu của quán (cần database)", () => {
     }
   });
 
-  test("ẩn suất không xóa bản ghi, đơn cũ không đổi", async ({ page }) => {
+  test("ẩn với khách: suất xuống cuối danh sách, có nhãn và nút Hiện lại; khách không thấy; hiện lại về chỗ cũ; đơn cũ không đổi; 360px, axe", async ({
+    page,
+    browser,
+  }) => {
+    // Suất đứng sau suất đã có đơn để kiểm tra thứ tự.
+    const later = await prisma!.setMeal.create({
+      data: {
+        shopId: sellerA.shopId,
+        name: `Suất sau ${tag}`,
+        priceVnd: 30000,
+        items: { create: [{ dishId: dishA1 }] },
+      },
+    });
     const orderBefore = await prisma!.order.findUniqueOrThrow({
       where: { id: orderId },
       include: { items: true },
     });
+
+    const khach = await openCustomerShop(browser, sellerA.shopId);
+    await expect(card(khach, orderedSetMealA)).toHaveAttribute("data-orderable", "true");
+
     await login(page, sellerA.username);
     await page.goto("/quan/mon/suat");
+    const orderBeforeHide = await sellerSetMealOrder(page);
+    expect(orderBeforeHide.indexOf(orderedSetMealA)).toBeLessThan(orderBeforeHide.indexOf(later.id));
+
     const c = card(page, orderedSetMealA);
-    await expect(c).toBeVisible();
-    await c.getByRole("button", { name: "Ẩn suất" }).click();
-    await expect(card(page, orderedSetMealA)).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Hiện lại" })).toHaveCount(0);
+    await c.getByRole("button", { name: "Ẩn với khách" }).click();
+
+    await expect(c.getByText("Đã ẩn – khách không thấy")).toBeVisible();
+    await expect(c).toHaveAttribute("data-hidden", "true");
+    await expect(c.getByRole("button", { name: "Hiện lại" })).toBeVisible();
+    await expect(c.getByRole("button", { name: "Ẩn với khách" })).toHaveCount(0);
+    const orderHidden = await sellerSetMealOrder(page);
+    expect(orderHidden.at(-1)).toBe(orderedSetMealA);
+    expect(orderHidden.filter((id) => id !== orderedSetMealA)).toEqual(
+      orderBeforeHide.filter((id) => id !== orderedSetMealA),
+    );
 
     const hidden = await prisma!.setMeal.findUniqueOrThrow({
       where: { id: orderedSetMealA },
@@ -387,8 +448,37 @@ test.describe("suất mẫu của quán (cần database)", () => {
     expect(orderAfter).toEqual(orderBefore);
     expect(orderAfter.items[0].setMealId).toBe(orderedSetMealA);
 
-    await page.goto(`/quan/mon/suat/${orderedSetMealA}/sua`);
-    await expect(page.getByRole("heading", { name: "Không tìm thấy suất" })).toBeVisible();
+    // 360px không cuộn ngang, nút ≥44px, thẻ mờ hơn, axe không lỗi.
+    expect(page.viewportSize()?.width).toBe(360);
+    await expectNoHorizontalScroll(page);
+    await expectTouchSize(c.getByRole("link", { name: "Sửa" }));
+    await expectTouchSize(c.getByRole("button", { name: "Hiện lại" }));
+    const bg = (l: Locator) => l.evaluate((n) => getComputedStyle(n).backgroundColor);
+    expect(await bg(c)).not.toBe(await bg(card(page, later.id)));
+    expect(await axeViolations(page)).toEqual([]);
+
+    // Khách không còn thấy suất.
+    await khach.reload();
+    await expect(khach.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(card(khach, orderedSetMealA)).toHaveCount(0);
+    await expect(card(khach, later.id)).toBeVisible();
+
+    // Suất đã ẩn vẫn mở trang sửa được.
+    await c.getByRole("link", { name: "Sửa" }).click();
+    await expect(page).toHaveURL(new RegExp(`/quan/mon/suat/${orderedSetMealA}/sua$`));
+    await expect(page.getByLabel("Tên suất")).toBeVisible();
+    await page.goto("/quan/mon/suat");
+
+    // Hiện lại: về vị trí cũ, khách thấy lại và đặt được.
+    await card(page, orderedSetMealA).getByRole("button", { name: "Hiện lại" }).click();
+    await expect(card(page, orderedSetMealA).getByRole("button", { name: "Ẩn với khách" })).toBeVisible();
+    await expect(card(page, orderedSetMealA).getByText("Đã ẩn – khách không thấy")).toHaveCount(0);
+    expect(await sellerSetMealOrder(page)).toEqual(orderBeforeHide);
+    expect((await prisma!.setMeal.findUniqueOrThrow({ where: { id: orderedSetMealA } })).isHidden).toBe(false);
+    await khach.reload();
+    await expect(card(khach, orderedSetMealA)).toHaveAttribute("data-orderable", "true");
+    await expect(card(khach, orderedSetMealA).getByRole("button", { name: "Thêm vào giỏ" })).toBeVisible();
+    await khach.context().close();
   });
 
   test("quán A không xem/sửa/ẩn suất quán B, không đưa món B vào suất, kể cả gọi thẳng server action", async ({
@@ -424,10 +514,50 @@ test.describe("suất mẫu của quán (cần database)", () => {
       expect(body).toContain(own.id);
       return route.continue({ postData: body.split(own.id).join(setMealB) });
     });
-    await card(page, own.id).getByRole("button", { name: "Ẩn suất" }).click();
+    await card(page, own.id).getByRole("button", { name: "Ẩn với khách" }).click();
     await expect(page).toHaveURL(/\/quan\/mon\/suat\?loi=khong-tim-thay$/);
     await expect(page.getByRole("main").getByRole("alert")).toHaveText("Không tìm thấy suất.");
     await page.unroute("**/quan/mon/suat");
+
+    // Gọi thẳng server action hiện lại: đổi id suất đã ẩn của A thành id suất đã ẩn của B.
+    const hiddenB = await prisma!.setMeal.create({
+      data: {
+        shopId: sellerB.shopId,
+        name: `Suất ẩn B ${tag}`,
+        priceVnd: TIER_B_ONLY,
+        isHidden: true,
+        items: {
+          create: [
+            {
+              dish: { create: { shopId: sellerB.shopId, name: `Món ẩn B ${tag}`, priceVnd: 10000 } },
+            },
+          ],
+        },
+      },
+    });
+    const hiddenOwn = await prisma!.setMeal.create({
+      data: {
+        shopId: sellerA.shopId,
+        name: `Suất ẩn mồi ${tag}`,
+        priceVnd: 30000,
+        isHidden: true,
+        items: { create: [{ dishId: dishA1 }] },
+      },
+    });
+    await page.goto("/quan/mon/suat");
+    await page.route("**/quan/mon/suat", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+      const body = req.postDataBuffer()?.toString("utf8") ?? "";
+      expect(body).toContain(hiddenOwn.id);
+      return route.continue({ postData: body.split(hiddenOwn.id).join(hiddenB.id) });
+    });
+    await card(page, hiddenOwn.id).getByRole("button", { name: "Hiện lại" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon\/suat\?loi=khong-tim-thay$/);
+    await page.unroute("**/quan/mon/suat");
+    expect((await prisma!.setMeal.findUniqueOrThrow({ where: { id: hiddenB.id } })).isHidden).toBe(true);
+    expect((await prisma!.setMeal.findUniqueOrThrow({ where: { id: hiddenOwn.id } })).isHidden).toBe(true);
+    await expect(card(page, hiddenB.id)).toHaveCount(0);
 
     // Gọi thẳng server action sửa: đổi id suất (bind) của A thành của B.
     await page.goto(`/quan/mon/suat/${own.id}/sua`);

@@ -403,13 +403,18 @@ describe("set-meals lib", () => {
     expect(state.items).toHaveLength(0);
   });
 
-  it("danh sách chỉ có suất đang hiện của đúng quán", async () => {
+  it("danh sách của quán có cả suất đã ẩn (xếp cuối), chỉ của đúng quán", async () => {
     const a = seedDish("shop_A");
     const b = seedDish("shop_B");
+    const hidden = await seedSetMeal("shop_A", [a.id], { isHidden: true });
     const mine = await seedSetMeal("shop_A", [a.id]);
-    await seedSetMeal("shop_A", [a.id], { isHidden: true });
+    const mine2 = await seedSetMeal("shop_A", [a.id]);
     await seedSetMeal("shop_B", [b.id]);
-    expect((await lib.listShopSetMeals("shop_A")).map((s) => s.id)).toEqual([mine.id]);
+    expect((await lib.listShopSetMeals("shop_A")).map((s) => s.id)).toEqual([
+      mine.id,
+      mine2.id,
+      hidden.id,
+    ]);
     expect(await lib.listShopSetMeals("")).toEqual([]);
   });
 
@@ -461,18 +466,30 @@ describe("set-meals lib", () => {
     }
   });
 
-  it("ẩn suất chỉ bật cờ, không xóa SetMeal/SetMealItem; suất ẩn không sửa được", async () => {
+  it("ẩn suất chỉ bật cờ, không xóa SetMeal/SetMealItem; suất ẩn vẫn sửa được, hiện lại được", async () => {
     const a = seedDish("shop_A");
     const sm = await seedSetMeal("shop_A", [a.id]);
     expect(await lib.hideSetMeal("shop_A", sm.id)).toEqual({ ok: true });
     expect(state.setMeals.find((s) => s.id === sm.id)?.isHidden).toBe(true);
     expect(state.items.filter((i) => i.setMealId === sm.id)).toHaveLength(1);
-    expect(await lib.getShopSetMeal("shop_A", sm.id)).toBeNull();
-    expect(await lib.updateSetMeal("shop_A", sm.id, { name: "X", price: "1000", dishIds: [a.id] })).toMatchObject({
-      ok: false,
-      code: "khong-tim-thay",
-    });
-    expect(await lib.hideSetMeal("shop_A", sm.id)).toMatchObject({ ok: false });
+    expect(await lib.getShopSetMeal("shop_A", sm.id)).toMatchObject({ id: sm.id, isHidden: true });
+    expect(
+      await lib.updateSetMeal("shop_A", sm.id, { name: "Đổi tên", price: "50000", dishIds: [a.id] }),
+    ).toMatchObject({ ok: true, setMeal: { name: "Đổi tên", isHidden: true } });
+    // Ẩn lại lần nữa không lỗi (bấm hai lần).
+    expect(await lib.hideSetMeal("shop_A", sm.id)).toEqual({ ok: true });
+
+    expect(await lib.unhideSetMeal("shop_A", sm.id)).toEqual({ ok: true });
+    expect(state.setMeals.find((s) => s.id === sm.id)?.isHidden).toBe(false);
+  });
+
+  it("quán A không hiện lại được suất đã ẩn của quán B", async () => {
+    const b = seedDish("shop_B");
+    const smB = await seedSetMeal("shop_B", [b.id], { isHidden: true });
+    const before = structuredClone(state);
+    expect(await lib.unhideSetMeal("shop_A", smB.id)).toMatchObject({ ok: false, code: "khong-tim-thay" });
+    expect(await lib.unhideSetMeal("shop_A", "")).toMatchObject({ ok: false, code: "khong-tim-thay" });
+    expect(state).toEqual(before);
   });
 
   it("module không có hàm xóa cứng suất", () => {
@@ -669,6 +686,29 @@ describe("server actions suất mẫu", () => {
     expect(state).toEqual(before);
   });
 
+  it("gọi thẳng unhideSetMealAction với id suất đã ẩn của quán B → từ chối, B vẫn ẩn", async () => {
+    const b = seedDish("shop_B");
+    const smB = await seedSetMeal("shop_B", [b.id], { isHidden: true });
+    const before = structuredClone(state);
+    await expect(actions.unhideSetMealAction(form({ setMealId: smB.id }))).rejects.toThrow(
+      "REDIRECT:/quan/mon/suat?loi=khong-tim-thay",
+    );
+    expect(state).toEqual(before);
+  });
+
+  it("hideSetMealAction / unhideSetMealAction ẩn rồi hiện lại suất của chính quán", async () => {
+    const a = seedDish("shop_A");
+    const sm = await seedSetMeal("shop_A", [a.id]);
+    await expect(actions.hideSetMealAction(form({ setMealId: sm.id }))).rejects.toThrow(
+      /^REDIRECT:\/quan\/mon\/suat$/,
+    );
+    expect(state.setMeals[0].isHidden).toBe(true);
+    await expect(actions.unhideSetMealAction(form({ setMealId: sm.id }))).rejects.toThrow(
+      /^REDIRECT:\/quan\/mon\/suat$/,
+    );
+    expect(state.setMeals[0].isHidden).toBe(false);
+  });
+
   it("updateSetMealAction với id rỗng/không phải chuỗi → không tìm thấy", async () => {
     const a = seedDish("shop_A");
     for (const badId of ["", "  ", null, undefined, 1, {}]) {
@@ -694,6 +734,7 @@ describe("server actions suất mẫu", () => {
   it("chưa đăng nhập → chuyển về /dang-nhap", async () => {
     sessionShopId = null;
     await expect(actions.hideSetMealAction(form({ setMealId: "x" }))).rejects.toThrow("REDIRECT:/dang-nhap");
+    await expect(actions.unhideSetMealAction(form({ setMealId: "x" }))).rejects.toThrow("REDIRECT:/dang-nhap");
     await expect(
       actions.createSetMealAction(emptyState, form({ name: "X", price: "1", dishIds: ["d"] })),
     ).rejects.toThrow("REDIRECT:/dang-nhap");

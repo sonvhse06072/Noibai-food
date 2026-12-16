@@ -72,7 +72,7 @@ test.describe("layout /quan (cần database)", () => {
     const buttons = [
       dishCard.getByRole("button", { name: "Báo hết" }),
       dishCard.getByRole("link", { name: "Sửa" }),
-      dishCard.getByRole("button", { name: "Ẩn món" }),
+      dishCard.getByRole("button", { name: "Ẩn với khách" }),
     ];
     const boxes = await Promise.all(buttons.map((el) => el.boundingBox()));
     for (const box of boxes) {

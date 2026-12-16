@@ -226,6 +226,53 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
 
   const deps = () => ({ now: () => now });
 
+  it("25 người cùng một số: lần lượt và song song (5 một lúc) đều gộp vào một đơn", async () => {
+    const phone = newPhone();
+    const one = (i: number) =>
+      placeOrder(
+        input(phone, { customerName: `Người ${i}`, lines: [{ setMealId: ids.set, quantity: 1 + (i % 2) }] }),
+        { ...deps(), takeIpSlot: () => true },
+      );
+    for (let i = 0; i < 10; i++) expect(await one(i)).toMatchObject({ ok: true });
+    for (let i = 10; i < 25; i += 5) {
+      const rs = await Promise.all([0, 1, 2, 3, 4].map((k) => one(i + k)));
+      expect(rs.every((r) => r.ok)).toBe(true);
+    }
+    const orders = await prisma.order.findMany({ where: { phoneNormalized: phone }, include: { items: true } });
+    expect(orders).toHaveLength(1);
+    const total = orders[0].items.reduce((s, it) => s + it.quantity, 0);
+    expect(total).toBeLessThanOrEqual(50);
+    expect(orders[0].items).toHaveLength(25);
+  });
+
+  it("gửi lại cùng clientRequestId không lấy lượt IP", async () => {
+    const phone = newPhone();
+    const id = `req-${tag}-limit`;
+    expect(await placeOrder(input(phone, { clientRequestId: id }), deps())).toMatchObject({ ok: true });
+    let taken = 0;
+    const again = await placeOrder(input(phone, { clientRequestId: id }), {
+      ...deps(),
+      takeIpSlot: () => (taken++, false),
+    });
+    expect(again).toMatchObject({ ok: true, replayed: true });
+    expect(taken).toBe(0);
+  });
+
+  it("số có 20 đơn riêng trong bữa: đơn mới bị từ chối, gộp vào đơn đang mở vẫn được", async () => {
+    const phone = newPhone();
+    for (let i = 0; i < 20; i++) {
+      const r = await placeOrder(input(phone, { customerName: `K${i}` }), deps());
+      if (!r.ok) throw new Error(r.code);
+      await prisma.order.update({ where: { id: r.orderId }, data: { status: "READY" } });
+    }
+    const blocked = await placeOrder(input(phone), deps());
+    expect(blocked).toMatchObject({ ok: false, code: "PHONE_ORDER_LIMIT" });
+    expect(await prisma.order.count({ where: { phoneNormalized: phone } })).toBe(20);
+    const last = await prisma.order.findFirstOrThrow({ where: { phoneNormalized: phone } });
+    await prisma.order.update({ where: { id: last.id }, data: { status: "NEW" } });
+    expect(await placeOrder(input(phone), deps())).toMatchObject({ ok: true, merged: true });
+  });
+
   it("hai lần đặt cùng số gửi song song chỉ tạo một đơn", async () => {
     const phone = newPhone();
     const results = await Promise.all([
@@ -652,6 +699,7 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
               await hooks.afterFindFirst?.();
               return r;
             }) as typeof tx.order.findFirst,
+            count: tx.order.count.bind(tx.order),
             create: tx.order.create.bind(tx.order),
             updateMany: tx.order.updateMany.bind(tx.order),
             findUniqueOrThrow: tx.order.findUniqueOrThrow.bind(tx.order),

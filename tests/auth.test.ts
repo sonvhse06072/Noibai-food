@@ -12,6 +12,7 @@ import {
 import { AuthError, requireAdmin, requireSeller, requireSession } from "@/lib/auth/guards";
 import { authenticate, normalizeUsername, type LoginDb } from "@/lib/auth/login";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import {
   LOCKOUT_MS,
   LOGIN_ATTEMPT_RETENTION_MS,
@@ -420,7 +421,8 @@ describe("guards", () => {
   });
 });
 
-describe("failed-login limits", () => {
+// Many logins with real bcrypt (cost 4 + dummy hash): allow more than the 5 s default.
+describe("failed-login limits", { timeout: 30_000 }, () => {
   let fake: ReturnType<typeof createFakeDb>;
   let c: ReturnType<typeof clock>;
   const PASSWORD = "mat-khau-dung";
@@ -455,6 +457,11 @@ describe("failed-login limits", () => {
       user: "user:ban1",
     });
     expect(loginKeys("a|b", "c").pair).not.toBe(loginKeys("a", "b|c").pair);
+    expect(loginKeys("Ban1", DIRECT_CLIENT_KEY)).toEqual({
+      ip: null,
+      pair: "pair:ban1|direct",
+      user: "user:ban1",
+    });
     const long = loginKeys("x".repeat(10_000), "y".repeat(10_000));
     expect(long.pair.length).toBeLessThan(300);
   });
@@ -530,6 +537,40 @@ describe("failed-login limits", () => {
     expect(await login("ban1", PASSWORD, "198.51.100.9")).toMatchObject({ ok: true });
     c.advance(LOGIN_LIMITS.ip.windowMs);
     expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
+  });
+
+  it("unknown address (direct): no shared ip limit, pair and user limits still apply", async () => {
+    fake.addAccount({ username: "admin", passwordHash, role: "ADMIN" });
+    for (let i = 0; i < 25; i++) {
+      expect(await login(`ten-${i}`, "sai", DIRECT_CLIENT_KEY)).toEqual({
+        ok: false,
+        reason: "invalid_credentials",
+      });
+    }
+    expect(fake.attempts.some((r) => r.identifier.startsWith("ip:"))).toBe(false);
+    expect(await login("admin", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({
+      ok: true,
+      user: { role: "ADMIN" },
+    });
+
+    // pair (username + "direct"): blocked after 5 failures, even with the right password.
+    for (let i = 0; i < 4; i++) {
+      expect(await login("ban1", "sai", DIRECT_CLIENT_KEY)).toEqual({
+        ok: false,
+        reason: "invalid_credentials",
+      });
+    }
+    expect(await login("ban1", "sai", DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    expect(row("pair:ban1|direct")?.failedCount).toBe(5);
+
+    // user: 30 failures over any addresses block "direct" too.
+    for (let i = 0; i < 25; i++) await login("ban1", "sai", `10.1.${Math.floor(i / 5)}.${i % 5}`);
+    expect(row("user:ban1")?.failedCount).toBe(30);
+    c.advance(LOCKOUT_MS); // pair window over, user window (15') still open
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    c.advance(LOGIN_LIMITS.user.windowMs);
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ ok: true });
   });
 
   it("a username is blocked for every address after 30 failures", async () => {

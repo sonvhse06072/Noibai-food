@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { db as defaultDb } from "@/lib/db";
 import { normalizeUsername } from "./username";
 
@@ -11,6 +12,11 @@ export { normalizeUsername };
  * - `pair:<user>|<ip>`   — failures for one username from one address;
  * - `user:<user>`        — failures for one username from any address. Its
  *   threshold is high so outsiders cannot keep a real account (admin) locked.
+ *
+ * When the address is unknown (clientIp() returned DIRECT_CLIENT_KEY, i.e.
+ * TRUSTED_PROXY_HOPS=0) every visitor shares that key, so there is no `ip:`
+ * key at all: otherwise 20 failures by anyone would lock out everybody. The
+ * `pair:` (username + "direct") and `user:` keys still apply.
  *
  * A key counts failures in a fixed window: the first failure opens the window
  * and stores its end in `lockedUntil`; once `failedCount` reaches `max` the key
@@ -62,7 +68,8 @@ function keyPart(value: string): string {
 }
 
 export interface LoginKeys {
-  ip: string;
+  /** null when the address is unknown (DIRECT_CLIENT_KEY): no per-address limit. */
+  ip: string | null;
   pair: string;
   user: string;
 }
@@ -70,7 +77,8 @@ export interface LoginKeys {
 export function loginKeys(username: string, ip: string): LoginKeys {
   const user = keyPart(loginIdentifier(username));
   const addr = keyPart(ip);
-  return { ip: `ip:${addr}`, pair: `pair:${user}|${addr}`, user: `user:${user}` };
+  const ipKey = ip === DIRECT_CLIENT_KEY ? null : `ip:${addr}`;
+  return { ip: ipKey, pair: `pair:${user}|${addr}`, user: `user:${user}` };
 }
 
 /** Prisma filter for every LoginAttempt row of a username (all addresses). */
@@ -198,12 +206,14 @@ export async function reserveLoginAttempt(
   const taken: string[] = [];
   let fullUntil: Date | null = null;
   for (const kind of RESERVE_ORDER) {
-    const res = await reserveKey(db, keys[kind], kind, current);
+    const identifier = keys[kind];
+    if (identifier === null) continue;
+    const res = await reserveKey(db, identifier, kind, current);
     if (!res.ok) {
       for (const identifier of taken) await releaseKey(db, identifier, current);
       return blocked(res.resetsAt, current) as Extract<LoginGate, { allowed: false }>;
     }
-    taken.push(keys[kind]);
+    taken.push(identifier);
     if (res.full && (fullUntil === null || res.resetsAt > fullUntil)) fullUntil = res.resetsAt;
   }
   return { allowed: true, reservation: { keys, fullUntil } };
@@ -230,7 +240,7 @@ export async function releaseLoginAttempt(
   const current = now();
   await db.loginAttempt.deleteMany({ where: { identifier: reservation.keys.pair } });
   await releaseKey(db, reservation.keys.user, current);
-  await releaseKey(db, reservation.keys.ip, current);
+  if (reservation.keys.ip) await releaseKey(db, reservation.keys.ip, current);
 }
 
 /** Deletes LoginAttempt rows untouched for more than a day (run during logins, no cron). */

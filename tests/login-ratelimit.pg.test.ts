@@ -24,12 +24,14 @@ vi.mock("@/lib/auth/password", async (importOriginal) => {
 import { authenticate, type LoginResult } from "@/lib/auth/login";
 import { hashPassword } from "@/lib/auth/password";
 import { LOGIN_ATTEMPT_RETENTION_MS, loginKeys } from "@/lib/auth/ratelimit";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
-describe.skipIf(!hasDb)("giới hạn đăng nhập trên Postgres thật", () => {
+// Mỗi lượt sai chạy bcrypt thật (kể cả hash giả), nên vài chục lượt vượt 5 s mặc định.
+describe.skipIf(!hasDb)("giới hạn đăng nhập trên Postgres thật", { timeout: 60_000 }, () => {
   const tag = randomBytes(4).toString("hex");
   const PASSWORD = "mat-khau-dung-pg";
   const admin = `rl-admin-${tag}`;
@@ -114,7 +116,7 @@ describe.skipIf(!hasDb)("giới hạn đăng nhập trên Postgres thật", () =
     expect(results.slice(19).every(isLimited)).toBe(true);
     expect(compares.count).toBe(20);
     const ip = await prisma.loginAttempt.findUnique({
-      where: { identifier: loginKeys("x", attackerIp).ip },
+      where: { identifier: loginKeys("x", attackerIp).ip! },
     });
     expect(ip?.failedCount).toBe(20);
     // Kể cả tài khoản có thật với mật khẩu đúng.
@@ -128,6 +130,47 @@ describe.skipIf(!hasDb)("giới hạn đăng nhập trên Postgres thật", () =
       Array.from({ length: 40 }, (_, i) => authenticate(`ss-${tag}-${i}`, "sai", attackerIp)),
     );
     expect(compares.count).toBeLessThanOrEqual(20);
+  });
+
+  it("IP không xác định (direct): 25 lần sai nhiều tên không chặn admin; pair và user vẫn chặn", async () => {
+    // Tên cũng chứa tag để cleanup() xóa được khóa pair:/user: của lần chạy này.
+    const results: LoginResult[] = [];
+    for (let i = 0; i < 25; i++) {
+      results.push(await authenticate(`direct-${tag}-${i}`, "sai", DIRECT_CLIENT_KEY));
+    }
+    expect(results.every(isInvalid)).toBe(true);
+    expect(
+      await prisma.loginAttempt.count({ where: { identifier: { startsWith: "ip:direct" } } }),
+    ).toBe(0);
+    expect(await authenticate(admin, PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({
+      ok: true,
+      user: { username: admin, role: "ADMIN" },
+    });
+
+    // pair (admin + "direct"): song song 20 lần sai chỉ so tối đa 5 lần, rồi chặn cả mật khẩu đúng.
+    compares.count = 0;
+    await Promise.all(
+      Array.from({ length: 20 }, () => authenticate(admin, "sai", DIRECT_CLIENT_KEY)),
+    );
+    expect(compares.count).toBeLessThanOrEqual(5);
+    expect(await authenticate(admin, PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({
+      reason: "rate_limited",
+    });
+
+    // user: đủ 30 lần sai từ nhiều IP thì "direct" cũng bị chặn với tên đó.
+    const victim = `direct-${tag}-victim`;
+    for (let i = 0; i < 30; i++) {
+      await authenticate(victim, "sai", `10.${i}.${tag}`);
+    }
+    const user = await prisma.loginAttempt.findUnique({
+      where: { identifier: loginKeys(victim, DIRECT_CLIENT_KEY).user },
+    });
+    expect(user?.failedCount).toBe(30);
+    compares.count = 0;
+    expect(await authenticate(victim, "sai", DIRECT_CLIENT_KEY)).toMatchObject({
+      reason: "rate_limited",
+    });
+    expect(compares.count).toBe(0);
   });
 
   it("bản tin lỗi giống nhau cho tên có và không tồn tại", async () => {

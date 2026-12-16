@@ -31,15 +31,6 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
     env: process.env,
   });
 
-  // Every e2e request shares one client key ("direct"), so failed logins from
-  // earlier runs would add up on the per-address login limit (20 / 15 min).
-  const prisma = new PrismaClient();
-  try {
-    await prisma.loginAttempt.deleteMany({ where: { identifier: { startsWith: "ip:" } } });
-  } finally {
-    await prisma.$disconnect();
-  }
-
   const baseURL = config.projects[0]?.use.baseURL;
   if (baseURL) await warmUpRoutes(baseURL);
 }

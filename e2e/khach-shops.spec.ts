@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import path from "node:path";
 import { MealType, OrderStatus, PrismaClient } from "@prisma/client";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { countSoldLast7Days, soldWindowStart } from "../src/lib/khach/shops";
@@ -31,6 +32,7 @@ function requirePrisma(): PrismaClient {
 const ids = {
   shopOpen: "",
   shopLocked: "",
+  shopNoPhone: "",
   deliveryPoint: "",
   shopMeal: "",
   dishOk: "",
@@ -55,6 +57,22 @@ async function expectTouchSize(el: Locator) {
   const box = await el.boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+}
+
+/** Chạy axe-core (đã có trong node_modules) trên trang, trả về các lỗi a11y. */
+async function axeViolations(page: Page): Promise<Array<{ id: string; targets: string[] }>> {
+  const axePath = path.join(process.cwd(), "node_modules/axe-core/axe.min.js");
+  await page.addScriptTag({ path: axePath });
+  return page.evaluate(async () => {
+    const w = window as unknown as {
+      axe: { run: (ctx: Document) => Promise<{ violations: Array<{ id: string; nodes: Array<{ target: unknown[] }> }> }> };
+    };
+    const res = await w.axe.run(document);
+    return res.violations.map((v) => ({
+      id: v.id,
+      targets: v.nodes.map((n) => n.target.map(String).join(" ")),
+    }));
+  });
 }
 
 async function opacity(el: Locator): Promise<number> {
@@ -83,6 +101,11 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     ids.shopLocked = (
       await db.shop.create({
         data: { slug: `e2e-kh-x-${tag}`, name: `Quán khóa ${tag}`, isLocked: true },
+      })
+    ).id;
+    ids.shopNoPhone = (
+      await db.shop.create({
+        data: { slug: `e2e-kh-n-${tag}`, name: `Quán không số ${tag}`, saleMode: "ITEM" },
       })
     ).id;
     ids.deliveryPoint = (await db.deliveryPoint.create({ data: { name: `Điểm e2e-kh ${tag}` } })).id;
@@ -167,7 +190,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     await prisma.order.deleteMany({ where: { shopId: { in: [ids.shopOpen, ids.shopLocked] } } });
     await prisma.shopMeal.deleteMany({ where: { id: ids.shopMeal } });
     await prisma.deliveryPoint.deleteMany({ where: { id: ids.deliveryPoint } });
-    await prisma.shop.deleteMany({ where: { id: { in: [ids.shopOpen, ids.shopLocked] } } });
+    await prisma.shop.deleteMany({ where: { id: { in: [ids.shopOpen, ids.shopLocked, ids.shopNoPhone] } } });
     await prisma.dishCategory.deleteMany({ where: { nameKey: { endsWith: tag } } });
     await prisma.$disconnect();
   });
@@ -179,9 +202,10 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     const item = page.locator(`li[data-shop-id="${ids.shopOpen}"]`);
     await expect(item.getByRole("heading", { name: `Quán khách A ${tag}` })).toBeVisible();
     await expect(item.getByTestId("shop-address")).toHaveText(`12 Phố Test ${tag}`);
-    const tel = item.getByTestId("shop-phone");
-    await expect(tel).toHaveAttribute("href", "tel:0901234567");
-    await expectTouchSize(tel);
+    // Số điện thoại quán chỉ hiện ở trang chi tiết quán, không ở trang chủ.
+    await expect(page.getByTestId("shop-phone")).toHaveCount(0);
+    await expect(page.locator('a[href^="tel:"]')).toHaveCount(0);
+    await expect(page.getByText("0901 234 567")).toHaveCount(0);
     await expect(item.getByTestId("shop-category")).toHaveText([`Bún ${tag}`, `Cơm ${tag}`]);
     // 3 (đúng mốc 00:00 VN) + 2 (hôm nay); bỏ đơn hủy và đơn trước mốc.
     await expect(item.getByTestId("sold-7d")).toHaveText("Đã bán 5 suất / 7 ngày");
@@ -192,6 +216,7 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
 
     expect(page.viewportSize()?.width).toBe(360);
     await expectNoHorizontalScroll(page);
+    expect(await axeViolations(page)).toEqual([]);
     const shopLink = item.locator(`a[href="/quan/${ids.shopOpen}"]`);
     await expectTouchSize(shopLink);
 
@@ -262,6 +287,33 @@ test.describe("trang khách: danh sách quán và menu (cần database)", () => 
     await expectNoHorizontalScroll(page);
     await expectTouchSize(page.getByRole("link", { name: "← Tất cả quán" }));
     await expectTouchSize(page.getByRole("link", { name: "Nội Bài Food" }));
+  });
+
+  test("trang quán: nút gọi số quán dưới tên quán; quán không có số thì không có nút; 360px, axe", async ({
+    page,
+  }) => {
+    await page.goto(`/quan/${ids.shopOpen}`);
+    const header = page.locator("header", { has: page.getByRole("heading", { level: 1 }) });
+    const tel = header.getByTestId("shop-phone");
+    await expect(tel).toHaveCount(1);
+    await expect(tel).toHaveAttribute("href", "tel:0901234567");
+    await expect(tel).toHaveText("Gọi 0901 234 567");
+    await expectTouchSize(tel);
+    // Nằm dưới tên quán.
+    const h1Box = await header.getByRole("heading", { level: 1 }).boundingBox();
+    const telBox = await tel.boundingBox();
+    expect(telBox!.y).toBeGreaterThanOrEqual(h1Box!.y + h1Box!.height - 1);
+    await expect(page.locator('a[href^="tel:"]')).toHaveCount(1);
+    expect(page.viewportSize()?.width).toBe(360);
+    await expectNoHorizontalScroll(page);
+    expect(await axeViolations(page)).toEqual([]);
+
+    await page.goto(`/quan/${ids.shopNoPhone}`);
+    await expect(page.getByRole("heading", { level: 1, name: `Quán không số ${tag}` })).toBeVisible();
+    await expect(page.getByTestId("shop-phone")).toHaveCount(0);
+    await expect(page.locator('a[href^="tel:"]')).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    expect(await axeViolations(page)).toEqual([]);
   });
 
   test("quán khóa và id không tồn tại hiện 'Không tìm thấy quán'", async ({ page }) => {

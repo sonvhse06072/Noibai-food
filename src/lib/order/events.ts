@@ -1,13 +1,20 @@
 /**
  * Bus sự kiện trong process, theo shopId. Route SSE `/api/quan/events` đăng ký
- * nghe đúng shop của session; `placeOrder` phát sự kiện sau khi commit.
+ * nghe đúng shop của session; `placeOrder`, `amendOrder`/hủy đơn và
+ * `advanceOrderStatus` phát sự kiện sau khi commit.
  *
  * Bus nằm trên `globalThis` để mọi bundle của Next.js (route handler, server
  * action) trong cùng process dùng chung một bản. Chỉ đúng khi chạy một process;
  * khi mở rộng nhiều process cần thay bằng Postgres LISTEN/NOTIFY hoặc tương tự.
  */
 
-export type ShopEventType = "ORDER_NEW" | "ORDER_MERGED" | "ORDER_AMENDED" | "ORDER_CANCELLED";
+export type ShopEventType =
+  | "ORDER_NEW"
+  | "ORDER_MERGED"
+  | "ORDER_AMENDED"
+  | "ORDER_CANCELLED"
+  /** Quán đổi trạng thái đơn: máy khác của cùng quán tải lại, không kêu chuông. */
+  | "ORDER_STATUS";
 
 export interface ShopEvent {
   type: ShopEventType;

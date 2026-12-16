@@ -61,6 +61,25 @@
   - `0` (mặc định khi chạy trực tiếp/local): bỏ qua hoàn toàn `X-Forwarded-For` và `X-Real-IP`, dùng một khóa cố định (`direct`) cho giới hạn lượt theo IP để tránh bị giả mạo header.
   - `1` (môi trường production đứng sau 1 reverse proxy như Nginx/Caddy): lấy phần tử ở vị trí thứ `1` tính từ bên phải của `X-Forwarded-For` (địa chỉ mà proxy tin cậy cuối cùng nhận được). Nếu đi qua `N` proxy tin cậy, đặt `TRUSTED_PROXY_HOPS=N`.
 
+## Sao lưu và khôi phục
+
+Mỗi bản sao lưu là một cặp tệp cùng mốc thời gian trong thư mục `backups/` (không commit): `noibai-YYYYMMDD-HHMMSS.dump` (`pg_dump -Fc`) và `noibai-YYYYMMDD-HHMMSS-anh.tar.gz` (thư mục ảnh). Mặc định giữ 7 bản gần nhất, bản cũ hơn bị xóa.
+
+- Linux/macOS (cần `pg_dump`, `pg_restore`, `psql` trên máy; đọc `DATABASE_URL`, `UPLOAD_DIR` từ biến môi trường hoặc `.env`):
+  ```bash
+  scripts/sao-luu.sh --giu 7
+  scripts/khoi-phuc.sh                    # bản mới nhất, hỏi xác nhận KHOIPHUC
+  scripts/khoi-phuc.sh 20261216-213000    # một bản cụ thể
+  ```
+  Biến tùy chọn: `SAO_LUU_DIR` (thư mục sao lưu), `SAO_LUU_GIU` (số bản giữ). Xem đầu tệp `scripts/sao-luu-chung.sh`.
+- Windows (Docker Desktop, ứng dụng đang chạy; dùng `pg_dump`/`pg_restore` trong container `postgres`):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\windows\sao-luu.ps1 -Giu 7
+  powershell -ExecutionPolicy Bypass -File scripts\windows\khoi-phuc.ps1
+  ```
+
+Khôi phục **ghi đè** toàn bộ dữ liệu và ảnh hiện có. `pg_restore` phải cùng hoặc mới hơn bản `pg_dump` đã tạo tệp `.dump`.
+
 ## Tài liệu chạy thử
 
 - [docs/chay-thu-windows.md](docs/chay-thu-windows.md): chạy bản demo trên Windows bằng Docker Desktop.

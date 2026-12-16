@@ -32,3 +32,6 @@ npm-debug.log*
 
 # Uploaded images (stored in the uploads volume)
 /uploads/
+
+# Local backups (scripts/sao-luu.sh, scripts/windows/sao-luu.ps1)
+/backups/

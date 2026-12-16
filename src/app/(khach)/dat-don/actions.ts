@@ -2,6 +2,8 @@
 
 import { headers } from "next/headers";
 import { clientIp } from "@/lib/client-ip";
+import type { RepriceResult } from "@/lib/khach/cart";
+import { checkCartPrices } from "@/lib/khach/cart-prices";
 import {
   PLACE_ORDER_GENERIC_ERROR,
   unavailableItemsMessage,
@@ -21,6 +23,28 @@ export async function suggestPhonesAction(prefix: string): Promise<SuggestResult
   } catch (err) {
     console.error("suggestPhonesAction failed", err);
     return { ok: true, suggestions: [] };
+  }
+}
+
+export type CheckCartPricesResult =
+  | ({ ok: true } & RepriceResult)
+  | { ok: false; message: string };
+
+/**
+ * Tính lại giá giỏ theo DB trước khi hiện màn xác nhận (chỉ đọc, không ghi gì).
+ * Đây chỉ là bước hiển thị: khi đặt đơn, `placeOrder` vẫn tính lại giá từ DB.
+ */
+export async function checkCartPricesAction(
+  shopId: string,
+  cart: unknown,
+): Promise<CheckCartPricesResult> {
+  try {
+    const result = await checkCartPrices(String(shopId ?? ""), cart);
+    if (!result) return { ok: false, message: "Không tìm thấy quán." };
+    return { ok: true, ...result };
+  } catch (err) {
+    console.error("checkCartPricesAction failed", err);
+    return { ok: false, message: "Chưa kiểm được giá mới nhất. Vui lòng thử lại." };
   }
 }
 

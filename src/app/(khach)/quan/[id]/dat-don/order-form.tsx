@@ -10,6 +10,8 @@ import {
   emptyCart,
   lineKey,
   lineTotalVnd,
+  removedLineMessage,
+  type CartLineCheck,
   type CartSaleMode,
 } from "@/lib/khach/cart";
 import {
@@ -21,7 +23,11 @@ import {
 import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
 import { normalizePhone, validatePhone } from "@/lib/phone";
 import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
-import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions";
+import {
+  checkCartPricesAction,
+  placeOrderAction,
+  suggestPhonesAction,
+} from "../../../dat-don/actions";
 import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
 
@@ -82,6 +88,10 @@ export function OrderForm({
   const [failure, setFailure] = useState<Failure | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  /** Kết quả tính lại giá theo DB ở lần bấm "Tiếp tục" gần nhất. */
+  const [priceChecks, setPriceChecks] = useState<CartLineCheck[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const inFlight = useRef(false);
   /** Khóa của lần bấm "Đặt đơn" chưa thành công, kèm dữ liệu đã gửi (để thử lại giữ khóa). */
   const pendingRequest = useRef<{ id: string; fingerprint: string } | null>(null);
@@ -151,7 +161,7 @@ export function OrderForm({
     }
   }
 
-  function goConfirm(event: React.FormEvent) {
+  async function goConfirm(event: React.FormEvent) {
     event.preventDefault();
     const next: FieldErrors = {};
     const p = validatePhone(phone);
@@ -173,7 +183,27 @@ export function OrderForm({
     setSuggestions([]);
     setSuggestNote(null);
     setFailure(null);
-    setStep("confirm");
+    setCheckError(null);
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setChecking(true);
+    try {
+      // Màn xác nhận hiện giá server tính theo DB; dòng đổi giá được cập nhật vào
+      // giỏ, dòng hết/ẩn/mất giá bị bỏ. Server vẫn tính lại giá khi đặt đơn.
+      const result = await checkCartPricesAction(shopId, cart);
+      if (!result.ok) {
+        setCheckError(result.message);
+        return;
+      }
+      if (result.changed) update(() => result.cart);
+      setPriceChecks(result.lines);
+      if (result.cart.lines.length > 0) setStep("confirm");
+    } catch {
+      setCheckError("Chưa kiểm được giá mới nhất. Vui lòng thử lại.");
+    } finally {
+      inFlight.current = false;
+      setChecking(false);
+    }
   }
 
   async function submit() {
@@ -250,10 +280,43 @@ export function OrderForm({
     );
   }
 
+  const priceChanged = new Map(
+    priceChecks.flatMap((c) => (c.status === "PRICE_CHANGED" ? [[c.key, c] as const] : [])),
+  );
+  const removed = priceChecks.filter((c) => c.status === "REMOVED");
+  const removedNotice =
+    removed.length > 0 ? (
+      <div
+        role="alert"
+        data-testid="order-removed"
+        className="min-w-0 space-y-1 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-800"
+      >
+        <p className="font-semibold">Đã bỏ khỏi giỏ vì không đặt được:</p>
+        <ul className="list-disc pl-5">
+          {removed.map((c) => (
+            <li key={c.key} className="break-words">
+              {c.name}: {removedLineMessage(c.reason)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+  const priceNotice =
+    priceChanged.size > 0 ? (
+      <p
+        role="status"
+        data-testid="order-price-updated"
+        className="rounded-xl border border-amber-400 bg-amber-100 p-3 text-sm font-semibold text-amber-900"
+      >
+        Giá đã cập nhật theo giá mới của quán. Vui lòng xem lại tổng tiền.
+      </p>
+    ) : null;
+
   if (cart.lines.length === 0) {
     return (
       <section data-testid="order-empty" className="space-y-3">
         {cleared ? <CartClearedNotice /> : null}
+        {removedNotice}
         <p className="text-base text-stone-700">
           Giỏ đang trống. Hãy chọn {unit} trước khi đặt đơn.
         </p>
@@ -300,6 +363,15 @@ export function OrderForm({
                   {cartLineName(line)} × {line.quantity}
                 </>
               )}
+              {priceChanged.has(lineKey(line)) ? (
+                <span data-testid="order-line-price-updated" className="block text-xs font-semibold text-amber-800">
+                  Giá đã cập nhật (trước:{" "}
+                  <span className="whitespace-nowrap">
+                    {formatPriceVnd(priceChanged.get(lineKey(line))!.oldUnitPriceVnd)}
+                  </span>
+                  )
+                </span>
+              ) : null}
               {line.note ? (
                 <span data-testid="order-line-note" className="block text-xs text-stone-600">
                   Ghi chú: {line.note}
@@ -328,6 +400,8 @@ export function OrderForm({
       <div className="space-y-4" data-testid="order-confirm">
         {closedNotice}
         <h2 className="text-lg font-bold text-stone-900">Xác nhận đơn</h2>
+        {removedNotice}
+        {priceNotice}
         {summary}
         <dl className="min-w-0 space-y-1 rounded-2xl border border-stone-200 bg-white p-3 text-sm">
           <div className="flex min-w-0 gap-2">
@@ -496,8 +570,13 @@ export function OrderForm({
         ) : null}
       </div>
 
-      <button type="submit" className={primaryBtn} disabled={!isAcceptingOrders}>
-        Tiếp tục
+      {checkError ? (
+        <p role="alert" data-testid="order-check-error" className="text-sm text-red-700">
+          {checkError}
+        </p>
+      ) : null}
+      <button type="submit" className={primaryBtn} disabled={!isAcceptingOrders || checking}>
+        {checking ? "Đang kiểm giá…" : "Tiếp tục"}
       </button>
     </form>
   );

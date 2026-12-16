@@ -633,6 +633,64 @@ test.describe("khách đặt đơn (cần database)", () => {
     expect(order?.items.find((i) => i.setMealId === ids.setB)?.note ?? null).toBeNull();
   });
 
+  test("màn xác nhận lấy giá từ server: giỏ 35.000 đ, quán đổi 40.000 đ thì hiện 40.000 đ kèm 'Giá đã cập nhật'; món hết bị bỏ; tổng sau khi đặt bằng tổng xác nhận; 360px", async ({
+    page,
+  }) => {
+    const db = prisma!;
+    const phone = newPhone();
+    const setName = `Suất đổi giá ${tag}`;
+    const setId = (
+      await db.setMeal.create({
+        data: { shopId: ids.shopOpen, name: setName, priceVnd: 35000, items: { create: [{ dishId: ids.rice }] } },
+      })
+    ).id;
+    const goneName = `Suất vừa hết ${tag}`;
+    const goneId = (
+      await db.setMeal.create({
+        data: { shopId: ids.shopOpen, name: goneName, priceVnd: 25000, items: { create: [{ dishId: ids.rice }] } },
+      })
+    ).id;
+    try {
+      await seedCart(page, ids.shopOpen, [
+        { kind: "set", setMealId: setId, name: setName, unitPriceVnd: 35000, quantity: 1 },
+        { kind: "set", setMealId: goneId, name: goneName, unitPriceVnd: 25000, quantity: 1 },
+      ]);
+      await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+      await expect(page.getByTestId("order-total")).toHaveText(priceText(60000));
+      // Quán đổi giá và hết một suất sau khi khách đã cho vào giỏ.
+      await db.setMeal.update({ where: { id: setId }, data: { priceVnd: 40000 } });
+      await db.setMeal.update({ where: { id: goneId }, data: { isAvailable: false } });
+
+      await fillAndConfirm(page, phone, "Khách đổi giá", ids.pointA);
+      expect(page.viewportSize()?.width).toBe(360);
+      const line = page.locator(`li[data-order-line="set:${setId}"]`);
+      await expect(line.getByTestId("order-line-total")).toHaveText(priceText(40000));
+      await expect(line.getByTestId("order-line-price-updated")).toContainText("Giá đã cập nhật");
+      await expect(page.getByTestId("order-price-updated")).toContainText("Giá đã cập nhật");
+      await expect(page.locator(`li[data-order-line="set:${goneId}"]`)).toHaveCount(0);
+      await expect(page.getByTestId("order-removed")).toContainText(`${goneName}: đã hết`);
+      const total = page.getByTestId("order-total");
+      await expect(total).toHaveText(priceText(40000));
+      const confirmTotal = await total.textContent();
+      await expectNoHorizontalScroll(page);
+      // Giỏ đã được cập nhật theo giá mới và bỏ suất hết.
+      const stored = JSON.parse((await storedCart(page, ids.shopOpen)) ?? "null");
+      expect(stored.lines).toEqual([
+        expect.objectContaining({ kind: "set", setMealId: setId, unitPriceVnd: 40000, quantity: 1 }),
+      ]);
+
+      await page.getByRole("button", { name: "Đặt đơn" }).click();
+      await expect(page.getByTestId("order-done")).toBeVisible();
+      await expect(page.getByTestId("order-done-total")).toHaveText(confirmTotal!);
+      const order = await db.order.findFirst({ where: { phoneNormalized: phone }, include: { items: true } });
+      expect(order?.totalVnd).toBe(40000);
+      expect(order?.items.map((i) => [i.setMealId, i.unitPriceVnd])).toEqual([[setId, 40000]]);
+    } finally {
+      await db.order.deleteMany({ where: { phoneNormalized: phone } });
+      await db.setMeal.deleteMany({ where: { id: { in: [setId, goneId] } } });
+    }
+  });
+
   test("gợi ý số: 6 chữ số chưa gợi ý, 7 chữ số thì có; chọn số điền điểm giao, sửa được; lần sau điền điểm mới", async ({
     page,
   }) => {

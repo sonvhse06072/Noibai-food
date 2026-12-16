@@ -62,6 +62,18 @@
   - `0` (mặc định khi chạy trực tiếp/local): bỏ qua hoàn toàn `X-Forwarded-For` và `X-Real-IP`, dùng một khóa cố định (`direct`) cho giới hạn lượt theo IP để tránh bị giả mạo header.
   - `1` (môi trường production đứng sau 1 reverse proxy như Nginx/Caddy): lấy phần tử ở vị trí thứ `1` tính từ bên phải của `X-Forwarded-For` (địa chỉ mà proxy tin cậy cuối cùng nhận được). Nếu đi qua `N` proxy tin cậy, đặt `TRUSTED_PROXY_HOPS=N`.
 
+#### Cổng 3000 và HSTS
+
+- Khi `TRUSTED_PROXY_HOPS ≥ 1`, **không mở cổng 3000 ra ngoài** (không đặt `APP_BIND=0.0.0.0` và không mở cổng trên tường lửa). Compose mặc định chỉ publish `127.0.0.1:3000`. Nếu người ngoài gọi thẳng vào cổng 3000, họ tự đặt được `X-Forwarded-For` để lách giới hạn lượt.
+- Khi chạy production với `NODE_ENV=production` mà `TRUSTED_PROXY_HOPS=0`, ứng dụng ghi cảnh báo lúc khởi động (mọi khách dùng chung một hạn mức).
+- HSTS đặt ở Caddy, không đặt trong ứng dụng. Ví dụ `Caddyfile`:
+  ```
+  example.com {
+      header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+      reverse_proxy 127.0.0.1:3000
+  }
+  ```
+
 ## Tài liệu chạy thử
 
 - [docs/chay-thu-windows.md](docs/chay-thu-windows.md): chạy bản demo trên Windows bằng Docker Desktop.

@@ -1,6 +1,7 @@
 import type { OrderStatus } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { createRequestRateLimiter } from "@/lib/auth/ratelimit";
+import { shopRejection } from "@/lib/khach/rejection";
 import { lookupOrdersByPhone, type LookupDb } from "@/lib/khach/lookup";
 import { STATUS_LABELS } from "@/lib/order/status";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
@@ -17,6 +18,8 @@ interface FakeOrderRow {
     priceTiers?: { id: string; priceVnd: number }[];
   };
   shopMeal: { mealType: "LUNCH" | "DINNER" };
+  cancelledBy?: "CUSTOMER" | "SHOP" | null;
+  cancelReason?: string | null;
   items: {
     itemName: string;
     quantity: number;
@@ -54,9 +57,11 @@ function fakeDb(rows?: FakeOrderRow[]) {
             row.phoneNormalized === args.where.phoneNormalized &&
             row.serviceDate.getTime() === args.where.shopMeal.serviceDate.getTime(),
         )
-        .map(({ code, status, totalVnd, shop, shopMeal, items }) => ({
+        .map(({ code, status, totalVnd, shop, shopMeal, items, cancelledBy, cancelReason }) => ({
           code,
           status,
+          cancelledBy: cancelledBy ?? null,
+          cancelReason: cancelReason ?? null,
           totalVnd,
           shop,
           shopMeal,
@@ -319,5 +324,37 @@ describe("lookupOrdersByPhone", () => {
     ).toMatchObject({
       ok: true,
     });
+  });
+
+  it("đơn quán từ chối trả cancelledBy/cancelReason và hiện câu kèm lý do; đơn khách hủy và đơn cũ thì không", async () => {
+    const now = new Date("2026-12-14T05:00:00Z");
+    const base = {
+      status: "CANCELLED" as const,
+      totalVnd: 30000,
+      phoneNormalized: "0901234567",
+      serviceDate: vnServiceDate(now),
+      shop: { name: "Quán A" },
+      shopMeal: { mealType: "LUNCH" as const },
+      items: [{ itemName: "Suất cơm", quantity: 1 }],
+    };
+    const { db } = fakeDb([
+      { ...base, code: "SHOPREJ1", cancelledBy: "SHOP", cancelReason: "Hết món" },
+      { ...base, code: "CUSTCAN1", cancelledBy: "CUSTOMER", cancelReason: "Đổi ý" },
+      { ...base, code: "OLDCAN01" },
+    ]);
+    const r = await lookupOrdersByPhone("0901234567", {
+      db,
+      limiter: createRequestRateLimiter(5),
+      now: () => now,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const [shop, cust, old] = r.orders;
+    expect(shop).toMatchObject({ cancelledBy: "SHOP", cancelReason: "Hết món", editable: false });
+    expect(shopRejection(shop)).toEqual({ label: "Quán đã từ chối đơn", reason: "Hết món" });
+    expect(shopRejection(cust)).toBeNull();
+    expect(cust.editable).toBe(false);
+    expect(shopRejection(old)).toBeNull();
+    expect(old.cancelledBy).toBeNull();
   });
 });

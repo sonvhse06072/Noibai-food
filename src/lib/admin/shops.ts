@@ -132,6 +132,10 @@ export interface ShopDb {
   $transaction?: <T>(fn: (tx: ShopLockTx) => Promise<T>) => Promise<T>;
 }
 
+/**
+ * Lý do hủy khi khóa quán. Hủy do khóa quán không hoàn tác được (prevStatus = null)
+ * và mở khóa không khôi phục đơn.
+ */
 export const SHOP_LOCKED_CANCEL_REASON = "Quán tạm khóa";
 
 export interface ShopServiceDeps {
@@ -443,6 +447,7 @@ export async function setShopLocked(
               cancelledBy: "SHOP",
               cancelReason: SHOP_LOCKED_CANCEL_REASON,
               statusChangedBy: "SHOP",
+              prevStatus: null,
               statusChangedAt: new Date(),
             },
           });

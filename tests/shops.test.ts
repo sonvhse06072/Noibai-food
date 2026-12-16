@@ -415,7 +415,7 @@ describe("shop admin CRUD service", () => {
     const id = created.shop.id;
     const orders = [
       { id: "o1", shopId: id, status: "NEW" },
-      { id: "o2", shopId: id, status: "COOKING" },
+      { id: "o2", shopId: id, status: "COOKING", prevStatus: "NEW" },
       { id: "o3", shopId: id, status: "READY" },
       { id: "o4", shopId: id, status: "SHIPPED" },
       { id: "o5", shopId: id, status: "CANCELLED" },
@@ -458,6 +458,7 @@ describe("shop admin CRUD service", () => {
     for (const o of orders.slice(0, 2)) {
       expect(o.cancelledBy).toBe("SHOP");
       expect(o.cancelReason).toBe("Quán tạm khóa");
+      expect(o.prevStatus ?? null).toBeNull();
     }
     expect(orders[2].cancelReason).toBeUndefined();
 

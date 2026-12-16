@@ -7,6 +7,7 @@ import { MealType, PrismaClient } from "@prisma/client";
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { getVnDate, getVnDateTimeParts } from "../src/lib/time";
 import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
+import { markLookupWindowStart, waitForLookupWindow } from "./lookup-window";
 
 /**
  * Màn đặt đơn của khách (cần database; bỏ qua nếu không có DATABASE_URL).
@@ -895,6 +896,71 @@ test.describe("khách đặt đơn (cần database)", () => {
     const customItem = orders[0].items.find((i) => i.setMealId === null && i.dishId === ids.egg);
     expect(setItem?.quantity).toBe(2);
     expect(customItem?.quantity).toBe(1);
+  });
+
+  test("đặt nhóm: số đã có đơn 49 suất, đặt thêm 2 suất thì tách thành đơn mới; tra cứu thấy 2 đơn; 360px", async ({
+    page,
+  }) => {
+    // Tra cứu dùng chung giới hạn theo IP với khach-lookup/khach-amend: chờ cửa sổ trước.
+    test.setTimeout(150_000);
+    const phone = newPhone();
+    const full = await prisma!.order.create({
+      data: {
+        code: `G${randomBytes(4).toString("hex").toUpperCase().slice(0, 7)}`,
+        shopId: ids.shopOpen,
+        shopMealId: ids.shopMealOpen,
+        deliveryPointId: ids.pointA,
+        phoneNormalized: phone,
+        totalVnd: 49 * 30000,
+        items: {
+          create: [
+            {
+              setMealId: ids.setA,
+              ordererName: "Nhóm",
+              itemName: names.setA,
+              unitPriceVnd: 30000,
+              quantity: 49,
+            },
+          ],
+        },
+      },
+      include: { items: true },
+    });
+
+    await seedCart(page, ids.shopOpen, [
+      { kind: "set", setMealId: ids.setA, name: names.setA, unitPriceVnd: 30000, quantity: 2 },
+    ]);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await fillAndConfirm(page, phone, "Người đặt sau", ids.pointB);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    const code = (await page.getByTestId("order-code").textContent())?.trim() ?? "";
+    expect(code).toMatch(/^[A-Z0-9]{8}$/);
+    expect(code).not.toBe(full.code);
+    await expect(page.getByTestId("order-done-split")).toHaveText(
+      `Đơn chung của số này đã đủ 50 suất, phần của bạn được đặt thành đơn mới mã ${code}.`,
+    );
+    await expect(page.getByText("Lần đặt này được gộp vào đơn bạn đã đặt trước đó ở bữa này.")).toHaveCount(0);
+    await expect(page.getByTestId("order-done-total")).toHaveText(priceText(2 * 30000));
+    await expectNoHorizontalScroll(page);
+
+    const after = await prisma!.order.findUniqueOrThrow({ where: { id: full.id }, include: { items: true } });
+    expect(after).toEqual(full);
+    const fresh = await prisma!.order.findUniqueOrThrow({ where: { code }, include: { items: true } });
+    expect(fresh).toMatchObject({ phoneNormalized: phone, deliveryPointId: ids.pointB, totalVnd: 60000 });
+    expect(fresh.items.reduce((sum, i) => sum + i.quantity, 0)).toBe(2);
+
+    await waitForLookupWindow();
+    markLookupWindowStart();
+    await page.goto("/tra-cuu");
+    await page.getByLabel("Số điện thoại").fill(phone);
+    await page.getByRole("button", { name: "Tra cứu" }).click();
+    const found = page.getByTestId("lookup-order");
+    await expect(found).toHaveCount(2);
+    await expect(page.locator(`[data-testid="lookup-order"][data-code="${code}"]`)).toHaveCount(1);
+    await expect(page.locator(`[data-testid="lookup-order"][data-code="${full.code}"]`)).toHaveCount(1);
+    await expectNoHorizontalScroll(page);
   });
 
   test("số điện thoại sai bị từ chối bằng tiếng Việt (form và server action)", async ({

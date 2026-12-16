@@ -505,19 +505,28 @@ describe("placeOrder — gộp đơn", () => {
     expect(state.orders).toHaveLength(2);
   });
 
-  it("gộp làm tổng suất vượt 50 thì từ chối, không ghi gì", async () => {
+  it("gộp làm tổng suất vượt 50 thì tách thành đơn mới cùng số, đơn cũ không đổi", async () => {
     const { state, deps } = setup();
-    await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 45 }] }), deps);
-    const before = structuredClone(state);
-    const r = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 6 }] }), deps);
-    expect(r).toMatchObject({ ok: false, code: "TOO_MANY_PORTIONS", message: "Mỗi đơn tối đa 50 suất." });
-    expect(state.orders).toEqual(before.orders);
-    expect(state.orderItems).toEqual(before.orderItems);
-    expect(state.knownPhones).toEqual(before.knownPhones);
-    expect(state.notifications).toEqual(before.notifications);
+    const first = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 45 }] }), deps);
+    expect(first).toMatchObject({ ok: true, merged: false, splitFromFull: false });
+    const oldOrder = structuredClone(state.orders[0]);
+    const r = await placeOrder(
+      input({ deliveryPointId: "dp-2", lines: [{ setMealId: "s-pork", quantity: 6 }] }),
+      deps,
+    );
+    expect(r).toMatchObject({ ok: true, merged: false, splitFromFull: true });
+    expect(state.orders).toHaveLength(2);
+    expect(state.orders[0]).toEqual(oldOrder);
+    expect(state.orders[1]).toMatchObject({
+      status: "NEW",
+      deliveryPointId: "dp-2",
+    });
+    expect(state.notifications.at(-1)).toMatchObject({ type: "ORDER_NEW" });
 
-    const ok = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 5 }] }), deps);
-    expect(ok).toMatchObject({ ok: true, merged: true });
+    // Lần sau gộp vào đơn mới nhất còn mở.
+    const next = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 5 }] }), deps);
+    expect(next).toMatchObject({ ok: true, merged: true, splitFromFull: false, code: r.ok ? r.code : "" });
+    expect(state.orders[0]).toEqual(oldOrder);
   });
 });
 

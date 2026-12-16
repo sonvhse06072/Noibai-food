@@ -272,6 +272,7 @@ describe("placeOrder phát sự kiện sau khi commit", () => {
         orderId: "ord-9",
         code: "ABCDEFGH",
         merged,
+        splitFromFull: false,
         totalVnd: 1000,
         deliveryChanged: false,
       }),

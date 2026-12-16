@@ -30,6 +30,10 @@ import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-li
  * Chống đặt trùng: client gửi `clientRequestId` (UUID mỗi lần bấm "Đặt đơn", giữ
  * nguyên khi thử lại). Đã có đơn cùng (bữa, số, khóa) thì trả lại kết quả lần trước,
  * không gộp thêm, không ghi gì.
+ *
+ * Đặt nhóm: đơn đang mở mới nhất cùng (bữa, số) mà gộp thêm sẽ vượt 50 suất thì lần
+ * đặt này thành đơn mới cùng số (`splitFromFull`); đơn cũ không bị đổi gì. Các lần
+ * đặt sau gộp vào đơn mới nhất còn mở.
  */
 
 export const ORDER_MIN_PORTIONS = 1;
@@ -66,7 +70,6 @@ export type PlaceOrderErrorCode =
   | "DISH_NOT_PRICED"
   | "PRICED_DISH_IN_CUSTOM"
   | "PRICE_TIER_LIMIT"
-  | "TOO_MANY_PORTIONS"
   | "IP_RATE_LIMIT"
   | "PHONE_ORDER_LIMIT";
 
@@ -87,7 +90,6 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   DISH_NOT_PRICED: "Có món chưa có giá bán lẻ nên chưa đặt lẻ được.",
   PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
   PRICE_TIER_LIMIT: "Suất tự chọn có nhiều món hơn mức giá cho phép. Vui lòng bỏ bớt món.",
-  TOO_MANY_PORTIONS: `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`,
   IP_RATE_LIMIT: PLACE_IP_LIMIT_MESSAGE,
   PHONE_ORDER_LIMIT: PLACE_PHONE_LIMIT_MESSAGE,
 };
@@ -134,6 +136,11 @@ export type PlaceOrderResult =
       code: string;
       /** true khi lần đặt này được gộp vào đơn đang có. */
       merged: boolean;
+      /**
+       * true khi đơn đang mở cùng số đã đủ suất (gộp sẽ vượt 50) nên lần đặt này
+       * được tách thành đơn mới.
+       */
+      splitFromFull: boolean;
       totalVnd: number;
       deliveryChanged: boolean;
       /** true khi đây là kết quả lần trước của cùng `clientRequestId` (không ghi gì thêm). */
@@ -675,6 +682,7 @@ const ORDER_RESULT_SELECT = {
   totalVnd: true,
   deliveryChanged: true,
   clientRequestMerged: true,
+  clientRequestSplit: true,
 } as const;
 
 /**
@@ -693,6 +701,7 @@ async function findReplay(
     orderId: prev.id,
     code: prev.code,
     merged: prev.clientRequestMerged,
+    splitFromFull: prev.clientRequestSplit,
     totalVnd: prev.totalVnd,
     deliveryChanged: prev.deliveryChanged,
     replayed: true,
@@ -783,31 +792,36 @@ async function placeInTx(
   });
 
   let merged = false;
+  let splitFromFull = false;
   if (existing) {
-    // Gộp có điều kiện trạng thái: quán có thể vừa bấm "Làm xong" sau khi đọc ở
-    // trên. Postgres kiểm lại WHERE sau khi lấy khóa dòng, nên đơn đã READY cho
-    // count = 0 và lần đặt này thành đơn mới. Khi count = 1 thì dòng đơn bị khóa
-    // tới lúc commit: lệnh đổi trạng thái chạy sau và thấy cả món đặt thêm.
-    const moved = existing.deliveryPointId !== deliveryPointId;
-    const { count } = await tx.order.updateMany({
-      where: { id: existing.id, status: mergeable },
-      data: {
-        totalVnd: { increment: addedVnd },
-        ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
-        // Đơn giữ khóa của lần gộp mới nhất (một cột cho mỗi đơn).
-        ...(clientRequestId ? { clientRequestId, clientRequestMerged: true } : {}),
-      },
+    // Món của đơn chỉ đổi khi đặt (ở đây) hoặc khi khách sửa đơn (amend.ts), cả hai
+    // đều giữ khóa (bữa, số) này, nên tổng suất đọc ở đây không đổi tới lúc commit.
+    // Đọc trước khi ghi: đơn đã đủ suất thì không bị đổi gì.
+    const sum = await tx.orderItem.aggregate({
+      where: { orderId: existing.id },
+      _sum: { quantity: true },
     });
-    if (count === 1) {
-      // Đã khóa dòng đơn: tổng suất đọc ở đây không đổi tới lúc commit.
-      const sum = await tx.orderItem.aggregate({
-        where: { orderId: existing.id },
-        _sum: { quantity: true },
+    if ((sum._sum.quantity ?? 0) + addedPortions > ORDER_MAX_PORTIONS) {
+      // Đặt nhóm: đơn chung đã đủ suất, lần đặt này thành đơn mới cùng số.
+      splitFromFull = true;
+    } else {
+      // Gộp có điều kiện trạng thái: quán có thể vừa bấm "Làm xong" sau khi đọc ở
+      // trên. Postgres kiểm lại WHERE sau khi lấy khóa dòng, nên đơn đã READY cho
+      // count = 0 và lần đặt này thành đơn mới. Khi count = 1 thì dòng đơn bị khóa
+      // tới lúc commit: lệnh đổi trạng thái chạy sau và thấy cả món đặt thêm.
+      const moved = existing.deliveryPointId !== deliveryPointId;
+      const { count } = await tx.order.updateMany({
+        where: { id: existing.id, status: mergeable },
+        data: {
+          totalVnd: { increment: addedVnd },
+          ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
+          // Đơn giữ khóa của lần gộp mới nhất (một cột cho mỗi đơn).
+          ...(clientRequestId
+            ? { clientRequestId, clientRequestMerged: true, clientRequestSplit: false }
+            : {}),
+        },
       });
-      if ((sum._sum.quantity ?? 0) + addedPortions > ORDER_MAX_PORTIONS) {
-        return fail("TOO_MANY_PORTIONS");
-      }
-      merged = true;
+      merged = count === 1;
     }
   }
 
@@ -831,6 +845,8 @@ async function placeInTx(
           phoneNormalized: phone,
           totalVnd: addedVnd,
           clientRequestId,
+          // Chỉ cần khi có khóa: để lần gửi lại trả đúng `splitFromFull`.
+          ...(clientRequestId && splitFromFull ? { clientRequestSplit: true } : {}),
         },
         select: orderSelect,
       });
@@ -882,6 +898,7 @@ async function placeInTx(
     orderId: order.id,
     code: order.code,
     merged,
+    splitFromFull,
     totalVnd: order.totalVnd,
     deliveryChanged: order.deliveryChanged,
     replayed: false,

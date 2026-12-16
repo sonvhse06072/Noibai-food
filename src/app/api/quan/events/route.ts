@@ -53,7 +53,8 @@ function resolveGuardDeps(request: Request): GuardDeps | undefined {
 /**
  * SSE cho trang Đơn của quán. Chỉ tài khoản SELLER; shopId lấy từ session,
  * nên mỗi kết nối chỉ nhận sự kiện của quán mình. Mỗi nhịp heartbeat kiểm tra
- * lại phiên và đóng luồng ngay nếu phiên/tài khoản không còn hợp lệ.
+ * lại phiên và đóng luồng ngay nếu phiên/tài khoản không còn hợp lệ hoặc quán
+ * đã bị khóa (validateSession thu hồi phiên khi quán khóa).
  */
 export async function GET(request: Request): Promise<Response> {
   const guardDeps = resolveGuardDeps(request);

@@ -70,7 +70,7 @@ export async function createSession(
 
 /**
  * Returns the session for a cookie token, or null. Expired sessions are deleted.
- * If the account has been locked, every session of that account is deleted.
+ * If the account or its shop has been locked, every session of that account is deleted.
  */
 export async function validateSession(
   token: string | null | undefined,
@@ -81,7 +81,7 @@ export async function validateSession(
   const tokenHash = hashSessionToken(token);
   const session = await db.session.findUnique({
     where: { tokenHash },
-    include: { account: true },
+    include: { account: { include: { shop: { select: { isLocked: true } } } } },
   });
   if (!session) return null;
 
@@ -91,7 +91,9 @@ export async function validateSession(
     return null;
   }
 
-  if (session.account.isLocked) {
+  // A locked account or a locked shop revokes every session of the account.
+  // The two flags are independent: locking a shop does not touch Account.isLocked.
+  if (session.account.isLocked || session.account.shop?.isLocked) {
     await db.session.deleteMany({ where: { accountId: session.accountId } });
     return null;
   }

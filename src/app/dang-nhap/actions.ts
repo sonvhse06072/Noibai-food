@@ -40,6 +40,8 @@ export async function loginAction(
           error: "Tài khoản này đã bị khóa. Vui lòng liên hệ quản trị viên.",
           username,
         };
+      case "shop_locked":
+        return { error: "Quán đang tạm khóa. Liên hệ quản trị.", username };
       default:
         return { error: "Tên đăng nhập hoặc mật khẩu không đúng.", username };
     }

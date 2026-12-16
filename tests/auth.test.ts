@@ -12,6 +12,7 @@ import {
 import { AuthError, requireAdmin, requireSeller, requireSession } from "@/lib/auth/guards";
 import { authenticate, normalizeUsername, type LoginDb } from "@/lib/auth/login";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { createShopEventStream, shopListenerCount } from "@/lib/order/events";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import {
   LOCKOUT_MS,
@@ -92,11 +93,18 @@ function createFakeDb() {
   const accounts: Account[] = [];
   const sessions: Session[] = [];
   const attempts: LoginAttempt[] = [];
+  // Shop lock flags, keyed by shop id (only the field the auth lib reads).
+  const shops = new Map<string, { isLocked: boolean }>();
+  const withShop = (a: Account, include?: { shop?: unknown }) =>
+    include?.shop
+      ? { ...a, shop: a.shopId ? { isLocked: shops.get(a.shopId)?.isLocked ?? false } : null }
+      : { ...a };
 
   const db = {
     account: {
-      async findUnique({ where }: { where: Where }) {
-        return accounts.find((a) => matches(a, where)) ?? null;
+      async findUnique({ where, include }: { where: Where; include?: { shop?: unknown } }) {
+        const row = accounts.find((a) => matches(a, where));
+        return row ? withShop(row, include) : null;
       },
     },
     session: {
@@ -105,12 +113,19 @@ function createFakeDb() {
         sessions.push(row);
         return { ...row };
       },
-      async findUnique({ where, include }: { where: Where; include?: { account?: boolean } }) {
+      async findUnique({
+        where,
+        include,
+      }: {
+        where: Where;
+        include?: { account?: boolean | { include?: { shop?: unknown } } };
+      }) {
         const row = sessions.find((s) => matches(s, where));
         if (!row) return null;
-        return include?.account
-          ? { ...row, account: accounts.find((a) => a.id === row.accountId)! }
-          : { ...row };
+        if (!include?.account) return { ...row };
+        const acc = accounts.find((a) => a.id === row.accountId)!;
+        const nested = typeof include.account === "object" ? include.account.include : undefined;
+        return { ...row, account: withShop(acc, nested) };
       },
       async updateMany({ where, data }: { where: Where; data: Where }) {
         const rows = sessions.filter((s) => matches(s, where));
@@ -172,6 +187,10 @@ function createFakeDb() {
     accounts,
     sessions,
     attempts,
+    shops,
+    setShopLocked(shopId: string, isLocked: boolean) {
+      shops.set(shopId, { isLocked });
+    },
     db: db as unknown as SessionDb & RateLimitDb & LoginDb,
     addAccount(partial: Partial<Account> & Pick<Account, "username" | "passwordHash">) {
       const account: Account = {
@@ -345,6 +364,40 @@ describe("DB sessions", () => {
     expect(await validateSession(s3.token, deps)).not.toBeNull();
   });
 
+  it("a locked shop revokes every session of its accounts; Account.isLocked is untouched", async () => {
+    const acc = fake.addAccount({ username: "ban", passwordHash: "x", shopId: "shopA" });
+    const mate = fake.addAccount({ username: "ban-b", passwordHash: "x", shopId: "shopA" });
+    const other = fake.addAccount({ username: "ban-c", passwordHash: "x", shopId: "shopB" });
+    const admin = fake.addAccount({ username: "adm", passwordHash: "x", role: "ADMIN" });
+    const deps = { db: fake.db, now: c.now };
+    const s1 = await createSession(acc.id, deps);
+    await createSession(acc.id, deps);
+    const s2 = await createSession(mate.id, deps);
+    const s3 = await createSession(other.id, deps);
+    const sa = await createSession(admin.id, deps);
+    expect(await validateSession(s1.token, deps)).not.toBeNull();
+
+    fake.setShopLocked("shopA", true);
+    expect(await validateSession(s1.token, deps)).toBeNull();
+    expect(fake.sessions.filter((s) => s.accountId === acc.id)).toHaveLength(0);
+    expect(await validateSession(s2.token, deps)).toBeNull();
+    expect(acc.isLocked).toBe(false);
+    expect(mate.isLocked).toBe(false);
+    // Other shops and the admin (no shop) are unaffected.
+    expect(await validateSession(s3.token, deps)).not.toBeNull();
+    expect(await validateSession(sa.token, deps)).not.toBeNull();
+
+    // Unlocking the shop does not resurrect revoked sessions; a new one works.
+    fake.setShopLocked("shopA", false);
+    expect(await validateSession(s1.token, deps)).toBeNull();
+    const fresh = await createSession(acc.id, deps);
+    expect(await validateSession(fresh.token, deps)).not.toBeNull();
+
+    // Account lock still blocks on its own while the shop is open.
+    acc.isLocked = true;
+    expect(await validateSession(fresh.token, deps)).toBeNull();
+  });
+
   it("deleteSession logs out only that session", async () => {
     const acc = fake.addAccount({ username: "u", passwordHash: "x" });
     const deps = { db: fake.db, now: c.now };
@@ -446,6 +499,46 @@ describe("guards", () => {
     await expect(requireSeller({ cookies: req.cookies, db: fake.db, now: c.now })).resolves.toBeTruthy();
     seller.acc.isLocked = true;
     await expect(requireSeller({ cookies: req.cookies, db: fake.db, now: c.now })).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("requireSeller rejects (401) once the seller's shop is locked", async () => {
+    const seller = await tokenFor({ username: "ban", passwordHash: "x", shopId: "s1" });
+    const deps = { token: seller.token, db: fake.db, now: c.now };
+    await expect(requireSeller(deps)).resolves.toBeTruthy();
+    fake.setShopLocked("s1", true);
+    await expect(requireSeller(deps)).rejects.toMatchObject({ status: 401 });
+    fake.setShopLocked("s1", false);
+    // The revoked session stays revoked.
+    await expect(requireSeller(deps)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("an open SSE order channel is closed at the next heartbeat once the shop is locked", async () => {
+    const seller = await tokenFor({ username: "ban", passwordHash: "x", shopId: "s-sse" });
+    const deps = { token: seller.token, db: fake.db, now: c.now };
+    const session = await requireSeller(deps);
+    // Same check the /api/quan/events route runs at every heartbeat.
+    const checkSession = async () => {
+      try {
+        return (await requireSeller(deps)).user.shopId === session.user.shopId;
+      } catch {
+        return false;
+      }
+    };
+    const reader = createShopEventStream({
+      shopId: session.user.shopId,
+      heartbeatMs: 10,
+      checkSession,
+    }).getReader();
+    expect((await reader.read()).done).toBe(false);
+    expect(shopListenerCount("s-sse")).toBe(1);
+
+    fake.setShopLocked("s-sse", true);
+    let done = false;
+    for (let i = 0; i < 50 && !done; i++) done = (await reader.read()).done;
+    expect(done).toBe(true);
+    expect(shopListenerCount("s-sse")).toBe(0);
+    expect(fake.sessions.filter((s) => s.accountId === seller.acc.id)).toHaveLength(0);
+    expect(seller.acc.isLocked).toBe(false);
   });
 });
 
@@ -632,6 +725,49 @@ describe("failed-login limits", { timeout: 30_000 }, () => {
     fake.accounts[0].isLocked = true;
     expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
     expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "account_locked" });
+  });
+
+  it("accounts of a locked shop cannot log in, but only after the right password", async () => {
+    const acc = fake.accounts[0];
+    expect(acc.shopId).toBeTruthy();
+    fake.setShopLocked(acc.shopId!, true);
+    expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
+    expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "shop_locked" });
+    expect(acc.isLocked).toBe(false);
+
+    // Unlocking the shop allows login again.
+    fake.setShopLocked(acc.shopId!, false);
+    expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
+
+    // Account lock still blocks while the shop is open; with both locked the
+    // account lock is reported.
+    acc.isLocked = true;
+    expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "account_locked" });
+    fake.setShopLocked(acc.shopId!, true);
+    expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "account_locked" });
+  });
+
+  it("an ADMIN account (no shop) is not affected by shop locks", async () => {
+    fake.addAccount({ username: "quantri", passwordHash, role: "ADMIN", shopId: null });
+    fake.setShopLocked(fake.accounts[0].shopId!, true);
+    expect(await login("quantri", PASSWORD)).toMatchObject({ ok: true });
+  });
+
+  it("locking the shop after login revokes the session on next use; before login blocks login", async () => {
+    const acc = fake.accounts[0];
+    const deps = { db: fake.db, now: c.now };
+    // Order 1: log in, then lock the shop.
+    const ok = await login("ban1", PASSWORD);
+    expect(ok).toMatchObject({ ok: true });
+    const { token } = await createSession(acc.id, deps);
+    expect(await validateSession(token, deps)).not.toBeNull();
+    fake.setShopLocked(acc.shopId!, true);
+    expect(await validateSession(token, deps)).toBeNull();
+    expect(fake.sessions.filter((s) => s.accountId === acc.id)).toHaveLength(0);
+    // Order 2: shop already locked, then try to log in.
+    expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "shop_locked" });
+    fake.setShopLocked(acc.shopId!, false);
+    expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
   });
 
   it("reserving is refused once the pair is full and nothing else is counted", async () => {

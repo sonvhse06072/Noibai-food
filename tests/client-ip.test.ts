@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clientIp, DIRECT_CLIENT_KEY, parseTrustedProxyHops } from "@/lib/client-ip";
+import { clientIp, DIRECT_CLIENT_KEY, parseTrustedProxyHops, trustedProxyWarning } from "@/lib/client-ip";
 
 const originalHops = process.env.TRUSTED_PROXY_HOPS;
 
@@ -66,5 +66,22 @@ describe("clientIp", () => {
 
     process.env.TRUSTED_PROXY_HOPS = "2";
     expect(clientIp(new Headers({ "x-forwarded-for": "10.0.0.1" }))).toBe(DIRECT_CLIENT_KEY);
+  });
+});
+
+describe("trustedProxyWarning", () => {
+  it("warns in production when hops is 0 or unset", () => {
+    expect(trustedProxyWarning("production", undefined)).toContain("TRUSTED_PROXY_HOPS");
+    expect(trustedProxyWarning("production", "0")).not.toBeNull();
+  });
+
+  it("does not warn in production with hops >= 1", () => {
+    expect(trustedProxyWarning("production", "1")).toBeNull();
+    expect(trustedProxyWarning("production", "2")).toBeNull();
+  });
+
+  it("does not warn outside production", () => {
+    expect(trustedProxyWarning("development", "0")).toBeNull();
+    expect(trustedProxyWarning("test", undefined)).toBeNull();
   });
 });

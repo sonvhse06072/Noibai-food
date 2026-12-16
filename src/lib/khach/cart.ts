@@ -380,3 +380,139 @@ export function saveCart(
     return false;
   }
 }
+
+/* ---------- Tính lại giá theo DB (màn xác nhận) ---------- */
+
+/** Món trong danh mục giá: đơn giá món lẻ (`null` = chưa có giá bán lẻ). */
+export interface PriceCatalogDish {
+  name: string;
+  unitPriceVnd: number | null;
+  isAvailable: boolean;
+  isHidden: boolean;
+}
+
+export interface PriceCatalogSetMeal {
+  name: string;
+  priceVnd: number;
+  isAvailable: boolean;
+  isHidden: boolean;
+  /** Món trong suất; `inShop` = món thuộc chính quán này. */
+  dishes: ReadonlyArray<{ isAvailable: boolean; isHidden: boolean; inShop: boolean }>;
+}
+
+/**
+ * Ảnh chụp giá hiện tại của quán (đọc từ DB), chỉ gồm suất/món/mức giá mà giỏ
+ * nhắc tới. Suất/món không thuộc quán thì không có trong map; `priceTiers` chỉ
+ * gồm mức giá còn hiệu lực (chưa xóa) của quán, theo id → giá.
+ */
+export interface PriceCatalog {
+  saleMode: CartSaleMode;
+  setMeals: ReadonlyMap<string, PriceCatalogSetMeal>;
+  dishes: ReadonlyMap<string, PriceCatalogDish>;
+  priceTiers: ReadonlyMap<string, number>;
+}
+
+/** Lý do một dòng bị bỏ khỏi giỏ: hết món, bị ẩn/không còn bán, hoặc mất giá. */
+export type CartRemoveReason = "SOLD_OUT" | "HIDDEN" | "NO_PRICE";
+
+export type CartLineCheck =
+  | { key: string; name: string; status: "OK"; unitPriceVnd: number }
+  | {
+      key: string;
+      name: string;
+      status: "PRICE_CHANGED";
+      oldUnitPriceVnd: number;
+      unitPriceVnd: number;
+    }
+  | { key: string; name: string; status: "REMOVED"; reason: CartRemoveReason };
+
+export interface RepriceResult {
+  /** Giỏ mới: giá và tên theo DB, đã bỏ dòng hết/ẩn/mất giá. */
+  cart: Cart;
+  /** Kết quả từng dòng của giỏ cũ, cùng thứ tự. */
+  lines: CartLineCheck[];
+  /** true khi giỏ mới khác giỏ cũ (đổi giá, đổi tên hoặc bỏ dòng). */
+  changed: boolean;
+}
+
+/** Câu báo cho một dòng bị bỏ khỏi giỏ. */
+export function removedLineMessage(reason: CartRemoveReason): string {
+  if (reason === "SOLD_OUT") return "đã hết";
+  if (reason === "NO_PRICE") return "chưa có giá";
+  return "không còn bán";
+}
+
+type LinePrice =
+  | { ok: true; unitPriceVnd: number; line: CartLine }
+  | { ok: false; reason: CartRemoveReason; name: string };
+
+function priceLine(line: CartLine, catalog: PriceCatalog): LinePrice {
+  if (!isLineAllowed(line, catalog.saleMode)) {
+    return { ok: false, reason: "HIDDEN", name: cartLineName(line) };
+  }
+  if (line.kind === "set") {
+    const set = catalog.setMeals.get(line.setMealId);
+    if (!set) return { ok: false, reason: "HIDDEN", name: line.name };
+    if (set.isHidden || set.dishes.length === 0 || set.dishes.some((d) => d.isHidden || !d.inShop)) {
+      return { ok: false, reason: "HIDDEN", name: set.name };
+    }
+    if (!set.isAvailable || set.dishes.some((d) => !d.isAvailable)) {
+      return { ok: false, reason: "SOLD_OUT", name: set.name };
+    }
+    return { ok: true, unitPriceVnd: set.priceVnd, line: { ...line, name: set.name } };
+  }
+  if (line.kind === "item") {
+    const dish = catalog.dishes.get(line.dishId);
+    if (!dish || dish.isHidden) return { ok: false, reason: "HIDDEN", name: dish?.name ?? line.name };
+    if (dish.unitPriceVnd === null) return { ok: false, reason: "NO_PRICE", name: dish.name };
+    if (!dish.isAvailable) return { ok: false, reason: "SOLD_OUT", name: dish.name };
+    return { ok: true, unitPriceVnd: dish.unitPriceVnd, line: { ...line, name: dish.name } };
+  }
+  const dishes = line.dishIds.map((id) => catalog.dishes.get(id));
+  const dishNames = dishes.map((d, i) => d?.name ?? line.dishNames[i]);
+  const name = cartLineName({ ...line, dishNames });
+  // Món đã có đơn giá thì không còn chọn vào suất tự chọn được (server từ chối).
+  if (dishes.some((d) => !d || d.isHidden || d.unitPriceVnd !== null)) {
+    return { ok: false, reason: "HIDDEN", name };
+  }
+  const tierPrice = line.priceTierId ? catalog.priceTiers.get(line.priceTierId) : undefined;
+  if (tierPrice === undefined) return { ok: false, reason: "NO_PRICE", name };
+  if (dishes.some((d) => !d!.isAvailable)) return { ok: false, reason: "SOLD_OUT", name };
+  return { ok: true, unitPriceVnd: tierPrice, line: { ...line, dishNames } };
+}
+
+/**
+ * Tính lại giá giỏ theo danh mục giá đọc từ DB. Hàm thuần, không ghi gì: trả về
+ * giỏ mới (giá và tên theo DB, bỏ dòng hết/ẩn/mất giá) cùng kết quả từng dòng.
+ * Không thay việc server tính lại giá khi đặt đơn.
+ */
+export function repriceCart(cart: Cart, catalog: PriceCatalog): RepriceResult {
+  const lines: CartLineCheck[] = [];
+  const kept: CartLine[] = [];
+  let changed = false;
+  for (const line of cart.lines) {
+    const key = lineKey(line);
+    const priced = priceLine(line, catalog);
+    if (!priced.ok) {
+      changed = true;
+      lines.push({ key, name: priced.name, status: "REMOVED", reason: priced.reason });
+      continue;
+    }
+    const next = { ...priced.line, unitPriceVnd: priced.unitPriceVnd } as CartLine;
+    if (cartLineName(next) !== cartLineName(line)) changed = true;
+    kept.push(next);
+    if (priced.unitPriceVnd !== line.unitPriceVnd) {
+      changed = true;
+      lines.push({
+        key,
+        name: cartLineName(next),
+        status: "PRICE_CHANGED",
+        oldUnitPriceVnd: line.unitPriceVnd,
+        unitPriceVnd: priced.unitPriceVnd,
+      });
+    } else {
+      lines.push({ key, name: cartLineName(next), status: "OK", unitPriceVnd: priced.unitPriceVnd });
+    }
+  }
+  return { cart: { lines: kept }, lines, changed };
+}

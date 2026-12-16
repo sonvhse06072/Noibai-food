@@ -22,8 +22,12 @@ import {
   removeLine,
   saveCart,
   setLineQuantity,
+  removedLineMessage,
+  repriceCart,
   type CartItem,
   type CartStorage,
+  type PriceCatalogDish,
+  type PriceCatalogSetMeal,
 } from "@/lib/khach/cart";
 import { ORDER_MAX_PORTIONS } from "@/lib/order/place";
 
@@ -441,5 +445,126 @@ describe("món lẻ và kiểu bán", () => {
     });
     expect(loadCartForMode("shop1", "ITEM", null)).toEqual({ cart: emptyCart(), cleared: false });
     expect(loadCartForMode("../x", "ITEM", memoryStorage())).toEqual({ cart: emptyCart(), cleared: false });
+  });
+});
+
+describe("repriceCart: tính lại giá giỏ theo DB", () => {
+  type Catalog = Parameters<typeof repriceCart>[1];
+  const okDish = { isAvailable: true, isHidden: false, inShop: true };
+  function catalog(over: Partial<Catalog> = {}): Catalog {
+    return {
+      saleMode: "COMBO",
+      setMeals: new Map([
+        ["setA", { name: "Suất A", priceVnd: 45000, isAvailable: true, isHidden: false, dishes: [okDish] }],
+        ["setB", { name: "Suất B", priceVnd: 35000, isAvailable: true, isHidden: false, dishes: [okDish] }],
+      ]),
+      dishes: new Map([
+        ["d1", { name: "Cơm", unitPriceVnd: null, isAvailable: true, isHidden: false }],
+        ["d2", { name: "Rau", unitPriceVnd: null, isAvailable: true, isHidden: false }],
+        ["tea", { name: "Trà đá", unitPriceVnd: 5000, isAvailable: true, isHidden: false }],
+      ]),
+      priceTiers: new Map([["t35", 35000]]),
+      ...over,
+    };
+  }
+  const tierCustom: CartItem = { ...custom, priceTierId: "t35", unitPriceVnd: 35000 } as CartItem;
+  const tea: CartItem = { kind: "item", dishId: "tea", name: "Trà đá", unitPriceVnd: 5000 };
+  function build(...items: Array<[CartItem, number]>) {
+    let cart = emptyCart();
+    for (const [item, q] of items) cart = addToCart(cart, item, q).cart;
+    return cart;
+  }
+
+  it("giá không đổi: giỏ giữ nguyên, changed = false", () => {
+    const cart = build([setA, 1], [tierCustom, 2], [tea, 3]);
+    const r = repriceCart(cart, catalog());
+    expect(r.changed).toBe(false);
+    expect(r.cart).toEqual(cart);
+    expect(r.lines.map((l) => l.status)).toEqual(["OK", "OK", "OK"]);
+  });
+
+  it("đổi giá: trả giá mới và giá cũ, giỏ mới dùng giá DB; không sửa giỏ cũ", () => {
+    const cart = build([setB, 2], [tierCustom, 1], [tea, 1]);
+    const snapshot = JSON.stringify(cart);
+    const c = catalog();
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).set("setB", {
+      ...c.setMeals.get("setB")!,
+      priceVnd: 40000,
+    });
+    (c.priceTiers as Map<string, number>).set("t35", 38000);
+    (c.dishes as Map<string, PriceCatalogDish>).set("tea", { ...c.dishes.get("tea")!, unitPriceVnd: 7000 });
+    const r = repriceCart(cart, c);
+    expect(r.changed).toBe(true);
+    expect(r.lines).toEqual([
+      { key: "set:setB", name: "Suất B", status: "PRICE_CHANGED", oldUnitPriceVnd: 35000, unitPriceVnd: 40000 },
+      expect.objectContaining({ status: "PRICE_CHANGED", oldUnitPriceVnd: 35000, unitPriceVnd: 38000 }),
+      expect.objectContaining({ key: "item:tea", status: "PRICE_CHANGED", oldUnitPriceVnd: 5000, unitPriceVnd: 7000 }),
+    ]);
+    expect(r.cart.lines.map((l) => [l.unitPriceVnd, l.quantity])).toEqual([
+      [40000, 2],
+      [38000, 1],
+      [7000, 1],
+    ]);
+    expect(cartTotalVnd(r.cart)).toBe(80000 + 38000 + 7000);
+    expect(JSON.stringify(cart)).toBe(snapshot);
+  });
+
+  it("món/suất hết bị bỏ khỏi giỏ với lý do SOLD_OUT (cả suất có món hết)", () => {
+    const cart = build([setA, 1], [setB, 1], [tierCustom, 1], [tea, 1]);
+    const c = catalog();
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).set("setA", { ...c.setMeals.get("setA")!, isAvailable: false });
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).set("setB", {
+      ...c.setMeals.get("setB")!,
+      dishes: [okDish, { ...okDish, isAvailable: false }],
+    });
+    (c.dishes as Map<string, PriceCatalogDish>).set("d2", { ...c.dishes.get("d2")!, isAvailable: false });
+    const r = repriceCart(cart, c);
+    expect(r.cart.lines.map((l) => l.kind)).toEqual(["item"]);
+    expect(r.lines.slice(0, 3)).toEqual([
+      { key: "set:setA", name: "Suất A", status: "REMOVED", reason: "SOLD_OUT" },
+      { key: "set:setB", name: "Suất B", status: "REMOVED", reason: "SOLD_OUT" },
+      expect.objectContaining({ name: "Suất tự chọn: Cơm, Rau", status: "REMOVED", reason: "SOLD_OUT" }),
+    ]);
+    expect(removedLineMessage("SOLD_OUT")).toBe("đã hết");
+  });
+
+  it("món/suất bị ẩn hoặc không còn trong quán bị bỏ với lý do HIDDEN", () => {
+    const cart = build([setA, 1], [setB, 1], [tea, 1], [tierCustom, 1]);
+    const c = catalog();
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).set("setA", { ...c.setMeals.get("setA")!, isHidden: true });
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).delete("setB");
+    (c.dishes as Map<string, PriceCatalogDish>).set("tea", { ...c.dishes.get("tea")!, isHidden: true });
+    (c.dishes as Map<string, PriceCatalogDish>).set("d1", { ...c.dishes.get("d1")!, isHidden: true });
+    const r = repriceCart(cart, c);
+    expect(r.cart.lines).toEqual([]);
+    expect(r.changed).toBe(true);
+    expect(r.lines.map((l) => (l.status === "REMOVED" ? l.reason : l.status))).toEqual([
+      "HIDDEN",
+      "HIDDEN",
+      "HIDDEN",
+      "HIDDEN",
+    ]);
+  });
+
+  it("mất giá: món lẻ hết đơn giá, mức giá bị xóa, suất tự chọn không có mức giá → NO_PRICE", () => {
+    const oldCustom: CartItem = { ...custom, dishIds: ["d1"], dishNames: ["Cơm"] } as CartItem;
+    const cart = build([tea, 1], [tierCustom, 1], [oldCustom, 1]);
+    const c = catalog({ priceTiers: new Map() });
+    (c.dishes as Map<string, PriceCatalogDish>).set("tea", { ...c.dishes.get("tea")!, unitPriceVnd: null });
+    const r = repriceCart(cart, c);
+    expect(r.cart.lines).toEqual([]);
+    expect(r.lines.every((l) => l.status === "REMOVED" && l.reason === "NO_PRICE")).toBe(true);
+  });
+
+  it("đổi tên được cập nhật vào giỏ; dòng sai kiểu bán của quán bị bỏ", () => {
+    const cart = build([setA, 1], [tea, 2]);
+    const c = catalog();
+    (c.setMeals as Map<string, PriceCatalogSetMeal>).set("setA", { ...c.setMeals.get("setA")!, name: "Suất A mới" });
+    const r = repriceCart(cart, c);
+    expect(r.changed).toBe(true);
+    expect(r.cart.lines[0]).toMatchObject({ name: "Suất A mới", unitPriceVnd: 45000 });
+    const itemShop = repriceCart(cart, catalog({ saleMode: "ITEM" }));
+    expect(itemShop.cart.lines.map((l) => l.kind)).toEqual(["item"]);
+    expect(itemShop.lines[0]).toMatchObject({ status: "REMOVED", reason: "HIDDEN" });
   });
 });

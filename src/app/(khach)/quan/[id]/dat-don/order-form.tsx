@@ -17,17 +17,18 @@ import {
 import {
   cartToOrderLines,
   PLACE_ORDER_GENERIC_ERROR,
-  SUGGEST_MIN_DIGITS,
   type PlaceOrderActionResult,
 } from "@/lib/khach/order";
-import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
-import { normalizePhone, validatePhone } from "@/lib/phone";
-import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
 import {
-  checkCartPricesAction,
-  placeOrderAction,
-  suggestPhonesAction,
-} from "../../../dat-don/actions";
+  forgetPhone,
+  loadPhoneHistory,
+  matchSavedPhones,
+  rememberPhone,
+  type SavedPhone,
+} from "@/lib/order/phone-history";
+import { validatePhone } from "@/lib/phone";
+import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
+import { checkCartPricesAction, placeOrderAction } from "../../../dat-don/actions";
 import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
 
@@ -51,7 +52,6 @@ export interface OrderDeliveryPoint {
 }
 
 const NAME_MAX = 60;
-const SUGGEST_DELAY_MS = 250;
 
 const input =
   "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900";
@@ -83,8 +83,10 @@ export function OrderForm({
   const [name, setName] = useState("");
   const [pointId, setPointId] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [suggestions, setSuggestions] = useState<PhoneSuggestion[]>([]);
-  const [suggestNote, setSuggestNote] = useState<string | null>(null);
+  /** Số đã đặt trên máy này (localStorage); đọc sau khi mount để khớp HTML của server. */
+  const [savedPhones, setSavedPhones] = useState<SavedPhone[]>([]);
+  /** Ẩn gợi ý sau khi chọn số hoặc bấm "Tiếp tục"; gõ lại thì hiện. */
+  const [suggestHidden, setSuggestHidden] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -95,70 +97,35 @@ export function OrderForm({
   const inFlight = useRef(false);
   /** Khóa của lần bấm "Đặt đơn" chưa thành công, kèm dữ liệu đã gửi (để thử lại giữ khóa). */
   const pendingRequest = useRef<{ id: string; fingerprint: string } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const requestSeq = useRef(0);
 
-  useEffect(
-    () => () => {
-      if (timer.current) {
-        clearTimeout(timer.current);
-        timer.current = null;
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    setSavedPhones(loadPhoneHistory());
+  }, []);
 
   const portions = cartPortions(cart);
   const total = cartTotalVnd(cart);
   const point = deliveryPoints.find((p) => p.id === pointId) ?? null;
 
+  const suggestions = suggestHidden ? [] : matchSavedPhones(savedPhones, phone);
+
   function onPhoneChange(value: string) {
     setPhone(value);
+    setSuggestHidden(false);
     setErrors((e) => ({ ...e, phone: undefined }));
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const seq = ++requestSeq.current;
-    const normalized = normalizePhone(value);
-    if (!/^\d+$/.test(normalized) || normalized.length < SUGGEST_MIN_DIGITS) {
-      setSuggestions([]);
-      setSuggestNote(null);
-      return;
-    }
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      suggestPhonesAction(normalized)
-        .then((res) => {
-          if (seq !== requestSeq.current) return;
-          if (res.ok) {
-            setSuggestions(res.suggestions);
-            setSuggestNote(null);
-          } else {
-            setSuggestions([]);
-            setSuggestNote(res.message);
-          }
-        })
-        .catch(() => {
-          if (seq === requestSeq.current) setSuggestions([]);
-        });
-    }, SUGGEST_DELAY_MS);
   }
 
-  function pickSuggestion(s: PhoneSuggestion) {
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    requestSeq.current++;
+  function pickSuggestion(s: SavedPhone) {
     setPhone(s.phone);
-    setSuggestions([]);
-    setSuggestNote(null);
+    setSuggestHidden(true);
     setErrors((e) => ({ ...e, phone: undefined }));
-    if (s.lastDeliveryPointId && deliveryPoints.some((p) => p.id === s.lastDeliveryPointId)) {
-      setPointId(s.lastDeliveryPointId);
+    if (s.deliveryPointId && deliveryPoints.some((p) => p.id === s.deliveryPointId)) {
+      setPointId(s.deliveryPointId);
       setErrors((e) => ({ ...e, point: undefined }));
     }
+  }
+
+  function removeSuggestion(s: SavedPhone) {
+    setSavedPhones(forgetPhone(s.phone));
   }
 
   async function goConfirm(event: React.FormEvent) {
@@ -173,15 +140,9 @@ export function OrderForm({
     if (!point) next.point = "Vui lòng chọn điểm giao.";
     setErrors(next);
     if (Object.keys(next).length > 0) return;
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    requestSeq.current++;
     if (p.ok) setPhone(p.phone);
     setName(cleanName);
-    setSuggestions([]);
-    setSuggestNote(null);
+    setSuggestHidden(true);
     setFailure(null);
     setCheckError(null);
     if (inFlight.current) return;
@@ -228,6 +189,8 @@ export function OrderForm({
       const result = await placeOrderAction({ ...payload, clientRequestId: pendingRequest.current.id });
       if (result.ok) {
         pendingRequest.current = null;
+        // Nhớ số và điểm giao trên máy này để lần sau gợi ý (không gửi đi đâu).
+        setSavedPhones(rememberPhone(payload.phone, payload.deliveryPointId));
         // Chỉ xóa giỏ khi server đã nhận đơn.
         update(() => emptyCart());
         setDone(result);
@@ -487,25 +450,37 @@ export function OrderForm({
             {errors.phone}
           </p>
         ) : null}
-        {suggestNote ? <p className="text-sm text-stone-600">{suggestNote}</p> : null}
         {suggestions.length > 0 ? (
-          <ul aria-label="Số đã đặt trước đây" data-testid="phone-suggestions" className="space-y-1">
-            {suggestions.map((s) => (
-              <li key={s.phone}>
-                <button
-                  type="button"
-                  onClick={() => pickSuggestion(s)}
-                  className="flex min-h-[44px] w-full min-w-0 flex-col items-start justify-center rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-left hover:bg-amber-100"
-                >
-                  <span className="font-mono text-base font-semibold text-stone-900">{s.phone}</span>
-                  {s.lastDeliveryPointName ? (
-                    <span className="min-w-0 break-words text-xs text-stone-600">
-                      Giao lần trước: {s.lastDeliveryPointName}
-                    </span>
-                  ) : null}
-                </button>
-              </li>
-            ))}
+          <ul aria-label="Số đã đặt trên máy này" data-testid="phone-suggestions" className="space-y-1">
+            {suggestions.map((s) => {
+              const lastPoint = s.deliveryPointId
+                ? (deliveryPoints.find((p) => p.id === s.deliveryPointId) ?? null)
+                : null;
+              return (
+                <li key={s.phone} className="flex min-w-0 items-stretch gap-2">
+                  <button
+                    type="button"
+                    onClick={() => pickSuggestion(s)}
+                    className="flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-left hover:bg-amber-100"
+                  >
+                    <span className="font-mono text-base font-semibold text-stone-900">{s.phone}</span>
+                    {lastPoint ? (
+                      <span className="min-w-0 break-words text-xs text-stone-600">
+                        Giao lần trước: {lastPoint.name}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeSuggestion(s)}
+                    aria-label={`Xóa ${s.phone}`}
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-white px-3 text-sm font-semibold text-stone-800 hover:bg-stone-100"
+                  >
+                    Xóa
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         ) : null}
       </div>

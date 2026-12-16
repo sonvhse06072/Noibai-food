@@ -699,6 +699,7 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
               await hooks.afterFindFirst?.();
               return r;
             }) as typeof tx.order.findFirst,
+            count: tx.order.count.bind(tx.order),
             create: tx.order.create.bind(tx.order),
             updateMany: tx.order.updateMany.bind(tx.order),
             findUniqueOrThrow: tx.order.findUniqueOrThrow.bind(tx.order),

@@ -758,6 +758,7 @@ async function placeInTx(
   });
   if (replay) return replay;
 
+  // Lượt IP bị tính cả khi lần đặt này thất bại vì lý do khác sau đó (hết món, PHONE_ORDER_LIMIT): chấp nhận được.
   if (takeIpSlot && !takeIpSlot()) return fail("IP_RATE_LIMIT");
 
   const deliveryPoint = await tx.deliveryPoint.findUnique({

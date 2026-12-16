@@ -14,7 +14,8 @@ FROM deps AS migrate
 COPY prisma ./prisma
 CMD ["npx", "prisma", "migrate", "deploy"]
 
-# One-off demo seed (docker compose --profile seed run --rm seed).
+# One-off seed (docker compose run --rm seed). Without arguments it only creates
+# the admin account; demo data needs an explicit --demo.
 # The runner image has no tsx, so this target keeps the full dev node_modules.
 FROM deps AS seed
 RUN addgroup --system --gid 1001 nodejs \
@@ -29,7 +30,6 @@ ENV UPLOAD_DIR=/app/uploads
 # Same uid as the app so images it writes into the shared volume stay usable.
 USER nextjs
 ENTRYPOINT ["node_modules/.bin/tsx", "prisma/seed.ts"]
-CMD ["--demo"]
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules

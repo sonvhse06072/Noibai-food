@@ -644,6 +644,29 @@ describe("prisma/seed", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  it("without --demo creates only the admin: no shop, dish, set meal or meal", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-nodemo-"));
+    const result = await seedDatabase({
+      env: { ADMIN_USERNAME: "sysadmin", ADMIN_PASSWORD: "Another$ecret99" },
+      db: fake.db,
+      uploadDir: dir,
+      log: () => {},
+      warn: () => {},
+    });
+    expect(result.demoSeeded).toBe(false);
+    expect(fake.accounts).toHaveLength(1);
+    expect(fake.accounts[0].role).toBe(Role.ADMIN);
+    expect(fake.shops).toHaveLength(0);
+    expect(result.deliveryPointsCount).toBe(0);
+    expect(result.mealWindowsCount).toBe(0);
+    expect(await readdir(dir)).toEqual([]);
+    for (const [key, value] of Object.entries(fake)) {
+      if (key === "db" || key === "accounts") continue;
+      if (Array.isArray(value)) expect(value, key).toHaveLength(0);
+    }
+  });
+
   it("refuses --reset without --demo", async () => {
     const { db, accounts } = createFakeDemoDb();
     await expect(
@@ -1080,7 +1103,8 @@ describe("prisma/seed", () => {
 
     expect(dockerfile).toMatch(/^FROM deps AS seed$/m);
     expect(dockerfile).toContain('ENTRYPOINT ["node_modules/.bin/tsx", "prisma/seed.ts"]');
-    expect(dockerfile).toContain('CMD ["--demo"]');
+    // No default CMD: `docker compose run --rm seed` must only create the admin.
+    expect(dockerfile).not.toMatch(/^CMD .*--demo/m);
 
     expect(envExample).toMatch(/^DEMO_SELLER_PASSWORD="change-me-[^"]+"$/m);
 

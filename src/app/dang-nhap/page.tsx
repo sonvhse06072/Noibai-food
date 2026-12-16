@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { APP_NAME } from "@/lib/app-info";
+import { APP_NAME, NOINDEX_ROBOTS } from "@/lib/app-info";
 import { getCurrentSession } from "@/lib/auth/page-guard";
 import { homePathForRole } from "@/lib/auth/routes";
 import { LoginForm } from "./login-form";
 
 export const metadata: Metadata = {
   title: "Đăng nhập",
+  robots: NOINDEX_ROBOTS,
 };
 
 export const dynamic = "force-dynamic";

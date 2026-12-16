@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { logoutAction } from "@/app/dang-nhap/actions";
-import { APP_NAME } from "@/lib/app-info";
+import { APP_NAME, NOINDEX_ROBOTS } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { countUnseenOrders } from "@/lib/quan/orders";
 import { getShopMealStatus } from "@/lib/quan/shop-meal";
@@ -10,6 +10,8 @@ import { QuanTabs } from "./quan-tabs";
 
 export const metadata: Metadata = {
   title: `Quán - ${APP_NAME}`,
+  // Khu quán (/quan/mon, /quan/don, /quan/qr…) không cho máy tìm kiếm lập chỉ mục.
+  robots: NOINDEX_ROBOTS,
 };
 
 export const dynamic = "force-dynamic";

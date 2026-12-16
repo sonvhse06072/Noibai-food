@@ -57,6 +57,10 @@ export function DishCard({ dish }: { dish: DishCardData }) {
             <img
               src={dish.imageUrl}
               alt={dish.name}
+              width={64}
+              height={64}
+              loading="lazy"
+              decoding="async"
               className={`h-full w-full object-cover ${available ? "" : "opacity-50 grayscale"}`}
             />
           ) : (

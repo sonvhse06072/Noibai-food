@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import type { LookupResult } from "@/lib/khach/lookup";
+import { shopRejection } from "@/lib/khach/rejection";
 import { formatPriceVnd, formatRetailLine, lineTotalVnd, sharedOrdererName } from "@/lib/quan/format";
 import { lookupOrdersAction, type LookupFormState } from "./actions";
 import { OrderActions } from "./order-actions";
@@ -78,6 +79,17 @@ export function LookupForm({ maxPortions, nameMax }: { maxPortions: number; name
                 <p data-testid="lookup-status" className="text-base font-semibold text-stone-900">
                   {o.statusLabel}
                 </p>
+                {shopRejection(o) ? (
+                  <p data-testid="lookup-rejected" className="break-words text-sm text-red-700">
+                    {shopRejection(o)?.label}
+                    {shopRejection(o)?.reason ? (
+                      <>
+                        {" "}
+                        — Lý do: <span data-testid="lookup-reject-reason">{shopRejection(o)?.reason}</span>
+                      </>
+                    ) : null}
+                  </p>
+                ) : null}
                 {oneName ? (
                   <p data-testid="lookup-orderer" className="break-words text-sm text-stone-800">
                     Người đặt: <strong>{oneName}</strong>

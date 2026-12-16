@@ -24,6 +24,8 @@ describe.skipIf(!hasDb)("lookupOrdersByPhone trên Postgres thật", () => {
     smToday: `lk-smt-${tag}`,
     smYesterday: `lk-smy-${tag}`,
   };
+  const phoneC = phoneA.slice(0, 9) + ((Number(phoneA[9]) + 2) % 10);
+  const codeRejected = `R${tag}`.toUpperCase().slice(0, 8).padEnd(8, "C");
   const codeToday = `T${tag}`.toUpperCase().slice(0, 8).padEnd(8, "A");
   const codeYesterday = `Y${tag}`.toUpperCase().slice(0, 8).padEnd(8, "B");
 
@@ -89,6 +91,20 @@ describe.skipIf(!hasDb)("lookupOrdersByPhone trên Postgres thật", () => {
     });
     await prisma.order.create({
       data: {
+        code: codeRejected,
+        shopId: ids.shop,
+        shopMealId: ids.smToday,
+        deliveryPointId: ids.dp,
+        phoneNormalized: phoneC,
+        status: "CANCELLED",
+        cancelledBy: "SHOP",
+        cancelReason: "Hết món",
+        totalVnd: 10000,
+        items: { create: [{ ordererName: "Khách", itemName: "Suất", unitPriceVnd: 10000, quantity: 1 }] },
+      },
+    });
+    await prisma.order.create({
+      data: {
         code: codeYesterday,
         shopId: ids.shop,
         shopMealId: ids.smYesterday,
@@ -136,5 +152,16 @@ describe.skipIf(!hasDb)("lookupOrdersByPhone trên Postgres thật", () => {
 
     const rB = await lookupOrdersByPhone(phoneB, { db: prisma, limiter, now: () => now });
     expect(rB).toMatchObject({ ok: true, orders: [] });
+  });
+
+  it("trả cancelledBy và cancelReason của đơn quán từ chối", async () => {
+    const r = await lookupOrdersByPhone(phoneC, {
+      db: prisma,
+      limiter: createRequestRateLimiter(10),
+      now: () => now,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.orders[0]).toMatchObject({ cancelledBy: "SHOP", cancelReason: "Hết món" });
   });
 });

@@ -1,4 +1,4 @@
-import type { OrderStatus, PrismaClient } from "@prisma/client";
+import type { OrderActor, OrderStatus, PrismaClient } from "@prisma/client";
 import { db as defaultDb } from "@/lib/db";
 import { createRequestRateLimiter, type RequestRateLimiter } from "@/lib/auth/ratelimit";
 import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
@@ -65,6 +65,10 @@ export interface LookupOrder {
   mealLabel: string;
   status: OrderStatus;
   statusLabel: string;
+  /** Ai hủy đơn; null khi chưa hủy hoặc đơn cũ không ghi lại. */
+  cancelledBy: OrderActor | null;
+  /** Lý do hủy; null nếu không có. */
+  cancelReason: string | null;
   /** Khách còn sửa/hủy được (Đơn mới hoặc Đang làm). */
   editable: boolean;
   totalVnd: number;
@@ -116,6 +120,8 @@ export async function lookupOrdersByPhone(
     select: {
       code: true,
       status: true,
+      cancelledBy: true,
+      cancelReason: true,
       totalVnd: true,
       deliveryPointId: true,
       deliveryPoint: { select: { name: true } },
@@ -159,6 +165,8 @@ export async function lookupOrdersByPhone(
       mealLabel: LOOKUP_MEAL_LABELS[r.shopMeal.mealType],
       status: r.status,
       statusLabel: STATUS_LABELS[r.status],
+      cancelledBy: r.cancelledBy ?? null,
+      cancelReason: r.cancelReason ?? null,
       editable: MERGEABLE_STATUSES.includes(r.status),
       totalVnd: r.totalVnd,
       deliveryPointId: r.deliveryPointId,

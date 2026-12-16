@@ -334,6 +334,34 @@ describe("DB sessions", () => {
     expect(await validateSession(b.token, deps)).not.toBeNull();
   });
 
+  it("expires an ADMIN session idle for more than 24 hours and deletes it", async () => {
+    const acc = fake.addAccount({ username: "adm", passwordHash: "x", role: "ADMIN" });
+    const deps = { db: fake.db, now: c.now };
+    const { token } = await createSession(acc.id, deps);
+    c.advance(24 * 3600_000 + 1000);
+    expect(await validateSession(token, deps)).toBeNull();
+    expect(fake.sessions).toHaveLength(0);
+  });
+
+  it("keeps an actively used ADMIN session valid and refreshes lastSeenAt", async () => {
+    const acc = fake.addAccount({ username: "adm", passwordHash: "x", role: "ADMIN" });
+    const deps = { db: fake.db, now: c.now };
+    const { token } = await createSession(acc.id, deps);
+    c.advance(23 * 3600_000);
+    expect(await validateSession(token, deps)).not.toBeNull();
+    expect(fake.sessions[0].lastSeenAt.getTime()).toBe(c.now().getTime());
+    c.advance(23 * 3600_000);
+    expect(await validateSession(token, deps)).not.toBeNull();
+  });
+
+  it("keeps a shop session valid after 3 idle days", async () => {
+    const acc = fake.addAccount({ username: "ban", passwordHash: "x", shopId: "shop1" });
+    const deps = { db: fake.db, now: c.now };
+    const { token } = await createSession(acc.id, deps);
+    c.advance(3 * 24 * 3600_000);
+    expect(await validateSession(token, deps)).not.toBeNull();
+  });
+
   it("refreshes lastSeenAt at most every few minutes", async () => {
     const acc = fake.addAccount({ username: "u", passwordHash: "x" });
     const deps = { db: fake.db, now: c.now };

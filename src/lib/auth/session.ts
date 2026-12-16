@@ -28,6 +28,9 @@ export interface ValidSession {
 /** Only refresh lastSeenAt when it is older than this, to avoid a write per request. */
 const LAST_SEEN_REFRESH_MS = 5 * 60 * 1000;
 
+/** ADMIN sessions expire after this long without use (shop sessions keep the absolute max age only). */
+export const ADMIN_IDLE_MS = 24 * 60 * 60 * 1000;
+
 function resolve(deps: SessionDeps | undefined) {
   return {
     db: deps?.db ?? defaultDb,
@@ -90,6 +93,14 @@ export async function validateSession(
 
   if (session.account.isLocked) {
     await db.session.deleteMany({ where: { accountId: session.accountId } });
+    return null;
+  }
+
+  if (
+    session.account.role === "ADMIN" &&
+    current.getTime() - session.lastSeenAt.getTime() > ADMIN_IDLE_MS
+  ) {
+    await db.session.deleteMany({ where: { id: session.id } });
     return null;
   }
 

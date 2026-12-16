@@ -32,7 +32,7 @@ async function resolveToken(deps: GuardDeps | undefined): Promise<string | null>
   return readSessionToken(await cookies());
 }
 
-/** Any signed-in, non-locked account; throws AuthError(401) otherwise. */
+/** Any signed-in account that is not locked and whose shop is not locked; throws AuthError(401) otherwise. */
 export async function requireSession(deps?: GuardDeps): Promise<ValidSession> {
   const token = await resolveToken(deps);
   const session = await validateSession(token, deps);

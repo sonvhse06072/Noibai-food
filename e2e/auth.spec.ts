@@ -66,13 +66,16 @@ function unique(prefix: string): string {
 async function createAccount(opts: {
   role: Role;
   locked?: boolean;
+  shopLocked?: boolean;
   withShop?: boolean;
-}): Promise<{ id: string; username: string }> {
+}): Promise<{ id: string; username: string; shopId: string | null }> {
   if (!prisma) throw new Error("no database");
   let shopId: string | null = null;
   if (opts.role === Role.SELLER) {
     const slug = unique("e2e-quan");
-    const shop = await prisma.shop.create({ data: { slug, name: `Quán ${slug}` } });
+    const shop = await prisma.shop.create({
+      data: { slug, name: `Quán ${slug}`, isLocked: opts.shopLocked ?? false },
+    });
     createdShops.push(shop.id);
     shopId = shop.id;
   }
@@ -89,7 +92,7 @@ async function createAccount(opts: {
   });
   createdAccounts.push(account.id);
   createdUsernames.push(username);
-  return { id: account.id, username };
+  return { id: account.id, username, shopId };
 }
 
 async function login(page: Page, username: string, password = PASSWORD) {
@@ -178,6 +181,35 @@ test.describe("đăng nhập (cần database)", () => {
     await page.goto("/quan");
     await expect(page).toHaveURL(/\/dang-nhap$/);
     expect(await prisma!.session.count({ where: { accountId: seller.id } })).toBe(0);
+  });
+
+  test("quán bị khóa thì tài khoản quán không đăng nhập được, mở khóa thì vào lại", async ({ page }) => {
+    const seller = await createAccount({ role: Role.SELLER, shopLocked: true });
+    await login(page, seller.username);
+    await expect(page.locator("form [role=alert]")).toContainText(
+      "Quán đang tạm khóa. Liên hệ quản trị.",
+    );
+    await expect(page).toHaveURL(/\/dang-nhap$/);
+
+    await prisma!.shop.update({ where: { id: seller.shopId! }, data: { isLocked: false } });
+    await login(page, seller.username);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    const account = await prisma!.account.findUniqueOrThrow({ where: { id: seller.id } });
+    expect(account.isLocked).toBe(false);
+  });
+
+  test("đang đăng nhập mà quán bị khóa thì lần tải trang kế tiếp bị đăng xuất", async ({ page }) => {
+    const seller = await createAccount({ role: Role.SELLER });
+    await login(page, seller.username);
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+
+    await prisma!.shop.update({ where: { id: seller.shopId! }, data: { isLocked: true } });
+
+    await page.reload();
+    await expect(page).toHaveURL(/\/dang-nhap$/);
+    expect(await prisma!.session.count({ where: { accountId: seller.id } })).toBe(0);
+    const account = await prisma!.account.findUniqueOrThrow({ where: { id: seller.id } });
+    expect(account.isLocked).toBe(false);
   });
 
   test("sai mật khẩu 5 lần thì báo chặn tạm", async ({ page }) => {

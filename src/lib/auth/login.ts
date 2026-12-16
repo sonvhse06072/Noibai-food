@@ -24,6 +24,7 @@ export type LoginResult =
   | { ok: true; user: SessionUser }
   | { ok: false; reason: "invalid_credentials" }
   | { ok: false; reason: "account_locked" }
+  | { ok: false; reason: "shop_locked" }
   | { ok: false; reason: "rate_limited"; retryAfterSeconds: number };
 
 /**
@@ -52,7 +53,10 @@ export async function authenticate(
   }
 
   const account = name
-    ? await db.account.findUnique({ where: { username: name } })
+    ? await db.account.findUnique({
+        where: { username: name },
+        include: { shop: { select: { isLocked: true } } },
+      })
     : null;
   const passwordOk = account
     ? await verifyPassword(password, account.passwordHash)
@@ -70,6 +74,12 @@ export async function authenticate(
 
   if (account.isLocked) {
     return { ok: false, reason: "account_locked" };
+  }
+
+  // Shop lock is checked only after the right password, so it reveals nothing
+  // to someone guessing. Independent of Account.isLocked; ADMIN has no shop.
+  if (account.shop?.isLocked) {
+    return { ok: false, reason: "shop_locked" };
   }
 
   return {

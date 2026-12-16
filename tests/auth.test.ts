@@ -12,14 +12,19 @@ import {
 import { AuthError, requireAdmin, requireSeller, requireSession } from "@/lib/auth/guards";
 import { authenticate, normalizeUsername, type LoginDb } from "@/lib/auth/login";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { DIRECT_CLIENT_KEY } from "@/lib/client-ip";
 import {
   LOCKOUT_MS,
+  LOGIN_ATTEMPT_RETENTION_MS,
+  LOGIN_LIMITS,
   MAX_FAILED_ATTEMPTS,
-  checkLoginAllowed,
+  loginAttemptWhereForUser,
   loginIdentifier,
+  loginKeys,
   normalizeUsername as normalizeUsernameFromRateLimit,
-  recordLoginFailure,
-  recordLoginSuccess,
+  pruneLoginAttempts,
+  releaseLoginAttempt,
+  reserveLoginAttempt,
   type RateLimitDb,
 } from "@/lib/auth/ratelimit";
 import {
@@ -35,23 +40,34 @@ import {
 /* ------------------------------------------------------------------ */
 
 type Where = Record<string, unknown>;
-const matches = (row: Record<string, unknown>, where: Where) =>
+const toNum = (x: unknown) => (x instanceof Date ? x.getTime() : x);
+const matches = (row: Record<string, unknown>, where: Where): boolean =>
   Object.entries(where).every(([k, v]) => {
+    if (k === "OR") return (v as Where[]).some((w) => matches(row, w));
     const actual = row[k];
     if (v && typeof v === "object" && !(v instanceof Date)) {
-      const cond = v as { lte?: Date | number; gte?: Date | number };
-      if ("lte" in cond && cond.lte !== undefined) {
-        const a = actual instanceof Date ? actual.getTime() : actual;
-        const b = cond.lte instanceof Date ? cond.lte.getTime() : cond.lte;
-        if (typeof a !== "number" || a > b) return false;
-      }
-      if ("gte" in cond && cond.gte !== undefined) {
-        const a = actual instanceof Date ? actual.getTime() : actual;
-        const b = cond.gte instanceof Date ? cond.gte.getTime() : cond.gte;
-        if (typeof a !== "number" || a < b) return false;
+      const cond = v as Record<string, unknown>;
+      const a = toNum(actual);
+      for (const [op, raw] of Object.entries(cond)) {
+        if (raw === undefined) continue;
+        if (op === "in") {
+          if (!(raw as unknown[]).includes(actual)) return false;
+          continue;
+        }
+        if (op === "startsWith") {
+          if (typeof actual !== "string" || !actual.startsWith(raw as string)) return false;
+          continue;
+        }
+        const b = toNum(raw) as number;
+        if (typeof a !== "number") return false;
+        if (op === "lt" && !(a < b)) return false;
+        if (op === "lte" && !(a <= b)) return false;
+        if (op === "gt" && !(a > b)) return false;
+        if (op === "gte" && !(a >= b)) return false;
       }
       return true;
     }
+    if (v instanceof Date) return actual instanceof Date && actual.getTime() === v.getTime();
     return actual === v;
   });
 
@@ -60,6 +76,9 @@ function applyData<T extends Record<string, unknown>>(row: T, data: Where): T {
     if (v && typeof v === "object" && "increment" in v) {
       (row as Record<string, unknown>)[k] =
         (row[k] as number) + (v as { increment: number }).increment;
+    } else if (v && typeof v === "object" && "decrement" in v) {
+      (row as Record<string, unknown>)[k] =
+        (row[k] as number) - (v as { decrement: number }).decrement;
     } else {
       (row as Record<string, unknown>)[k] = v;
     }
@@ -119,9 +138,11 @@ function createFakeDb() {
         rows.forEach((r) => applyData(r, data));
         return { count: rows.length };
       },
-      async upsert({ where, create, update }: { where: Where; create: Where; update: Where }) {
-        const row = attempts.find((r) => matches(r, where));
-        if (row) return { ...applyData(row, update) };
+      async createMany({ data, skipDuplicates }: { data: Where; skipDuplicates?: boolean }) {
+        if (attempts.some((r) => r.identifier === data.identifier)) {
+          if (skipDuplicates) return { count: 0 };
+          throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        }
         const created = {
           id: id(),
           failedCount: 0,
@@ -129,10 +150,10 @@ function createFakeDb() {
           lockedUntil: null,
           createdAt: new Date(),
           updatedAt: new Date(),
-          ...create,
+          ...data,
         } as LoginAttempt;
         attempts.push(created);
-        return { ...created };
+        return { count: 1 };
       },
       async deleteMany({ where }: { where: Where }) {
         let count = 0;
@@ -400,10 +421,12 @@ describe("guards", () => {
   });
 });
 
-describe("failed-login limit", () => {
+// Many logins with real bcrypt (cost 4 + dummy hash): allow more than the 5 s default.
+describe("failed-login limits", { timeout: 30_000 }, () => {
   let fake: ReturnType<typeof createFakeDb>;
   let c: ReturnType<typeof clock>;
   const PASSWORD = "mat-khau-dung";
+  const IP = "203.0.113.7";
   let passwordHash: string;
 
   beforeEach(async () => {
@@ -413,25 +436,53 @@ describe("failed-login limit", () => {
     fake.addAccount({ username: "ban1", passwordHash, shopId: "s1" });
   });
 
-  const login = (username: string, password: string) =>
-    authenticate(username, password, { db: fake.db, now: c.now });
+  const login = (username: string, password: string, ip = IP) =>
+    authenticate(username, password, ip, { db: fake.db, now: c.now });
+  const row = (identifier: string) => fake.attempts.find((r) => r.identifier === identifier);
 
-  it("correct password logs in", async () => {
+  it("limits: ip 20/15', pair 5/5', user 30/15'", () => {
+    expect(LOGIN_LIMITS).toEqual({
+      ip: { max: 20, windowMs: 15 * 60_000 },
+      pair: { max: 5, windowMs: 5 * 60_000 },
+      user: { max: 30, windowMs: 15 * 60_000 },
+    });
+    expect(MAX_FAILED_ATTEMPTS).toBe(5);
+    expect(LOCKOUT_MS).toBe(5 * 60_000);
+  });
+
+  it("keys are prefixed, normalized and cannot be confused through '|'", () => {
+    expect(loginKeys(" Ban1 ", "1.2.3.4")).toEqual({
+      ip: "ip:1.2.3.4",
+      pair: "pair:ban1|1.2.3.4",
+      user: "user:ban1",
+    });
+    expect(loginKeys("a|b", "c").pair).not.toBe(loginKeys("a", "b|c").pair);
+    expect(loginKeys("Ban1", DIRECT_CLIENT_KEY)).toEqual({
+      ip: null,
+      pair: "pair:ban1|direct",
+      user: "user:ban1",
+    });
+    const long = loginKeys("x".repeat(10_000), "y".repeat(10_000));
+    expect(long.pair.length).toBeLessThan(300);
+  });
+
+  it("correct password logs in and leaves no failure counted", async () => {
     const res = await login("ban1", PASSWORD);
     expect(res).toMatchObject({ ok: true, user: { username: "ban1" } });
+    expect(row("pair:ban1|" + IP)).toBeUndefined();
+    expect(row("user:ban1")?.failedCount).toBe(0);
+    expect(row("ip:" + IP)?.failedCount).toBe(0);
   });
 
   it("normalizes username case and whitespace on login", async () => {
     expect(normalizeUsername).toBe(loginIdentifier);
     expect(normalizeUsernameFromRateLimit).toBe(loginIdentifier);
     expect(normalizeUsername(" Ban1 ")).toBe("ban1");
-
     const res = await login(" Ban1 ", PASSWORD);
     expect(res).toMatchObject({ ok: true, user: { username: "ban1" } });
   });
 
-  it("after 5 wrong passwords the 6th attempt is blocked even with the right password, then reopens", async () => {
-    expect(MAX_FAILED_ATTEMPTS).toBe(5);
+  it("after 5 wrong passwords from one address the pair is blocked even with the right password, then reopens", async () => {
     for (let i = 1; i <= 4; i++) {
       expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
     }
@@ -443,48 +494,110 @@ describe("failed-login limit", () => {
     if (!sixth.ok && sixth.reason === "rate_limited") {
       expect(sixth.retryAfterSeconds).toBe(LOCKOUT_MS / 1000);
     }
+    // Refused attempts are not counted again.
+    expect(row("pair:ban1|" + IP)?.failedCount).toBe(5);
+    expect(row("user:ban1")?.failedCount).toBe(5);
+    expect(row("ip:" + IP)?.failedCount).toBe(5);
 
-    // Different case / spaces count as the same username.
     expect(await login("  BAN1 ", PASSWORD)).toMatchObject({ reason: "rate_limited" });
-
     c.advance(LOCKOUT_MS - 1000);
     expect(await login("ban1", PASSWORD)).toMatchObject({ reason: "rate_limited" });
-
     c.advance(1000);
     expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
   });
 
-  it("after the lockout expires, the counter starts again from zero", async () => {
-    for (let i = 0; i < 5; i++) await login("ban1", "sai");
-    c.advance(LOCKOUT_MS);
-    for (let i = 0; i < 4; i++) {
-      expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
-    }
-    expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
+  it("another address can still log in while one address is blocked for that username", async () => {
+    for (let i = 0; i < 10; i++) await login("ban1", "sai", "198.51.100.1");
+    expect(await login("ban1", PASSWORD, "198.51.100.1")).toMatchObject({ reason: "rate_limited" });
+    expect(await login("ban1", PASSWORD, "198.51.100.2")).toMatchObject({ ok: true });
   });
 
-  it("a correct login resets the consecutive failure count", async () => {
+  it("a correct login clears the pair and gives back its ip/user slot", async () => {
     for (let i = 0; i < 4; i++) await login("ban1", "sai");
     expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
-    expect(fake.attempts).toHaveLength(0);
+    expect(row("pair:ban1|" + IP)).toBeUndefined();
+    expect(row("user:ban1")?.failedCount).toBe(4);
+    expect(row("ip:" + IP)?.failedCount).toBe(4);
     for (let i = 0; i < 4; i++) {
       expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
     }
     expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
   });
 
-  it("limits are per username", async () => {
-    fake.addAccount({ username: "ban2", passwordHash, shopId: "s2" });
-    for (let i = 0; i < 5; i++) await login("ban1", "sai");
+  it("one address trying many usernames is blocked after 20 failures", async () => {
+    for (let i = 1; i <= 19; i++) {
+      expect(await login(`ten-${i}`, "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
+    }
+    expect(await login("ten-20", "sai")).toMatchObject({ reason: "rate_limited" });
     expect(await login("ban1", PASSWORD)).toMatchObject({ reason: "rate_limited" });
-    expect(await login("ban2", PASSWORD)).toMatchObject({ ok: true });
+    // The blocked attempt took nothing on its pair/user keys.
+    expect(row("user:ban1")?.failedCount ?? 0).toBe(0);
+    expect(row(`pair:ban1|${IP}`)?.failedCount ?? 0).toBe(0);
+    // Another address is not affected.
+    expect(await login("ban1", PASSWORD, "198.51.100.9")).toMatchObject({ ok: true });
+    c.advance(LOGIN_LIMITS.ip.windowMs);
+    expect(await login("ban1", PASSWORD)).toMatchObject({ ok: true });
   });
 
-  it("unknown usernames are counted too and give the same error", async () => {
-    for (let i = 0; i < 4; i++) {
-      expect(await login("khong-ton-tai", "x")).toEqual({ ok: false, reason: "invalid_credentials" });
+  it("unknown address (direct): no shared ip limit, pair and user limits still apply", async () => {
+    fake.addAccount({ username: "admin", passwordHash, role: "ADMIN" });
+    for (let i = 0; i < 25; i++) {
+      expect(await login(`ten-${i}`, "sai", DIRECT_CLIENT_KEY)).toEqual({
+        ok: false,
+        reason: "invalid_credentials",
+      });
     }
-    expect(await login("khong-ton-tai", "x")).toMatchObject({ reason: "rate_limited" });
+    expect(fake.attempts.some((r) => r.identifier.startsWith("ip:"))).toBe(false);
+    expect(await login("admin", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({
+      ok: true,
+      user: { role: "ADMIN" },
+    });
+
+    // pair (username + "direct"): blocked after 5 failures, even with the right password.
+    for (let i = 0; i < 4; i++) {
+      expect(await login("ban1", "sai", DIRECT_CLIENT_KEY)).toEqual({
+        ok: false,
+        reason: "invalid_credentials",
+      });
+    }
+    expect(await login("ban1", "sai", DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    expect(row("pair:ban1|direct")?.failedCount).toBe(5);
+
+    // user: 30 failures over any addresses block "direct" too.
+    for (let i = 0; i < 25; i++) await login("ban1", "sai", `10.1.${Math.floor(i / 5)}.${i % 5}`);
+    expect(row("user:ban1")?.failedCount).toBe(30);
+    c.advance(LOCKOUT_MS); // pair window over, user window (15') still open
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ reason: "rate_limited" });
+    c.advance(LOGIN_LIMITS.user.windowMs);
+    expect(await login("ban1", PASSWORD, DIRECT_CLIENT_KEY)).toMatchObject({ ok: true });
+  });
+
+  it("a username is blocked for every address after 30 failures", async () => {
+    for (let i = 0; i < 30; i++) {
+      await login("ban1", "sai", `10.0.${Math.floor(i / 5)}.${i % 5}`);
+    }
+    expect(row("user:ban1")?.failedCount).toBe(30);
+    expect(await login("ban1", PASSWORD, "10.9.9.9")).toMatchObject({ reason: "rate_limited" });
+    // Nothing was left reserved on the new address's pair or ip keys.
+    expect(row("pair:ban1|10.9.9.9")?.failedCount).toBe(0);
+    expect(row("ip:10.9.9.9")?.failedCount ?? 0).toBe(0);
+    c.advance(LOGIN_LIMITS.user.windowMs);
+    expect(await login("ban1", PASSWORD, "10.9.9.9")).toMatchObject({ ok: true });
+  });
+
+  it("the error is the same for existing and unknown usernames", async () => {
+    fake.addAccount({ username: "ban2", passwordHash, shopId: "s2" });
+    const seq = async (name: string, ip: string) => {
+      const out = [];
+      for (let i = 0; i < 6; i++) out.push(await login(name, "sai", ip));
+      return out;
+    };
+    const known = await seq("ban2", "192.0.2.1");
+    const unknown = await seq("khong-ton-tai", "192.0.2.2");
+    expect(unknown).toEqual(known);
+    expect(known[0]).toEqual({ ok: false, reason: "invalid_credentials" });
+    expect(known[5]).toMatchObject({ ok: false, reason: "rate_limited" });
   });
 
   it("locked accounts cannot log in, but only after the right password", async () => {
@@ -493,82 +606,66 @@ describe("failed-login limit", () => {
     expect(await login("ban1", PASSWORD)).toEqual({ ok: false, reason: "account_locked" });
   });
 
-  it("low-level helpers: check / failure / success", async () => {
+  it("reserving is refused once the pair is full and nothing else is counted", async () => {
     const deps = { db: fake.db, now: c.now };
-    expect(await checkLoginAllowed("x", deps)).toEqual({ allowed: true });
-    for (let i = 0; i < 4; i++) {
-      expect(await recordLoginFailure("x", deps)).toEqual({ allowed: true });
+    for (let i = 0; i < 5; i++) {
+      expect((await reserveLoginAttempt("x", IP, deps)).allowed).toBe(true);
     }
-    expect((await recordLoginFailure("x", deps)).allowed).toBe(false);
-    expect((await checkLoginAllowed("x", deps)).allowed).toBe(false);
-    await recordLoginSuccess("x", deps);
-    expect(await checkLoginAllowed("x", deps)).toEqual({ allowed: true });
+    const refused = await reserveLoginAttempt("x", IP, deps);
+    expect(refused).toMatchObject({ allowed: false, retryAfterSeconds: 300 });
+    expect(row("user:x")?.failedCount).toBe(5);
+    const ok = await reserveLoginAttempt("x", "other", deps);
+    if (!ok.allowed) throw new Error("expected allowed");
+    await releaseLoginAttempt(ok.reservation, deps);
+    expect(row("pair:x|other")).toBeUndefined();
+    expect(row("user:x")?.failedCount).toBe(5);
   });
 
-  it("old failures outside the window do not count", async () => {
-    for (let i = 0; i < 4; i++) await login("ban1", "sai");
-    c.advance(16 * 60_000);
-    expect(await login("ban1", "sai")).toEqual({ ok: false, reason: "invalid_credentials" });
-    expect(fake.attempts[0].failedCount).toBe(1);
+  it("logins delete LoginAttempt rows older than one day", async () => {
+    await login("cu", "sai", "192.0.2.50");
+    expect(fake.attempts.map((r) => r.identifier).sort()).toEqual(
+      ["ip:192.0.2.50", "pair:cu|192.0.2.50", "user:cu"],
+    );
+    fake.attempts.push({
+      id: "legacy",
+      identifier: "ban-cu",
+      failedCount: 3,
+      lastFailedAt: null,
+      lockedUntil: null,
+      createdAt: c.now(),
+      updatedAt: c.now(),
+    });
+    c.advance(LOGIN_ATTEMPT_RETENTION_MS - 1000);
+    await login("ban1", PASSWORD);
+    expect(row("user:cu")).toBeDefined();
+    c.advance(2000);
+    await login("ban1", PASSWORD);
+    expect(row("user:cu")).toBeUndefined();
+    expect(row("pair:cu|192.0.2.50")).toBeUndefined();
+    expect(row("ban-cu")).toBeUndefined();
+    expect(row("user:ban1")).toBeDefined();
+    expect(await pruneLoginAttempts({ db: fake.db, now: c.now })).toBe(0);
   });
 
-  it("checkLoginAllowed does not clear a newer lock written concurrently", async () => {
-    for (let i = 0; i < 5; i++) await login("ban1", "sai");
-    c.advance(LOCKOUT_MS);
-    const newerLock = new Date(c.now().getTime() + LOCKOUT_MS);
-    const racingDb: RateLimitDb = {
-      loginAttempt: {
-        ...fake.db.loginAttempt,
-        async findUnique(args) {
-          const row = await fake.db.loginAttempt.findUnique(args);
-          // Simulate another request locking the account again right after our read.
-          fake.attempts[0].failedCount = MAX_FAILED_ATTEMPTS;
-          fake.attempts[0].lockedUntil = newerLock;
-          return row;
-        },
-      } as RateLimitDb["loginAttempt"],
-    };
-
-    await checkLoginAllowed("ban1", { db: racingDb, now: c.now });
-    expect(fake.attempts[0].lockedUntil).toEqual(newerLock);
-    expect(fake.attempts[0].failedCount).toBe(MAX_FAILED_ATTEMPTS);
+  it("loginAttemptWhereForUser matches the user and pair rows of one username only", async () => {
+    await login("ban1", "sai", "1.1.1.1");
+    await login("ban1", "sai", "2.2.2.2");
+    await login("ban10", "sai", "1.1.1.1");
+    await fake.db.loginAttempt.deleteMany({ where: loginAttemptWhereForUser(" BAN1 ") });
+    expect(fake.attempts.map((r) => r.identifier).sort()).toEqual([
+      "ip:1.1.1.1",
+      "ip:2.2.2.2",
+      "pair:ban10|1.1.1.1",
+      "user:ban10",
+    ]);
   });
 
-  it("recordLoginFailure tolerates a concurrent recordLoginSuccess deleting the row", async () => {
-    // Race 1: row is stale, then deleted before upsert runs.
-    for (let i = 0; i < 4; i++) await login("ban1", "sai");
-    c.advance(16 * 60_000);
-    const racingStaleDb: RateLimitDb = {
-      loginAttempt: {
-        ...fake.db.loginAttempt,
-        async findUnique(args) {
-          const row = await fake.db.loginAttempt.findUnique(args);
-          await recordLoginSuccess("ban1", { db: fake.db, now: c.now });
-          return row;
-        },
-      } as RateLimitDb["loginAttempt"],
-    };
-    await expect(
-      recordLoginFailure("ban1", { db: racingStaleDb, now: c.now }),
-    ).resolves.toEqual({ allowed: true });
-    expect(fake.attempts[0].failedCount).toBe(1);
-
-    // Race 2: 5th failure hits MAX_FAILED_ATTEMPTS, row deleted before lockout updateMany.
-    for (let i = 0; i < 3; i++) {
-      await recordLoginFailure("ban1", { db: fake.db, now: c.now });
-    }
-    const racingLockDb: RateLimitDb = {
-      loginAttempt: {
-        ...fake.db.loginAttempt,
-        async upsert(args) {
-          const row = await fake.db.loginAttempt.upsert(args);
-          await recordLoginSuccess("ban1", { db: fake.db, now: c.now });
-          return row;
-        },
-      } as RateLimitDb["loginAttempt"],
-    };
-    const gate = await recordLoginFailure("ban1", { db: racingLockDb, now: c.now });
-    expect(gate.allowed).toBe(false);
-    expect(fake.attempts).toHaveLength(0);
+  it("concurrent wrong logins for one pair get at most 5 password checks", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => login("ban1", "sai")),
+    );
+    const invalid = results.filter((r) => !r.ok && r.reason === "invalid_credentials");
+    expect(invalid.length).toBeLessThanOrEqual(4);
+    expect(row("pair:ban1|" + IP)?.failedCount).toBe(5);
   });
 });

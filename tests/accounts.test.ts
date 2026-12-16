@@ -164,12 +164,24 @@ function createFakeAccountDb() {
       },
     } as unknown as AccountDb["session"],
     loginAttempt: {
-      async deleteMany({ where }: { where: { identifier?: string } }) {
-        if (where.identifier && loginAttempts.has(where.identifier)) {
-          loginAttempts.delete(where.identifier);
-          return { count: 1 };
+      async deleteMany({
+        where,
+      }: {
+        where: { OR: ({ identifier: string } | { identifier: { startsWith: string } })[] };
+      }) {
+        let count = 0;
+        for (const id of [...loginAttempts]) {
+          const hit = where.OR.some((w) =>
+            typeof w.identifier === "string"
+              ? w.identifier === id
+              : id.startsWith(w.identifier.startsWith),
+          );
+          if (hit) {
+            loginAttempts.delete(id);
+            count++;
+          }
         }
-        return { count: 0 };
+        return { count };
       },
     } as unknown as NonNullable<AccountDb["loginAttempt"]>,
     async $transaction(fn) {
@@ -396,7 +408,9 @@ describe("seller account admin service", () => {
       { id: "s2", accountId: created.account.id, tokenHash: "h2" },
       { id: "s_other", accountId: "other_account", tokenHash: "h3" },
     );
-    fake.loginAttempts.add("quan-reset");
+    fake.loginAttempts.add("user:quan-reset");
+    fake.loginAttempts.add("pair:quan-reset|1.2.3.4");
+    fake.loginAttempts.add("ip:1.2.3.4");
 
     const reset = await resetSellerPassword(
       created.account.id,
@@ -408,7 +422,7 @@ describe("seller account admin service", () => {
 
     expect(reset.revokedSessions).toBe(2);
     expect(fake.sessions.map((s) => s.id)).toEqual(["s_other"]);
-    expect(fake.loginAttempts.has("quan-reset")).toBe(false);
+    expect([...fake.loginAttempts]).toEqual(["ip:1.2.3.4"]);
     expect(JSON.stringify(reset)).not.toContain(newPw);
 
     const stored = fake.accounts.find((a) => a.id === created.account.id)!;

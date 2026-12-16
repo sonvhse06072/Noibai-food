@@ -1,11 +1,12 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { authenticate } from "@/lib/auth/login";
 import { clearSessionCookie, readSessionToken, setSessionCookie } from "@/lib/auth/cookie";
 import { formatRetryAfter, homePathForRole, LOGIN_PATH } from "@/lib/auth/routes";
 import { createSession, deleteSession } from "@/lib/auth/session";
+import { clientIp } from "@/lib/client-ip";
 
 export interface LoginFormState {
   error: string | null;
@@ -25,7 +26,7 @@ export async function loginAction(
     return { error: "Vui lòng nhập tên đăng nhập và mật khẩu.", username };
   }
 
-  const result = await authenticate(username, password);
+  const result = await authenticate(username, password, clientIp(await headers()));
 
   if (!result.ok) {
     switch (result.reason) {

@@ -116,7 +116,7 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
         id: "set1",
         shopId: "shop1",
         name: "Suất thịt kho",
-        priceVnd: 39000,
+        priceVnd: 35000,
         isAvailable: true,
         isHidden: false,
         dishIds: ["com", "thit"],
@@ -136,8 +136,10 @@ function seed(over: Partial<Order> = {}, items?: Partial<Item>[]): State {
       { id: "dp2", name: "Cổng B", isHidden: false },
       { id: "dpHidden", name: "Cổng cũ", isHidden: true },
     ],
-    // Mặc định quán chưa có mức giá còn hiệu lực (giữ hành vi cũ); seedCustom thêm t30/t45.
+    // Mặc định quán có mức 35.000/40.000 đang bật (khớp giá các dòng tự chọn mẫu); seedCustom thêm t30/t45.
     priceTiers: [
+      { id: "tDef35", shopId: "shop1", priceVnd: 35000, deletedAt: null },
+      { id: "tDef40", shopId: "shop1", priceVnd: 40000, deletedAt: null },
       { id: "tOld", shopId: "shop1", priceVnd: 25000, deletedAt: new Date("2026-12-01") },
       { id: "tOther", shopId: "shop2", priceVnd: 20000, deletedAt: null },
     ],
@@ -702,6 +704,7 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
       { ordererName: "An", itemName: "Suất cá", unitPriceVnd: 40000, quantity: 1, dishId: "ca" },
       { ordererName: "Bình", itemName: "Suất tự chọn: Cơm + Thịt kho", unitPriceVnd: 32000, quantity: 1 },
     ]);
+    state.priceTiers = state.priceTiers.filter((t) => !t.id.startsWith("tDef"));
     state.priceTiers.push(
       { id: "t30", shopId: "shop1", priceVnd: 30000, deletedAt: null },
       { id: "t45", shopId: "shop1", priceVnd: 45000, deletedAt: null },
@@ -724,7 +727,7 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
     expect(r).toMatchObject({ ok: true, totalVnd: 70000 + 2 * 30000 + 45000 });
     expect(state.items[2]).toMatchObject({ unitPriceVnd: 45000, quantity: 1 });
     expect(state.items[1]).toMatchObject({ unitPriceVnd: 30000, quantity: 2 });
-    // Suất không đổi mức giá giữ giá đã chụp (khác giá hiện tại của suất mẫu 39.000 đ).
+    // Suất không đổi mức giá giữ giá đã chụp (khác giá hiện tại của suất mẫu).
     expect(state.items[0].unitPriceVnd).toBe(35000);
     expect(state.orders[0].lastChangeSummary).toContain(
       "Đổi mức giá Suất tự chọn: Cơm + Thịt kho (Bình): 32.000 đ → 45.000 đ",
@@ -876,11 +879,39 @@ describe("mức giá suất tự chọn và ghi chú khi sửa đơn", () => {
     expect(state.items[1]).toMatchObject({ quantity: 1, unitPriceVnd: 45000 });
   });
 
-  it("quán chưa có mức giá nào: tăng suất tự chọn giữ hành vi cũ", async () => {
+  it("quán không còn mức giá nào đang bật: tăng suất tự chọn bị từ chối như mức giá đã ẩn; giảm, xóa, ghi chú vẫn được", async () => {
     const state = seed();
+    state.priceTiers.forEach((t) => (t.deletedAt = new Date("2026-12-01")));
     expect(
       await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 2 }] }, deps(state)),
-    ).toMatchObject({ ok: true, totalVnd: 70000 + 2 * 40000 });
+    ).toMatchObject({ ok: false, code: "PRICE_TIER_NOT_FOUND" });
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 1, note: "ít cơm" }] }, deps(state)),
+    ).toMatchObject({ ok: true });
+    expect(
+      await amendOrder({ ...base, items: [{ itemId: "i2", quantity: 0 }] }, deps(state)),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("suất mẫu đã đổi giá hoặc đổi tên: tăng bị từ chối SET_MEAL_CHANGED; giảm, ghi chú, xóa vẫn được", async () => {
+    for (const change of ["price", "name"] as const) {
+      const state = seed();
+      const set = state.setMeals[0];
+      if (change === "price") set.priceVnd = 50000;
+      else set.name = "Suất đã đổi tên";
+      const d = deps(state);
+      expect(await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 3 }] }, d)).toEqual({
+        ok: false,
+        code: "SET_MEAL_CHANGED",
+        message: "Suất đã đổi, vui lòng đặt thêm đơn mới",
+      });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 1, note: "ít cơm" }] }, d),
+      ).toMatchObject({ ok: true });
+      expect(
+        await amendOrder({ ...base, items: [{ itemId: "i1", quantity: 0 }] }, d),
+      ).toMatchObject({ ok: true });
+    }
   });
 });
 

@@ -119,7 +119,7 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
 
   it("sửa số lượng + điểm giao: tổng đúng, giá suất cũ giữ nguyên dù quán đổi giá", async () => {
     const phone = newPhone();
-    const placed = await place(phone);
+    const placed = await place(phone, "Khách", 3);
     await prisma.setMeal.update({ where: { id: ids.set }, data: { priceVnd: 99000 } });
     try {
       const [item] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
@@ -127,23 +127,52 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
         {
           code: placed.code,
           phone,
-          items: [{ itemId: item.id, quantity: 3 }],
+          items: [{ itemId: item.id, quantity: 2 }],
           deliveryPointId: ids.dp2,
         },
         deps,
       );
-      expect(r).toMatchObject({ ok: true, totalVnd: 90000, deliveryChanged: true });
+      expect(r).toMatchObject({ ok: true, totalVnd: 60000, deliveryChanged: true });
       const row = await prisma.order.findUniqueOrThrow({
         where: { id: placed.orderId },
         include: { items: true },
       });
-      expect(row.totalVnd).toBe(90000);
+      expect(row.totalVnd).toBe(60000);
       expect(row.deliveryPointId).toBe(ids.dp2);
       expect(row.editedAt).not.toBeNull();
-      expect(row.lastChangeSummary).toContain("2 → 3 suất");
-      expect(row.items.map((i) => [i.unitPriceVnd, i.quantity])).toEqual([[30000, 3]]);
+      expect(row.lastChangeSummary).toContain("3 → 2 suất");
+      expect(row.items.map((i) => [i.unitPriceVnd, i.quantity])).toEqual([[30000, 2]]);
     } finally {
       await prisma.setMeal.update({ where: { id: ids.set }, data: { priceVnd: 30000 } });
+    }
+  });
+
+  it("suất mẫu đã đổi giá hoặc đổi tên: tăng bị từ chối SET_MEAL_CHANGED; giảm, ghi chú, xóa vẫn được", async () => {
+    for (const change of ["price", "name"] as const) {
+      const phone = newPhone();
+      const placed = await place(phone, "Khách", 2);
+      const [item] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
+      await prisma.setMeal.update({
+        where: { id: ids.set },
+        data: change === "price" ? { priceVnd: 99000 } : { name: "Suất cơm mới" },
+      });
+      try {
+        const amend = (quantity: number, note?: string | null) =>
+          amendOrder({ code: placed.code, phone, items: [{ itemId: item.id, quantity, note }] }, deps);
+        expect(await amend(3)).toEqual({
+          ok: false,
+          code: "SET_MEAL_CHANGED",
+          message: "Suất đã đổi, vui lòng đặt thêm đơn mới",
+        });
+        expect(await amend(2, "ít cơm")).toMatchObject({ ok: true });
+        expect(await amend(1, "ít cơm")).toMatchObject({ ok: true, totalVnd: 30000 });
+        expect(await amend(0)).toMatchObject({ ok: true });
+      } finally {
+        await prisma.setMeal.update({
+          where: { id: ids.set },
+          data: { priceVnd: 30000, name: "Suất cơm" },
+        });
+      }
     }
   });
 

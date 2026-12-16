@@ -209,10 +209,9 @@ describe("validateShopInput", () => {
     });
   });
 
-  it("accepts https, http, and relative image URLs", () => {
+  it("accepts https and /uploads/ image URLs", () => {
     for (const imageUrl of [
       "https://example.com/shop.jpg",
-      "http://localhost:3000/img.png",
       "/uploads/shop-1.webp",
     ]) {
       const res = validateShopInput({ name: "Quán A", imageUrl });
@@ -224,6 +223,8 @@ describe("validateShopInput", () => {
   it("rejects unsafe or malformed image URLs", () => {
     for (const imageUrl of [
       "javascript:alert(1)",
+      "http://x/a.png",
+      "/other/a.png",
       "//evil.example/a.png",
       "khong-phai-url",
       "data:image/png;base64,abc",

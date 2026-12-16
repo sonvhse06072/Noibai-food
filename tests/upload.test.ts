@@ -79,6 +79,16 @@ describe("saveUploadedImage", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  it("rejects images over 24 MP and accepts ones under it", async () => {
+    const over = await makeImage("png", 5000, 5000);
+    expect(over.length).toBeLessThan(MAX_UPLOAD_BYTES);
+    const rejected = await saveUploadedImage(asFile(over, "to.png", "image/png"));
+    expect(rejected).toMatchObject({ ok: false, code: "loi-xu-ly" });
+    const under = await makeImage("png", 4800, 4900);
+    const accepted = await saveUploadedImage(asFile(under, "ok.png", "image/png"));
+    expect(accepted.ok).toBe(true);
+  });
+
   it("rejects files larger than 5 MB", async () => {
     const big = Buffer.alloc(MAX_UPLOAD_BYTES + 1);
     big.set([0xff, 0xd8, 0xff], 0);

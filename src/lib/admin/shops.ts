@@ -160,12 +160,12 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
 }
 
 function isSafeImageUrl(url: string): boolean {
-  if (url.startsWith("/") && !url.startsWith("//")) {
+  if (url.startsWith("/uploads/")) {
     return true;
   }
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    return parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -205,7 +205,7 @@ export function validateShopInput(raw: ShopInput): ShopValidationResult {
       fieldErrors.imageUrl = "Đường dẫn ảnh tối đa 500 ký tự.";
     } else if (!isSafeImageUrl(imageUrl)) {
       fieldErrors.imageUrl =
-        "Ảnh quán phải là liên kết http://, https:// hoặc đường dẫn bắt đầu bằng / (hoặc để trống).";
+        "Ảnh quán phải là liên kết https:// hoặc đường dẫn bắt đầu bằng /uploads/ (hoặc để trống).";
     }
   }
 

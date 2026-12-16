@@ -8,7 +8,7 @@ export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** Longest side of a stored image, in pixels. */
 export const MAX_IMAGE_EDGE = 1024;
 /** Refuse decoding images larger than this many pixels (decompression bombs). */
-const MAX_INPUT_PIXELS = 50_000_000;
+const MAX_INPUT_PIXELS = 24_000_000;
 
 export type ImageKind = "jpeg" | "png" | "webp";
 

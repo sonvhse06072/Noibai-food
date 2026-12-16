@@ -326,6 +326,21 @@ describe("Order.clientRequestId", () => {
   });
 });
 
+describe("Order.clientRequestSplit", () => {
+  it("is a boolean defaulting to false, added by an add-only migration", () => {
+    const f = getField("Order", "clientRequestSplit");
+    expect(f.type).toBe("Boolean");
+    expect(f.default).toBe(false);
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((e) => /^\d{14}_order_client_request_split$/.test(e));
+    expect(dirs).toHaveLength(1);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toMatch(/ALTER TABLE "Order" ADD COLUMN\s+"clientRequestSplit" BOOLEAN NOT NULL DEFAULT false/);
+    expect(sql.replace(/--.*$/gm, "")).not.toMatch(/UPDATE|DROP|DELETE/i);
+  });
+});
+
 describe("Order cancel/undo columns", () => {
   it("are nullable and added by an add-only migration", () => {
     for (const n of ["cancelledBy", "cancelReason", "prevStatus", "statusChangedAt", "statusChangedBy"]) {

@@ -227,6 +227,9 @@ model Order {
   clientRequestId     String?
   /// true khi lần đặt mang `clientRequestId` được gộp vào đơn có sẵn (để trả lại đúng kết quả).
   clientRequestMerged Boolean       @default(false)
+  /// true khi lần đặt mang `clientRequestId` được tách thành đơn mới này vì đơn đang mở
+  /// cùng số đã đủ 50 suất (để trả lại đúng kết quả khi gửi lại).
+  clientRequestSplit  Boolean       @default(false)
   /// Ai hủy đơn (null khi đơn chưa hủy hoặc hủy trước khi có cột này).
   cancelledBy         OrderActor?
   /// Lý do hủy (tối đa 100 ký tự, kiểm ở tầng ứng dụng).

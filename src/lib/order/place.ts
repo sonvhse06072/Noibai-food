@@ -54,7 +54,8 @@ export type PlaceOrderErrorCode =
   | "RETAIL_ONLY"
   | "DISH_NOT_PRICED"
   | "PRICED_DISH_IN_CUSTOM"
-  | "PRICE_TIER_LIMIT";
+  | "PRICE_TIER_LIMIT"
+  | "TOO_MANY_PORTIONS";
 
 export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   INVALID_INPUT: "Đơn hàng không hợp lệ.",
@@ -73,6 +74,7 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   DISH_NOT_PRICED: "Có món chưa có giá bán lẻ nên chưa đặt lẻ được.",
   PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
   PRICE_TIER_LIMIT: "Suất tự chọn có nhiều món hơn mức giá cho phép. Vui lòng bỏ bớt món.",
+  TOO_MANY_PORTIONS: `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`,
 };
 
 /**
@@ -128,8 +130,8 @@ export interface PlaceOrderTx {
   shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
   shopTierLimit: Pick<PrismaClient["shopTierLimit"], "findMany">;
   shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findMany">;
-  order: Pick<PrismaClient["order"], "findFirst" | "create" | "update">;
-  orderItem: Pick<PrismaClient["orderItem"], "createMany">;
+  order: Pick<PrismaClient["order"], "findFirst" | "create" | "updateMany" | "findUniqueOrThrow">;
+  orderItem: Pick<PrismaClient["orderItem"], "createMany" | "aggregate">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
   notification: Pick<PrismaClient["notification"], "create">;
 }
@@ -672,40 +674,55 @@ async function placeInTx(
   );
   const ordered = formatPortionsAndItems(priced.items);
 
+  const addedPortions = priced.items.reduce((sum, item) => sum + item.quantity, 0);
+  const mergeable = { in: [...MERGEABLE_STATUSES] };
   const existing = await tx.order.findFirst({
-    where: {
-      shopMealId: shopMeal.id,
-      phoneNormalized: phone,
-      status: { in: [...MERGEABLE_STATUSES] },
-    },
+    where: { shopMealId: shopMeal.id, phoneNormalized: phone, status: mergeable },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { id: true, deliveryPointId: true, deliveryChanged: true },
+    select: { id: true, deliveryPointId: true },
   });
 
-  let order: { id: string; code: string; totalVnd: number; deliveryChanged: boolean };
+  let merged = false;
   if (existing) {
+    // Gộp có điều kiện trạng thái: quán có thể vừa bấm "Làm xong" sau khi đọc ở
+    // trên. Postgres kiểm lại WHERE sau khi lấy khóa dòng, nên đơn đã READY cho
+    // count = 0 và lần đặt này thành đơn mới. Khi count = 1 thì dòng đơn bị khóa
+    // tới lúc commit: lệnh đổi trạng thái chạy sau và thấy cả món đặt thêm.
     const moved = existing.deliveryPointId !== deliveryPointId;
-    order = await tx.order.update({
-      where: { id: existing.id },
+    const { count } = await tx.order.updateMany({
+      where: { id: existing.id, status: mergeable },
       data: {
         totalVnd: { increment: addedVnd },
         ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
       },
-      select: { id: true, code: true, totalVnd: true, deliveryChanged: true },
     });
-  } else {
-    order = await tx.order.create({
-      data: {
-        code: generateCode(),
-        shopId,
-        shopMealId: shopMeal.id,
-        deliveryPointId,
-        phoneNormalized: phone,
-        totalVnd: addedVnd,
-      },
-      select: { id: true, code: true, totalVnd: true, deliveryChanged: true },
-    });
+    if (count === 1) {
+      // Đã khóa dòng đơn: tổng suất đọc ở đây không đổi tới lúc commit.
+      const sum = await tx.orderItem.aggregate({
+        where: { orderId: existing.id },
+        _sum: { quantity: true },
+      });
+      if ((sum._sum.quantity ?? 0) + addedPortions > ORDER_MAX_PORTIONS) {
+        return fail("TOO_MANY_PORTIONS");
+      }
+      merged = true;
+    }
   }
+
+  const orderSelect = { id: true, code: true, totalVnd: true, deliveryChanged: true } as const;
+  const order = merged
+    ? await tx.order.findUniqueOrThrow({ where: { id: existing!.id }, select: orderSelect })
+    : await tx.order.create({
+        data: {
+          code: generateCode(),
+          shopId,
+          shopMealId: shopMeal.id,
+          deliveryPointId,
+          phoneNormalized: phone,
+          totalVnd: addedVnd,
+        },
+        select: orderSelect,
+      });
 
   await tx.orderItem.createMany({
     data: priced.items.map((item) => ({
@@ -739,7 +756,6 @@ async function placeInTx(
     },
   });
 
-  const merged = Boolean(existing);
   await tx.notification.create({
     data: {
       shopId,

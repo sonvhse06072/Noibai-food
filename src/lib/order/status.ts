@@ -8,6 +8,12 @@ import type { SessionDb } from "@/lib/auth/session";
  * Client gửi kèm trạng thái đang thấy; lệch thì từ chối. Kiểm tra shopId và
  * trạng thái nằm trong transaction, và ghi bằng so-sánh-rồi-ghi (updateMany
  * có điều kiện status) nên hai lần bấm song song chỉ một lần thành công.
+ *
+ * Với gộp đơn (`place.ts`): lần gộp cũng ghi bằng updateMany có điều kiện
+ * `status in MERGEABLE_STATUSES`. Cả hai cùng tranh khóa dòng đơn, Postgres kiểm
+ * lại WHERE sau khi chờ khóa: gộp trước thì lệnh đổi trạng thái chờ gộp commit
+ * (món thêm nằm trong đơn trước khi chuyển); đổi trạng thái trước thì gộp được
+ * count = 0 và món thêm thành đơn mới. Không món nào vào đơn đã READY.
  */
 
 export const NEXT_STATUS: Readonly<Partial<Record<OrderStatus, OrderStatus>>> =

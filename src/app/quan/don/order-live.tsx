@@ -40,9 +40,20 @@ function playChime(ctx: AudioContext | null): boolean {
   }
 }
 
+function eventType(data: unknown): string | null {
+  if (typeof data !== "string") return null;
+  try {
+    const parsed = JSON.parse(data) as { type?: unknown };
+    return typeof parsed?.type === "string" ? parsed.type : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Nghe SSE của quán: có đơn mới/đơn gộp thì kêu chuông và tải lại danh sách
- * (`router.refresh()`, không tải lại trang). Mất kết nối thì tự nối lại và tải
+ * (`router.refresh()`, không tải lại trang). Máy khác của cùng quán đổi trạng
+ * thái đơn thì chỉ tải lại danh sách. Mất kết nối thì tự nối lại và tải
  * lại cả danh sách để không sót đơn đặt trong lúc ngắt.
  */
 export function OrderLive() {
@@ -99,10 +110,13 @@ export function OrderLive() {
         if (everConnected) router.refresh();
         everConnected = true;
       });
-      source.addEventListener("order", () => {
+      source.addEventListener("order", (ev) => {
         if (es !== source) return;
         armWatchdog();
-        playChime(audioRef.current);
+        // Đổi trạng thái từ máy khác của quán: chỉ tải lại, không kêu chuông.
+        if (eventType((ev as MessageEvent).data) !== "ORDER_STATUS") {
+          playChime(audioRef.current);
+        }
         setEventCount((n) => n + 1);
         router.refresh();
       });

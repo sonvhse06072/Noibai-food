@@ -26,6 +26,11 @@ export interface OrderCardData {
   /** Tóm tắt tiếng Việt lần sửa/hủy cuối của khách. */
   changeSummary?: string | null;
   unseen: boolean;
+  /**
+   * Id thông báo chưa xem đã hiện trên trang lúc tải. Bấm nút/mở đơn chỉ đánh
+   * dấu đã xem các id này, không xóa chấm "mới" của lần gộp/sửa đến sau.
+   */
+  unseenNotificationIds?: string[];
   updatedAt: string;
   portions: number;
   totalVnd: number;
@@ -51,14 +56,14 @@ const STATUS_STYLES: Record<string, string> = {
 
 const ACTION_ERROR_MESSAGE = "Chưa đổi được trạng thái. Vui lòng thử lại.";
 
-export function orderSeenVersion(
-  order: Pick<OrderCardData, "unseen" | "updatedAt">,
-): string {
-  return `${order.unseen ? "1" : "0"}:${order.updatedAt}`;
+type SeenFields = Pick<OrderCardData, "unseen" | "updatedAt" | "unseenNotificationIds">;
+
+export function orderSeenVersion(order: SeenFields): string {
+  return `${order.unseen ? "1" : "0"}:${order.updatedAt}:${(order.unseenNotificationIds ?? []).join(",")}`;
 }
 
 export function isOrderUnseen(
-  order: Pick<OrderCardData, "unseen" | "updatedAt">,
+  order: SeenFields,
   optimisticSeenFor: string | null,
 ): boolean {
   return order.unseen && optimisticSeenFor !== orderSeenVersion(order);
@@ -81,6 +86,7 @@ export function OrderCard({ order }: { order: OrderCardData }) {
   }, [seenVersion]);
 
   const unseen = isOrderUnseen(order, optimisticSeenFor);
+  const seenIds = order.unseenNotificationIds ?? [];
   const oneName = sharedOrdererName(order.items);
 
   function markSeen() {
@@ -89,7 +95,7 @@ export function OrderCard({ order }: { order: OrderCardData }) {
     setOptimisticSeenFor(seenVersion);
     startTransition(async () => {
       try {
-        const result = await markOrderSeenAction(order.id);
+        const result = await markOrderSeenAction(order.id, seenIds);
         if (!result.ok) {
           setOptimisticSeenFor(null);
           setError(ACTION_ERROR_MESSAGE);
@@ -108,7 +114,11 @@ export function OrderCard({ order }: { order: OrderCardData }) {
     setOptimisticSeenFor(seenVersion);
     startTransition(async () => {
       try {
-        const result = await advanceOrderStatusAction(order.id, order.status);
+        const result = await advanceOrderStatusAction(
+          order.id,
+          order.status,
+          seenIds,
+        );
         if (!result.ok) {
           if (result.code !== "STATUS_MISMATCH") {
             setOptimisticSeenFor(null);

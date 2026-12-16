@@ -4,6 +4,8 @@ import {
   defaultMeal,
   listSellerOrders,
   markOrderSeen,
+  MAX_SEEN_NOTIFICATION_IDS,
+  parseSeenNotificationIds,
   sortSellerOrders,
   type SellerOrdersDb,
 } from "@/lib/quan/orders";
@@ -136,14 +138,76 @@ describe("countUnseenOrders / markOrderSeen", () => {
 
   it("chỉ đánh dấu thông báo của đơn thuộc quán đang đăng nhập", async () => {
     const { db, calls } = fakeDb([]);
-    expect(await markOrderSeen("shop-a", "ord-1", { db, now: () => NOW })).toBe(2);
+    expect(await markOrderSeen("shop-a", "ord-1", ["n1", "n2"], { db, now: () => NOW })).toBe(2);
     expect(calls.updateMany[0]).toEqual({
-      where: { shopId: "shop-a", orderId: "ord-1", isRead: false, order: { shopId: "shop-a" } },
+      where: {
+        id: { in: ["n1", "n2"] },
+        shopId: "shop-a",
+        orderId: "ord-1",
+        isRead: false,
+        order: { shopId: "shop-a" },
+      },
       data: { isRead: true, readAt: NOW },
     });
-    expect(await markOrderSeen("shop-a", "", { db })).toBe(0);
-    expect(await markOrderSeen("", "ord-1", { db })).toBe(0);
+    expect(await markOrderSeen("shop-a", "", ["n1"], { db })).toBe(0);
+    expect(await markOrderSeen("", "ord-1", ["n1"], { db })).toBe(0);
+    expect(await markOrderSeen("shop-a", "ord-1", [], { db })).toBe(0);
+    expect(await markOrderSeen("shop-a", "ord-1", [""], { db })).toBe(0);
     expect(calls.updateMany).toHaveLength(1);
+  });
+
+  it("thông báo tạo sau mốc đã thấy (gộp/sửa đơn) vẫn còn chấm mới sau khi đánh dấu", async () => {
+    // Bộ nhớ giả cho bảng notification, áp đúng điều kiện where của updateMany.
+    const notes = [
+      { id: "n1", shopId: "shop-a", orderId: "ord-1", isRead: false },
+      { id: "n2", shopId: "shop-a", orderId: "ord-1", isRead: false },
+    ];
+    const db = {
+      notification: {
+        updateMany: async ({
+          where,
+        }: {
+          where: { id: { in: string[] }; shopId: string; orderId: string; isRead: boolean };
+        }) => {
+          const hit = notes.filter(
+            (n) =>
+              where.id.in.includes(n.id) &&
+              n.shopId === where.shopId &&
+              n.orderId === where.orderId &&
+              n.isRead === where.isRead,
+          );
+          hit.forEach((n) => (n.isRead = true));
+          return { count: hit.length };
+        },
+      },
+    } as unknown as SellerOrdersDb;
+
+    // Trang tải lúc có n1, n2; trước khi bấm nút, khách gộp đơn tạo n3.
+    const seen = ["n1", "n2"];
+    notes.push({ id: "n3", shopId: "shop-a", orderId: "ord-1", isRead: false });
+
+    expect(await markOrderSeen("shop-a", "ord-1", seen, { db, now: () => NOW })).toBe(2);
+    expect(notes.filter((n) => !n.isRead).map((n) => n.id)).toEqual(["n3"]);
+  });
+
+  it("parseSeenNotificationIds từ chối dữ liệu sai và bỏ trùng", () => {
+    expect(parseSeenNotificationIds(["a", "a", "b"])).toEqual(["a", "b"]);
+    expect(parseSeenNotificationIds([])).toEqual([]);
+    expect(parseSeenNotificationIds("a")).toBeNull();
+    expect(parseSeenNotificationIds([1])).toBeNull();
+    expect(parseSeenNotificationIds(["x".repeat(65)])).toBeNull();
+    expect(
+      parseSeenNotificationIds(Array.from({ length: MAX_SEEN_NOTIFICATION_IDS + 1 }, (_, i) => `n${i}`)),
+    ).toBeNull();
+  });
+
+  it("listSellerOrders trả id các thông báo chưa xem đã nạp", async () => {
+    const r = row("b", "NEW", 0, true);
+    r.notifications = [{ id: "n1" }, { id: "n2" }];
+    const { db } = fakeDb([r, row("c", "NEW", 1)]);
+    const orders = await listSellerOrders("shop-a", "lunch", { db, now: () => NOW });
+    expect(orders.find((o) => o.id === "b")?.unseenNotificationIds).toEqual(["n1", "n2"]);
+    expect(orders.find((o) => o.id === "c")?.unseenNotificationIds).toEqual([]);
   });
 });
 

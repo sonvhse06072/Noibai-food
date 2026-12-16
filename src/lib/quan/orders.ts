@@ -60,6 +60,11 @@ export interface SellerOrder {
   updatedAt: Date;
   /** Có thông báo chưa xem cho đơn này. */
   unseen: boolean;
+  /**
+   * Id các thông báo chưa xem đã nạp vào trang. Đánh dấu đã xem chỉ áp cho
+   * đúng các id này: thông báo gộp/sửa đơn đến sau vẫn giữ chấm "mới".
+   */
+  unseenNotificationIds: string[];
   portions: number;
   items: SellerOrderItem[];
 }
@@ -162,8 +167,9 @@ export async function listSellerOrders(
       },
       notifications: {
         where: { shopId, isRead: false },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true },
-        take: 1,
+        take: MAX_SEEN_NOTIFICATION_IDS,
       },
     },
   });
@@ -182,6 +188,7 @@ export async function listSellerOrders(
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
       unseen: r.notifications.length > 0,
+      unseenNotificationIds: r.notifications.map((n) => n.id),
       portions: r.items.reduce((sum, i) => sum + i.quantity, 0),
       items: r.items.map((i) => ({
         id: i.id,
@@ -212,18 +219,39 @@ export async function countUnseenOrders(
   });
 }
 
-/** Đánh dấu đã xem mọi thông báo của một đơn thuộc quán này. */
+/** Số id thông báo tối đa nạp/nhận cho một đơn trong một lần đánh dấu. */
+export const MAX_SEEN_NOTIFICATION_IDS = 50;
+
+/** Lọc danh sách id thông báo client gửi lên; sai kiểu thì trả null. */
+export function parseSeenNotificationIds(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_SEEN_NOTIFICATION_IDS) return null;
+  const ids = new Set<string>();
+  for (const id of value) {
+    if (typeof id !== "string" || !id || id.length > 64) return null;
+    ids.add(id);
+  }
+  return [...ids];
+}
+
+/**
+ * Đánh dấu đã xem các thông báo `seenIds` (những cái quán đã thấy trên trang)
+ * của một đơn thuộc quán này. Thông báo tạo sau lúc tải trang không nằm trong
+ * `seenIds` nên vẫn còn chấm "mới".
+ */
 export async function markOrderSeen(
   shopId: string,
   orderId: string,
+  seenIds: readonly string[],
   deps?: SellerOrdersDeps,
 ): Promise<number> {
   if (!shopId || typeof orderId !== "string" || !orderId || orderId.length > 64) {
     return 0;
   }
+  const ids = parseSeenNotificationIds(seenIds);
+  if (!ids || ids.length === 0) return 0;
   const { db, now } = resolve(deps);
   const { count } = await db.notification.updateMany({
-    where: { shopId, orderId, isRead: false, order: { shopId } },
+    where: { id: { in: ids }, shopId, orderId, isRead: false, order: { shopId } },
     data: { isRead: true, readAt: now() },
   });
   return count;
@@ -237,6 +265,7 @@ export type MarkSeenActionDeps = Omit<GuardDeps, "db" | "now"> & {
 /** Thân server action đánh dấu đã xem; shop lấy từ session SELLER. */
 export async function runMarkOrderSeenAction(
   orderId: unknown,
+  seenIds: unknown,
   deps?: MarkSeenActionDeps,
 ): Promise<{ ok: boolean }> {
   let shopId: string;
@@ -248,6 +277,8 @@ export async function runMarkOrderSeenAction(
     throw err;
   }
   if (typeof orderId !== "string") return { ok: false };
-  await markOrderSeen(shopId, orderId, { db: deps?.db, now: deps?.now });
+  const ids = parseSeenNotificationIds(seenIds);
+  if (!ids) return { ok: false };
+  await markOrderSeen(shopId, orderId, ids, { db: deps?.db, now: deps?.now });
   return { ok: true };
 }

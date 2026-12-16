@@ -36,6 +36,7 @@ export default async function SellerOrdersPage({
     edited: o.editedAt !== null,
     changeSummary: o.changeSummary,
     unseen: o.unseen,
+    unseenNotificationIds: o.unseenNotificationIds,
     updatedAt: o.updatedAt.toISOString(),
     portions: o.portions,
     totalVnd: o.totalVnd,

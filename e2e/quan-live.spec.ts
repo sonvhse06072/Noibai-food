@@ -287,6 +287,87 @@ test.describe("tab Đơn nhận đơn trực tiếp (cần database)", () => {
     }
   });
 
+  test("hai trang của cùng quán: đổi trạng thái ở trang này thì trang kia cập nhật không cần tải lại", async ({
+    browser,
+  }) => {
+    const one = await sellerPage(browser, sellerA);
+    const two = await sellerPage(browser, sellerA);
+    const other = await sellerPage(browser, sellerB);
+    try {
+      const code = await customerOrders(browser, sellerA, "Khách đổi trạng thái");
+      const orderId = await orderIdByCode(code);
+      await openLiveOrders(one.page);
+      await openLiveOrders(two.page);
+      await openLiveOrders(other.page);
+      const cardOne = liveCard(one.page, orderId);
+      const cardTwo = liveCard(two.page, orderId);
+      await expect(cardOne).toHaveAttribute("data-status", "NEW");
+      await expect(cardTwo).toHaveAttribute("data-status", "NEW");
+
+      await cardOne.getByTestId("order-advance").click();
+      await expect(cardOne).toHaveAttribute("data-status", "COOKING", { timeout: 5_000 });
+      await expect(cardTwo).toHaveAttribute("data-status", "COOKING", { timeout: 5_000 });
+      await expect(cardTwo.getByTestId("order-advance")).toHaveText("Làm xong");
+
+      // Ngược lại: trang hai bấm tiếp, trang một thấy ngay.
+      await cardTwo.getByTestId("order-advance").click();
+      await expect(cardOne).toHaveAttribute("data-status", "READY", { timeout: 5_000 });
+      await expectNotReloaded(one.page);
+      await expectNotReloaded(two.page);
+
+      // Quán khác không nhận sự kiện đổi trạng thái.
+      await other.page.waitForTimeout(500);
+      await expect(other.page.getByTestId("order-live")).toHaveAttribute("data-events", "0");
+      await expectNotReloaded(other.page);
+    } finally {
+      await one.ctx.close();
+      await two.ctx.close();
+      await other.ctx.close();
+    }
+  });
+
+  test("bấm nút trạng thái không xóa chấm Mới của lần gộp đơn đến sau lúc tải trang", async ({
+    browser,
+  }) => {
+    const a = await sellerPage(browser, sellerA);
+    try {
+      const phone = newPhone();
+      const code = await customerOrders(browser, sellerA, "Khách gộp", phone);
+      const orderId = await orderIdByCode(code);
+      await openLiveOrders(a.page);
+      const card = liveCard(a.page, orderId);
+      await expect(card.getByTestId("order-new-badge")).toBeVisible();
+
+      // Trang đã tải; khách gộp thêm vào đơn nhưng trang chưa nhận được (chặn SSE
+      // và chặn tải lại để mô phỏng bấm nút trước khi danh sách cập nhật).
+      await a.page.route("**/api/quan/events", (route) => route.abort("connectionreset"));
+      await a.page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      await expect(a.page.getByTestId("order-live")).toHaveAttribute("data-state", "reconnecting", {
+        timeout: 10_000,
+      });
+      const mergedCode = await customerOrders(browser, sellerA, "Khách gộp", phone);
+      expect(mergedCode).toBe(code);
+      const unreadBefore = await prisma!.notification.findMany({
+        where: { orderId, isRead: false },
+        select: { id: true, type: true },
+      });
+      expect(unreadBefore.map((n) => n.type).sort()).toEqual(["ORDER_MERGED", "ORDER_NEW"]);
+
+      await card.getByTestId("order-advance").click();
+      await expect(card).toHaveAttribute("data-status", "COOKING", { timeout: 5_000 });
+      // Thông báo gộp đến sau lúc tải trang vẫn chưa đọc, nên đơn vẫn hiện Mới.
+      const unreadAfter = await prisma!.notification.findMany({
+        where: { orderId, isRead: false },
+        select: { type: true },
+      });
+      expect(unreadAfter.map((n) => n.type)).toEqual(["ORDER_MERGED"]);
+      await expect(card.getByTestId("order-new-badge")).toBeVisible({ timeout: 5_000 });
+      await expectNotReloaded(a.page);
+    } finally {
+      await a.ctx.close();
+    }
+  });
+
   test("ngắt rồi nối lại SSE: đơn đặt trong lúc ngắt vẫn hiện", async ({ browser }) => {
     const a = await sellerPage(browser, sellerA);
     try {

@@ -2,12 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getShopCategoryNames } from "@/lib/admin/categories";
 import { listShops } from "@/lib/admin/shops";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { toggleShopLockAction } from "./actions";
 
 export const metadata: Metadata = {
-  title: `Quản lý quán - ${APP_NAME}`,
+  title: "Quản lý quán",
 };
 
 export const dynamic = "force-dynamic";

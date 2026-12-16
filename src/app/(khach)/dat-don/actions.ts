@@ -9,13 +9,19 @@ import {
   type PlaceOrderActionResult,
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
-import { suggestPhones } from "@/lib/order/phone-suggest";
+import { suggestPhones, type SuggestResult } from "@/lib/order/phone-suggest";
 import { placeOrder, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
 import { validatePhone } from "@/lib/phone";
 
-export async function suggestPhonesAction(prefix: string) {
-  const h = await headers();
-  return suggestPhones(String(prefix ?? ""), { ip: clientIp(h) });
+/** Gợi ý chỉ là tiện ích: DB lỗi thì trả danh sách rỗng, không chặn khách đặt đơn. */
+export async function suggestPhonesAction(prefix: string): Promise<SuggestResult> {
+  try {
+    const h = await headers();
+    return await suggestPhones(String(prefix ?? ""), { ip: clientIp(h) });
+  } catch (err) {
+    console.error("suggestPhonesAction failed", err);
+    return { ok: true, suggestions: [] };
+  }
 }
 
 /**

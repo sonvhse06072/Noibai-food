@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { prisma } from "@/lib/db";
 import { getAppBaseUrl, qrPngDataUrl, shopOrderUrl } from "@/lib/quan/qr";
 import { PrintButton } from "./print-button";
+
+export const metadata: Metadata = { title: "Mã QR đặt đơn" };
 
 export const dynamic = "force-dynamic";
 

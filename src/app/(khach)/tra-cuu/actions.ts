@@ -3,8 +3,13 @@
 import { headers } from "next/headers";
 import { clientIp } from "@/lib/client-ip";
 import { listActiveDeliveryPoints } from "@/lib/delivery-points";
-import { lookupOrdersByPhone, type LookupResult } from "@/lib/khach/lookup";
 import {
+  LOOKUP_SERVER_ERROR_MESSAGE,
+  lookupOrdersByPhone,
+  type LookupResult,
+} from "@/lib/khach/lookup";
+import {
+  amendErrorMessage,
   amendOrder,
   cancelOrder,
   type AmendOrderInput,
@@ -42,8 +47,17 @@ export async function lookupOrdersAction(
 ): Promise<LookupFormState> {
   const raw = formData.get("sdt");
   const phone = typeof raw === "string" ? raw : "";
-  const result = await lookupOrdersByPhone(phone, { ip: clientIp(await headers()) });
-  return { phone, result, deliveryPoints: await deliveryPointsFor(result) };
+  try {
+    const result = await lookupOrdersByPhone(phone, { ip: clientIp(await headers()) });
+    return { phone, result, deliveryPoints: await deliveryPointsFor(result) };
+  } catch (err) {
+    console.error("lookupOrdersAction failed", err);
+    return {
+      phone,
+      result: { ok: false, code: "SERVER_ERROR", message: LOOKUP_SERVER_ERROR_MESSAGE },
+      deliveryPoints: [],
+    };
+  }
 }
 
 /** Không đếm thêm: lần sửa/hủy vừa rồi đã lấy một lượt của giới hạn theo IP. */
@@ -51,8 +65,18 @@ const alreadyCounted = { take: () => true };
 
 async function reload(result: AmendResult, phone: string): Promise<ChangeOrderResponse> {
   if (!result.ok) return { result, lookup: null };
-  const lookup = await lookupOrdersByPhone(phone, { limiter: alreadyCounted });
-  return { result, lookup };
+  try {
+    const lookup = await lookupOrdersByPhone(phone, { limiter: alreadyCounted });
+    return { result, lookup };
+  } catch (err) {
+    // Thay đổi đã lưu; chỉ chưa đọc lại được danh sách đơn.
+    console.error("lookup reload failed", err);
+    return { result, lookup: null };
+  }
+}
+
+function serverError(action: "amend" | "cancel"): AmendResult {
+  return { ok: false, code: "SERVER_ERROR", message: amendErrorMessage("SERVER_ERROR", action) };
 }
 
 /**
@@ -65,12 +89,22 @@ async function reload(result: AmendResult, phone: string): Promise<ChangeOrderRe
  * bán quán không còn dùng chỉ giảm, bỏ, sửa ghi chú (SALE_MODE_RETIRED).
  */
 export async function amendOrderAction(input: AmendOrderInput): Promise<AmendResult> {
-  return amendOrder(input, { ip: clientIp(await headers()) });
+  try {
+    return await amendOrder(input, { ip: clientIp(await headers()) });
+  } catch (err) {
+    console.error("amendOrderAction failed", err);
+    return serverError("amend");
+  }
 }
 
 /** Khách hủy đơn hôm nay (cùng cách xác thực và giới hạn như sửa đơn). */
 export async function cancelOrderAction(input: CancelOrderInput): Promise<AmendResult> {
-  return cancelOrder(input, { ip: clientIp(await headers()) });
+  try {
+    return await cancelOrder(input, { ip: clientIp(await headers()) });
+  } catch (err) {
+    console.error("cancelOrderAction failed", err);
+    return serverError("cancel");
+  }
 }
 
 /** Sửa đơn từ trang tra cứu; thành công thì trả kèm danh sách đơn mới. */

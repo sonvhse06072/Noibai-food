@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listDishGroupOptions } from "@/lib/quan/dishes";
 import { getShopSaleMode, shopUsesSetMeals } from "@/lib/quan/sale-mode";
 import { DishForm } from "../dish-form";
+
+export const metadata: Metadata = { title: "Thêm món" };
 
 export const dynamic = "force-dynamic";
 

@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import {
   getDeliveryPointErrorMessage,
@@ -12,7 +11,7 @@ import {
 } from "./actions";
 
 export const metadata: Metadata = {
-  title: `Quản lý điểm giao - ${APP_NAME}`,
+  title: "Quản lý điểm giao",
 };
 
 export const dynamic = "force-dynamic";

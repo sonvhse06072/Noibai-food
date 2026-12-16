@@ -4,7 +4,6 @@ import { notFound } from "next/navigation";
 import { getShopCategoryNames, listCategoryNames } from "@/lib/admin/categories";
 import { listDishGroupsWithCount, listShopTierLimits } from "@/lib/admin/dish-groups";
 import { getShopById } from "@/lib/admin/shops";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { countDishesWithoutUnitPrice } from "@/lib/quan/dishes";
 import { toggleShopLockAction } from "../../actions";
@@ -12,7 +11,7 @@ import { ShopForm } from "../../shop-form";
 import { DishGroupsSection } from "./dish-groups-section";
 
 export const metadata: Metadata = {
-  title: `Sửa quán - ${APP_NAME}`,
+  title: "Sửa quán",
 };
 
 export const dynamic = "force-dynamic";

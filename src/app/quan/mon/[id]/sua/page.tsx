@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { getShopDish, listDishGroupOptions } from "@/lib/quan/dishes";
 import { getShopSaleMode, shopUsesSetMeals } from "@/lib/quan/sale-mode";
 import { DishForm } from "../../dish-form";
+
+export const metadata: Metadata = { title: "Sửa món" };
 
 export const dynamic = "force-dynamic";
 

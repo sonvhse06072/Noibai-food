@@ -2,7 +2,6 @@ import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { APP_NAME } from "@/lib/app-info";
 import {
   getKhachCustomSetLimits,
   getKhachShopMenu,
@@ -26,7 +25,7 @@ const loadShopMenu = cache((id: string) => getKhachShopMenu(id));
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { id } = await params;
   const menu = await loadShopMenu(id);
-  return { title: menu ? `${menu.shop.name} - ${APP_NAME}` : APP_NAME };
+  return { title: menu ? menu.shop.name : "Không tìm thấy quán" };
 }
 
 const dimmed = "opacity-50 grayscale";

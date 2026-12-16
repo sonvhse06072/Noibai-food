@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopPriceTierChoices } from "@/lib/quan/price-tiers";
 import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { MenuSubnav } from "../menu-subnav";
 import { PriceTierForm } from "./price-tier-form";
+
+export const metadata: Metadata = { title: "Mức giá suất tự chọn" };
 
 export const dynamic = "force-dynamic";
 

@@ -1,9 +1,12 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { DISH_ERROR_MESSAGES, listShopDishes, type DishErrorCode } from "@/lib/quan/dishes";
 import { getShopSaleMode } from "@/lib/quan/sale-mode";
 import { DishCard } from "./dish-card";
 import { MenuSubnav } from "./menu-subnav";
+
+export const metadata: Metadata = { title: "Thực đơn" };
 
 export const dynamic = "force-dynamic";
 

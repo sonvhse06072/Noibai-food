@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { listShopDishes } from "@/lib/quan/dishes";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import { redirectUnlessComboShop } from "@/lib/quan/sale-mode";
 import { SetMealForm } from "../set-meal-form";
+
+export const metadata: Metadata = { title: "Thêm suất" };
 
 export const dynamic = "force-dynamic";
 

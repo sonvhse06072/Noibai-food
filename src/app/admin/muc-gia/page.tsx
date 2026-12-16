@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import { listPriceTiersWithUsage } from "@/lib/admin/price-tiers";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { CreatePriceTierForm, PriceTierRow } from "./price-tier-forms";
 
 export const metadata: Metadata = {
-  title: `Mức giá - ${APP_NAME}`,
+  title: "Mức giá",
 };
 
 export const dynamic = "force-dynamic";

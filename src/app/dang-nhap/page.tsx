@@ -6,7 +6,7 @@ import { homePathForRole } from "@/lib/auth/routes";
 import { LoginForm } from "./login-form";
 
 export const metadata: Metadata = {
-  title: `Đăng nhập - ${APP_NAME}`,
+  title: "Đăng nhập",
 };
 
 export const dynamic = "force-dynamic";

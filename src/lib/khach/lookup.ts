@@ -18,6 +18,10 @@ export const LOOKUP_LIMIT_PER_MINUTE = 10;
 export const LOOKUP_RATE_LIMITED_MESSAGE =
   "Bạn tra cứu quá nhanh. Vui lòng thử lại sau ít phút.";
 
+/** Lỗi DB/hệ thống khi tra cứu: báo khách thử lại, không ném lỗi ra trang. */
+export const LOOKUP_SERVER_ERROR_MESSAGE =
+  "Hệ thống đang bận, chưa tra cứu được đơn. Vui lòng thử lại sau ít phút.";
+
 export const LOOKUP_MEAL_LABELS = { LUNCH: "Bữa trưa", DINNER: "Bữa tối" } as const;
 
 export interface LookupOrderItem {
@@ -73,7 +77,7 @@ export interface LookupOrder {
 
 export type LookupResult =
   | { ok: true; phone: string; orders: LookupOrder[] }
-  | { ok: false; code: "INVALID_PHONE" | "RATE_LIMITED"; message: string };
+  | { ok: false; code: "INVALID_PHONE" | "RATE_LIMITED" | "SERVER_ERROR"; message: string };
 
 export type LookupDb = Pick<PrismaClient, "order">;
 

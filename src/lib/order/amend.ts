@@ -91,7 +91,8 @@ export type AmendErrorCode =
   | "TOO_MANY_PORTIONS"
   | "ORDER_READY"
   | "ORDER_SHIPPED"
-  | "ORDER_CANCELLED";
+  | "ORDER_CANCELLED"
+  | "SERVER_ERROR";
 
 export type AmendAction = "amend" | "cancel";
 
@@ -164,6 +165,8 @@ export function amendErrorMessage(
       return `Đơn đã giao ship, không ${verb} được.`;
     case "ORDER_CANCELLED":
       return `Đơn đã bị hủy, không ${verb} được.`;
+    case "SERVER_ERROR":
+      return `Hệ thống đang bận, chưa ${verb} được đơn. Vui lòng thử lại sau ít phút.`;
   }
 }
 

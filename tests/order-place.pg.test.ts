@@ -8,6 +8,8 @@ import { findOrCreatePriceTier } from "@/lib/shared-price-tier";
 import { getMealWindows } from "@/lib/admin/meal-windows";
 import { placeOrder, type PlaceOrderDb, type PlaceOrderInput, type PlaceOrderTx } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
+import { rejectOrder } from "@/lib/order/reject";
+import { countSoldLast7Days } from "@/lib/khach/shops";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 
 const sharedTierId = async (priceVnd: number) => (await findOrCreatePriceTier(prisma, priceVnd)).id;
@@ -810,6 +812,42 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
       }
     }
   });
+
+  it.each(["NEW", "COOKING"] as const)(
+    "quán từ chối đơn %s: không tính vào đã bán 7 ngày, lần đặt sau cùng số tạo đơn mới",
+    async (status) => {
+      const sold = async () => (await countSoldLast7Days([ids.shop], { db: prisma })).get(ids.shop) ?? 0;
+      const phone = newPhone();
+      const first = await placeOrder(
+        input(phone, { customerName: "Đầu", lines: [{ setMealId: ids.set, quantity: 3 }] }),
+        deps(),
+      );
+      if (!first.ok) throw new Error(first.code);
+      if (status === "COOKING") {
+        await prisma.order.update({ where: { id: first.orderId }, data: { status: "COOKING" } });
+      }
+      const before = await sold();
+
+      const rejected = await rejectOrder(prisma as never, {
+        shopId: ids.shop,
+        orderId: first.orderId,
+        reason: "Hết món",
+      });
+      expect(rejected).toMatchObject({ ok: true, from: status, status: "CANCELLED" });
+      expect(await sold()).toBe(before - 3);
+
+      const again = await placeOrder(input(phone, { customerName: "Sau" }), deps());
+      expect(again).toMatchObject({ ok: true, merged: false, totalVnd: 35000 });
+      expect(again.ok && again.orderId).not.toBe(first.orderId);
+      const old = await prisma.order.findUniqueOrThrow({
+        where: { id: first.orderId },
+        include: { items: true },
+      });
+      expect(old).toMatchObject({ status: "CANCELLED", cancelledBy: "SHOP", totalVnd: 105000 });
+      expect(old.items.map((i) => i.ordererName)).toEqual(["Đầu"]);
+      expect(await sold()).toBe(before - 3 + 1);
+    },
+  );
 
   it("gộp làm tổng suất vượt 50 bị từ chối, DB không đổi", async () => {
     const phone = newPhone();

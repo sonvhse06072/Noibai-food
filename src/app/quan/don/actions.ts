@@ -2,6 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { runAdvanceOrderStatusAction, type AdvanceStatusResult } from "@/lib/order/status";
+import {
+  runRejectOrderAction,
+  type RejectOrderErrorCode,
+  type RejectOrderResult,
+} from "@/lib/order/reject";
 import { runMarkOrderSeenAction } from "@/lib/quan/orders";
 
 /**
@@ -16,6 +21,33 @@ export async function advanceOrderStatusAction(
 ): Promise<AdvanceStatusResult> {
   const result = await runAdvanceOrderStatusAction({ orderId, seenStatus });
   if (result.ok || result.code === "STATUS_MISMATCH") {
+    await runMarkOrderSeenAction(orderId, seenNotificationIds);
+    revalidatePath("/quan", "layout");
+  }
+  return result;
+}
+
+/** Lỗi do đơn đã đổi ở nơi khác: trang cần tải lại để thấy trạng thái mới. */
+const REJECT_STALE_CODES: readonly RejectOrderErrorCode[] = [
+  "STATUS_MISMATCH",
+  "ORDER_CANCELLED",
+  "ORDER_READY",
+  "ORDER_SHIPPED",
+];
+
+/**
+ * Quán từ chối đơn (NEW/COOKING → CANCELLED) với lý do trong danh sách, hoặc
+ * "Khác" kèm văn bản tối đa 100 ký tự. shopId lấy từ session SELLER; đơn của
+ * quán khác trả ORDER_NOT_FOUND. Từ chối cũng tính là đã xem đơn.
+ */
+export async function rejectOrderAction(
+  orderId: string,
+  reason: string,
+  otherText?: string,
+  seenNotificationIds: string[] = [],
+): Promise<RejectOrderResult> {
+  const result = await runRejectOrderAction({ orderId, reason, otherText });
+  if (result.ok || REJECT_STALE_CODES.includes(result.code)) {
     await runMarkOrderSeenAction(orderId, seenNotificationIds);
     revalidatePath("/quan", "layout");
   }

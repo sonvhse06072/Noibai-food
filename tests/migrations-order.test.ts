@@ -24,6 +24,7 @@ export const KNOWN_MIGRATIONS = [
   "20261219090000_order_item_kind",
   "20261219100000_dish_groups_tier_limits",
   "20261220090000_order_client_request_id",
+  "20261221090000_order_cancel_undo",
 ];
 
 /** Trả về các migration chưa biết mà có tên không lớn hơn mốc. */

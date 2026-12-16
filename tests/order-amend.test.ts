@@ -1071,6 +1071,8 @@ describe("cancelOrder", () => {
       status: "CANCELLED",
       editedAt: NOW,
       lastChangeSummary: "Khách hủy đơn.",
+      cancelledBy: "CUSTOMER",
+      statusChangedBy: "CUSTOMER",
     });
     expect(state.notifications).toEqual([
       {

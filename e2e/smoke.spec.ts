@@ -25,6 +25,22 @@ test.describe("trang chủ mobile 360px", () => {
   });
 });
 
+test.describe("header bảo mật", () => {
+  test("trang chủ có 4 header bảo mật và không có X-Powered-By", async ({ request }) => {
+    test.skip(!hasDb, "DATABASE_URL chưa được đặt");
+    const res = await request.get("/");
+    expect(res.ok()).toBe(true);
+    const h = res.headers();
+    expect(h["x-content-type-options"]).toBe("nosniff");
+    expect(h["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(h["x-frame-options"]).toBe("DENY");
+    expect(h["content-security-policy"]).toBe(
+      "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
+    );
+    expect(h["x-powered-by"]).toBeUndefined();
+  });
+});
+
 test.describe("trang 404 tiếng Việt", () => {
   test("URL không tồn tại hiện trang 404 có nút về trang chủ", async ({ page }) => {
     const response = await page.goto("/khong-ton-tai-xyz");

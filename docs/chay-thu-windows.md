@@ -66,7 +66,7 @@ Mật khẩu là giá trị bạn tự đặt ở bước 3; tài liệu này kh
 powershell -ExecutionPolicy Bypass -File scripts\windows\lam-moi-du-lieu.ps1
 ```
 
-Script xóa **toàn bộ** dữ liệu (đơn hàng, món, tài khoản quán, ảnh đã tải lên) và nạp lại bộ demo (chạy `docker compose --profile seed run --rm --build seed --demo --reset`). Script hỏi xác nhận: gõ đúng `XOA` (viết hoa) để đồng ý, nhấn Enter để hủy.
+Script xóa **toàn bộ** dữ liệu (đơn hàng, món, tài khoản quán, ảnh đã tải lên) và nạp lại bộ demo (chạy `docker compose run --rm --build seed --demo --reset`). Script hỏi xác nhận: gõ đúng `XOA` (viết hoa) để đồng ý, nhấn Enter để hủy.
 
 ## Lỗi hay gặp
 

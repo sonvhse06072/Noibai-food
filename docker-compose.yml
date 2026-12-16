@@ -64,9 +64,10 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  # Demo data, run once on demand: docker compose --profile seed run --rm seed
-  # Wipe and re-seed:               docker compose --profile seed run --rm seed --demo --reset
-  # The profile keeps it out of a plain `docker compose up`.
+  # First admin only (no shops):  docker compose run --rm seed
+  # With demo data:               docker compose run --rm seed --demo
+  # Wipe and re-seed demo:        docker compose run --rm seed --demo --reset
+  # The profile keeps it out of a plain `docker compose up`; `run` still works without --profile.
   seed:
     profiles: ["seed"]
     build:

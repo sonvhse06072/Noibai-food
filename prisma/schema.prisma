@@ -25,6 +25,12 @@ enum OrderStatus {
   CANCELLED
 }
 
+/// Ai hủy đơn / ai đổi trạng thái gần nhất.
+enum OrderActor {
+  CUSTOMER
+  SHOP
+}
+
 /// ITEM = "Món lẻ", COMBO = "Suất/combo".
 enum SaleMode {
   ITEM
@@ -221,6 +227,14 @@ model Order {
   clientRequestId     String?
   /// true khi lần đặt mang `clientRequestId` được gộp vào đơn có sẵn (để trả lại đúng kết quả).
   clientRequestMerged Boolean       @default(false)
+  /// Ai hủy đơn (null khi đơn chưa hủy hoặc hủy trước khi có cột này).
+  cancelledBy         OrderActor?
+  /// Lý do hủy (tối đa 100 ký tự, kiểm ở tầng ứng dụng).
+  cancelReason        String?
+  /// Dữ liệu hoàn tác: trạng thái trước lần đổi gần nhất, thời điểm và người đổi.
+  prevStatus          OrderStatus?
+  statusChangedAt     DateTime?
+  statusChangedBy     OrderActor?
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
 

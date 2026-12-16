@@ -465,6 +465,8 @@ async function conditionalUpdate(
     deliveryChanged?: boolean;
     editedAt: Date;
     lastChangeSummary: string;
+    cancelledBy?: "CUSTOMER" | "SHOP";
+    statusChangedBy?: "CUSTOMER" | "SHOP";
   },
   action: AmendAction,
 ): Promise<void> {
@@ -487,7 +489,13 @@ async function cancelInTx(
   await conditionalUpdate(
     tx,
     order.id,
-    { status: OrderStatus.CANCELLED, editedAt: current, lastChangeSummary: summary },
+    {
+      status: OrderStatus.CANCELLED,
+      editedAt: current,
+      lastChangeSummary: summary,
+      cancelledBy: "CUSTOMER",
+      statusChangedBy: "CUSTOMER",
+    },
     "cancel",
   );
   await tx.notification.create({

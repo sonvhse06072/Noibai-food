@@ -96,6 +96,11 @@ export default async function EditShopPage({
                 {shop.isLocked ? "Đang tạm khóa" : "Đang hoạt động"}
               </span>
             </p>
+            <p className="mt-2 text-sm text-stone-600">
+              Khóa quán cũng chặn đăng nhập của tài khoản quán. Các đơn đang mở
+              (mới, đang nấu) của quán sẽ bị hủy với lý do &quot;Quán tạm khóa&quot;;
+              mở khóa không khôi phục đơn.
+            </p>
           </div>
           <form action={toggleShopLockAction}>
             <input type="hidden" name="shopId" value={shop.id} />

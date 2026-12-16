@@ -153,6 +153,14 @@ function createFakeShopDb(cats = createFakeCategoryDb()) {
         return { ...rows[idx] };
       },
     } as unknown as ShopDb["shop"],
+    $transaction: async (fn) =>
+      fn({
+        shop: db.shop,
+        order: {
+          findMany: async () => [],
+          updateMany: async () => ({ count: 0 }),
+        } as never,
+      }),
   };
 
   return { rows, db, cats, deps: { db, categories: { db: cats.db } } };
@@ -398,6 +406,66 @@ describe("shop admin CRUD service", () => {
     const unlocked = await setShopLocked(created.shop.id, false, { db: fake.db });
     expect(unlocked.ok).toBe(true);
     if (unlocked.ok) expect(unlocked.shop.isLocked).toBe(false);
+  });
+
+  it("locking cancels NEW/COOKING orders only; unlocking leaves orders alone", async () => {
+    const created = await createShop({ name: "Quán Khóa" }, fake.deps);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const id = created.shop.id;
+    const orders = [
+      { id: "o1", shopId: id, status: "NEW" },
+      { id: "o2", shopId: id, status: "COOKING", prevStatus: "NEW" },
+      { id: "o3", shopId: id, status: "READY" },
+      { id: "o4", shopId: id, status: "SHIPPED" },
+      { id: "o5", shopId: id, status: "CANCELLED" },
+      { id: "o6", shopId: "other", status: "NEW" },
+    ] as Record<string, unknown>[];
+    const db: ShopDb = {
+      ...fake.db,
+      $transaction: async (fn) =>
+        fn({
+          shop: fake.db.shop,
+          order: {
+            async findMany({ where }: { where: W }) {
+              return orders.filter(
+                (o) => o.shopId === where.shopId && where.status.in.includes(String(o.status)),
+              ) as never;
+            },
+            async updateMany({ where, data }: { where: W; data: object }) {
+              const hit = orders.filter(
+                (o) =>
+                  o.shopId === where.shopId &&
+                  where.status.in.includes(String(o.status)) &&
+                  where.id.in.includes(String(o.id)),
+              );
+              hit.forEach((o) => Object.assign(o, data));
+              return { count: hit.length };
+            },
+          } as never,
+        }),
+    };
+    type W = { shopId: string; status: { in: string[] }; id: { in: string[] } };
+    const status = () => orders.map((o) => o.status);
+
+    const unlockedFirst = await setShopLocked(id, false, { db });
+    expect(unlockedFirst.ok).toBe(true);
+    expect(status()).toEqual(["NEW", "COOKING", "READY", "SHIPPED", "CANCELLED", "NEW"]);
+
+    const locked = await setShopLocked(id, true, { db });
+    expect(locked.ok).toBe(true);
+    expect(status()).toEqual(["CANCELLED", "CANCELLED", "READY", "SHIPPED", "CANCELLED", "NEW"]);
+    for (const o of orders.slice(0, 2)) {
+      expect(o.cancelledBy).toBe("SHOP");
+      expect(o.cancelReason).toBe("Quán tạm khóa");
+      expect(o.prevStatus ?? null).toBeNull();
+    }
+    expect(orders[2].cancelReason).toBeUndefined();
+
+    const before = status();
+    const unlocked = await setShopLocked(id, false, { db });
+    expect(unlocked.ok).toBe(true);
+    expect(status()).toEqual(before);
   });
 
   it("saves a typed category once and reuses it across shops (no accent/case duplicates)", async () => {

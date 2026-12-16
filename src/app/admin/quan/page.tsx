@@ -31,6 +31,10 @@ export default async function AdminShopsPage({
           <p className="mt-1 text-sm text-stone-600">
             Tổng cộng {shops.length} quán trong hệ thống.
           </p>
+          <p className="mt-1 text-sm text-stone-600">
+            Khóa quán cũng chặn đăng nhập của tài khoản quán. Đơn đang mở (mới,
+            đang nấu) của quán sẽ bị hủy với lý do &quot;Quán tạm khóa&quot;.
+          </p>
         </div>
         <Link
           href="/admin/quan/them"

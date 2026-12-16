@@ -248,10 +248,31 @@ test.describe("admin quản lý quán (cần database)", () => {
     // 4. Tạm khóa quán đã bị xóa hiển thị thông báo lỗi tiếng Việt.
     await prisma!.shop.delete({ where: { id: createdInDb!.id } });
     await card.getByRole("button", { name: "Tạm khóa" }).click();
-    await expect(page).toHaveURL(/\/admin\/quan\?loi=/);
+    await expect(page).toHaveURL(/\/admin\/quan\?loi=khong-tim-thay$/);
     const alert = page.getByRole("alert").filter({ hasText: "Không tìm thấy quán." });
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("Không tìm thấy quán.");
+  });
+
+  test("?loi= chỉ nhận mã cố định: chữ tùy ý không hiện, mã hợp lệ hiện câu tiếng Việt", async ({
+    page,
+  }) => {
+    const admin = await createAccount(Role.ADMIN);
+    await login(page, admin.username);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    const forged = "Quán bị khóa, liên hệ 0900000000 để mở";
+    for (const bad of [forged, "toString", "__proto__"]) {
+      const res = await page.goto(`/admin/quan?loi=${encodeURIComponent(bad)}`);
+      expect(res?.status()).toBe(200);
+      await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+    }
+    await expect(page.getByText(forged)).toHaveCount(0);
+
+    await page.goto("/admin/quan?loi=khong-tim-thay");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Không tìm thấy quán." }),
+    ).toBeVisible();
   });
 
   test("admin chọn và sửa kiểu bán", async ({ page }) => {

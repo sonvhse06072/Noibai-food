@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getShopCategoryNames } from "@/lib/admin/categories";
+import { getAdminFlashError } from "@/lib/admin/flash";
 import { listShops } from "@/lib/admin/shops";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { toggleShopLockAction } from "./actions";
@@ -18,10 +19,7 @@ export default async function AdminShopsPage({
 }) {
   await requireRolePage("ADMIN");
   const resolvedParams = searchParams ? await searchParams : {};
-  const rawError = Array.isArray(resolvedParams.loi)
-    ? resolvedParams.loi[0]
-    : resolvedParams.loi;
-  const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
+  const errorMessage = getAdminFlashError("quan", resolvedParams.loi);
   const shops = await listShops();
   const categoriesByShop = await getShopCategoryNames(shops.map((shop) => shop.id));
 

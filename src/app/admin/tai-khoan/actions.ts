@@ -9,6 +9,7 @@ import {
   type CreateAccountFieldErrors,
   type ResetPasswordFieldErrors,
 } from "@/lib/admin/accounts";
+import { adminErrorPath } from "@/lib/admin/flash";
 import { requireRolePage } from "@/lib/auth/page-guard";
 
 /**
@@ -102,16 +103,15 @@ export async function toggleAccountLockAction(
   const nextLocked = readString(formData, "nextLocked") === "true";
 
   if (!accountId) {
-    redirect(
-      `/admin/tai-khoan?loi=${encodeURIComponent("Không tìm thấy tài khoản quán.")}`,
-    );
+    redirect(adminErrorPath("tai-khoan", "khong-tim-thay"));
   }
 
   const result = await setSellerAccountLocked(accountId, nextLocked);
   revalidatePath("/admin/tai-khoan");
 
   if (!result.ok) {
-    redirect(`/admin/tai-khoan?loi=${encodeURIComponent(result.message)}`);
+    // Lỗi duy nhất của setSellerAccountLocked là không tìm thấy tài khoản.
+    redirect(adminErrorPath("tai-khoan", "khong-tim-thay"));
   }
 
   redirect(`/admin/tai-khoan?tb=${nextLocked ? "locked" : "unlocked"}`);

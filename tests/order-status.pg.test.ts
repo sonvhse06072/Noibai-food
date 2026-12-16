@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { MERGEABLE_STATUSES } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
+import { rejectOrder } from "@/lib/order/reject";
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -160,6 +161,97 @@ describe.skipIf(!hasDb)("advanceOrderStatus trên Postgres thật", () => {
       expect(row.status).toBe("READY");
       expect(row.items).toHaveLength(1 + count);
       expect(row.totalVnd).toBe(row.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0));
+    }
+  });
+  async function orderWithStatus(status: "NEW" | "COOKING" | "READY" | "SHIPPED" | "CANCELLED") {
+    seq += 1;
+    const order = await prisma.order.create({
+      data: {
+        code: `R${String(seq).padStart(2, "0")}${tag}`.slice(0, 10).toUpperCase(),
+        shopId: ids.shop,
+        shopMealId: ids.sm,
+        deliveryPointId: ids.dp,
+        phoneNormalized: `09100000${String(seq).padStart(2, "0")}`,
+        totalVnd: 1000,
+        status,
+      },
+    });
+    return order.id;
+  }
+
+  const reject = (orderId: string, reason = "Quán quá tải", otherText?: string) =>
+    rejectOrder(prisma as never, { shopId: ids.shop, orderId, reason, otherText });
+
+  it.each(["NEW", "COOKING"] as const)("quán từ chối đơn %s: CANCELLED, ghi người hủy, lý do và dữ liệu hoàn tác", async (from) => {
+    const orderId = await orderWithStatus(from);
+    const before = Date.now();
+    expect(await reject(orderId, "Đơn trùng hoặc không thật")).toMatchObject({
+      ok: true,
+      from,
+      status: "CANCELLED",
+    });
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(row).toMatchObject({
+      status: "CANCELLED",
+      cancelledBy: "SHOP",
+      cancelReason: "Đơn trùng hoặc không thật",
+      prevStatus: from,
+      statusChangedBy: "SHOP",
+    });
+    expect(row.statusChangedAt!.getTime()).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it.each([
+    ["READY", "ORDER_READY"],
+    ["SHIPPED", "ORDER_SHIPPED"],
+    ["CANCELLED", "ORDER_CANCELLED"],
+  ] as const)("quán từ chối đơn %s bị chặn (%s), DB không đổi", async (status, code) => {
+    const orderId = await orderWithStatus(status);
+    const res = await reject(orderId);
+    expect(res).toMatchObject({ ok: false, code });
+    expect(!res.ok && res.message).toMatch(/không thể từ chối/);
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(row).toMatchObject({ status, cancelledBy: null, cancelReason: null, prevStatus: null });
+  });
+
+  it('"Khác" rỗng hoặc dài hơn 100 ký tự bị từ chối, DB không đổi', async () => {
+    const orderId = await orderWithStatus("NEW");
+    expect(await reject(orderId, "Khác", " ")).toMatchObject({ ok: false, code: "OTHER_TEXT_REQUIRED" });
+    expect(await reject(orderId, "Khác", "x".repeat(101))).toMatchObject({
+      ok: false,
+      code: "OTHER_TEXT_TOO_LONG",
+    });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("NEW");
+    expect(await reject(orderId, "Khác", "x".repeat(100))).toMatchObject({ ok: true });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({
+      status: "CANCELLED",
+      cancelReason: "x".repeat(100),
+    });
+  });
+
+  it("hai lần từ chối song song: đúng một lần thành công", async () => {
+    for (const from of ["NEW", "COOKING"] as const) {
+      for (let round = 0; round < 5; round++) {
+        const orderId = await orderWithStatus(from);
+        const results = await Promise.all([reject(orderId, "Hết món"), reject(orderId, "Quán quá tải")]);
+        const ok = results.filter((r) => r.ok);
+        expect(ok).toHaveLength(1);
+        expect(results.find((r) => !r.ok)).toMatchObject({ code: "ORDER_CANCELLED" });
+        const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+        expect(row).toMatchObject({ status: "CANCELLED", prevStatus: from });
+        expect(row.cancelReason).toBe(ok[0].ok ? ok[0].cancelReason : "");
+      }
+    }
+  });
+
+  it("từ chối và Làm xong song song: chỉ một bên thắng, không bao giờ cả hai", async () => {
+    for (let round = 0; round < 10; round++) {
+      const orderId = await orderWithStatus("COOKING");
+      const [rejected, advanced] = await Promise.all([reject(orderId), makeReady(orderId)]);
+      expect([rejected.ok, advanced.ok].filter(Boolean)).toHaveLength(1);
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+      expect(row.status).toBe(rejected.ok ? "CANCELLED" : "READY");
+      if (!rejected.ok) expect(rejected.code).toBe("ORDER_READY");
     }
   });
 });

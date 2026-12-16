@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdvanceStatusErrorCode, AdvanceStatusResult } from "@/lib/order/status";
+import type { RejectOrderErrorCode, RejectOrderResult } from "@/lib/order/reject";
 
 const revalidatePath = vi.fn();
 const runAdvanceOrderStatusAction = vi.fn<
@@ -9,11 +10,16 @@ const runMarkOrderSeenAction = vi.fn<
   (orderId: unknown, seenIds: unknown) => Promise<{ ok: boolean }>
 >();
 
+const runRejectOrderAction = vi.fn<
+  (input: { orderId: unknown; reason: unknown; otherText?: unknown }) => Promise<RejectOrderResult>
+>();
+
 vi.mock("next/cache", () => ({ revalidatePath }));
+vi.mock("@/lib/order/reject", () => ({ runRejectOrderAction }));
 vi.mock("@/lib/order/status", () => ({ runAdvanceOrderStatusAction }));
 vi.mock("@/lib/quan/orders", () => ({ runMarkOrderSeenAction }));
 
-const { advanceOrderStatusAction, markOrderSeenAction } = await import("@/app/quan/don/actions");
+const { advanceOrderStatusAction, markOrderSeenAction, rejectOrderAction } = await import("@/app/quan/don/actions");
 
 describe("advanceOrderStatusAction", () => {
   beforeEach(() => {
@@ -112,6 +118,65 @@ describe("markOrderSeenAction", () => {
     vi.clearAllMocks();
     runMarkOrderSeenAction.mockResolvedValueOnce({ ok: false });
     expect(await markOrderSeenAction("ord-1")).toEqual({ ok: false });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("rejectOrderAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runMarkOrderSeenAction.mockResolvedValue({ ok: true });
+  });
+
+  it("chuyển orderId, lý do và văn bản xuống logic (shopId không nhận từ client); thành công thì đánh dấu đã xem và revalidate", async () => {
+    const okResult: RejectOrderResult = {
+      ok: true,
+      orderId: "ord-1",
+      from: "NEW",
+      status: "CANCELLED",
+      cancelReason: "Hết gas",
+    };
+    runRejectOrderAction.mockResolvedValue(okResult);
+
+    const res = await rejectOrderAction("ord-1", "Khác", "Hết gas", ["n1"]);
+
+    expect(res).toEqual(okResult);
+    expect(runRejectOrderAction).toHaveBeenCalledWith({
+      orderId: "ord-1",
+      reason: "Khác",
+      otherText: "Hết gas",
+    });
+    expect(runMarkOrderSeenAction).toHaveBeenCalledWith("ord-1", ["n1"]);
+    expect(revalidatePath).toHaveBeenCalledWith("/quan", "layout");
+  });
+
+  it.each<RejectOrderErrorCode>([
+    "STATUS_MISMATCH",
+    "ORDER_CANCELLED",
+    "ORDER_READY",
+    "ORDER_SHIPPED",
+  ])("đơn đã đổi ở nơi khác (%s): vẫn revalidate để trang tải trạng thái mới", async (code) => {
+    const failed: RejectOrderResult = { ok: false, code, message: "Lỗi" };
+    runRejectOrderAction.mockResolvedValue(failed);
+
+    expect(await rejectOrderAction("ord-1", "Hết món")).toEqual(failed);
+    expect(runMarkOrderSeenAction).toHaveBeenCalledWith("ord-1", []);
+    expect(revalidatePath).toHaveBeenCalledWith("/quan", "layout");
+  });
+
+  it.each<RejectOrderErrorCode>([
+    "UNAUTHORIZED",
+    "INVALID_INPUT",
+    "INVALID_REASON",
+    "OTHER_TEXT_REQUIRED",
+    "OTHER_TEXT_TOO_LONG",
+    "ORDER_NOT_FOUND",
+  ])("lỗi %s: không đánh dấu đã xem, không revalidate", async (code) => {
+    const failed: RejectOrderResult = { ok: false, code, message: "Lỗi" };
+    runRejectOrderAction.mockResolvedValue(failed);
+
+    expect(await rejectOrderAction("ord-1", "Khác", "")).toEqual(failed);
+    expect(runMarkOrderSeenAction).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

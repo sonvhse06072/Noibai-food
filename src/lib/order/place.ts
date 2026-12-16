@@ -14,6 +14,11 @@ import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
 import { publishShopEvent } from "./events";
 import { CUSTOM_PREFIX, formatPortionsAndItems } from "./custom-item";
+import {
+  PLACE_IP_LIMIT_MESSAGE,
+  PLACE_PHONE_LIMIT_MESSAGE,
+  PLACE_PHONE_ORDER_LIMIT,
+} from "./place-limit";
 import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-limits";
 
 /**
@@ -61,7 +66,9 @@ export type PlaceOrderErrorCode =
   | "DISH_NOT_PRICED"
   | "PRICED_DISH_IN_CUSTOM"
   | "PRICE_TIER_LIMIT"
-  | "TOO_MANY_PORTIONS";
+  | "TOO_MANY_PORTIONS"
+  | "IP_RATE_LIMIT"
+  | "PHONE_ORDER_LIMIT";
 
 export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   INVALID_INPUT: "Đơn hàng không hợp lệ.",
@@ -81,6 +88,8 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
   PRICE_TIER_LIMIT: "Suất tự chọn có nhiều món hơn mức giá cho phép. Vui lòng bỏ bớt món.",
   TOO_MANY_PORTIONS: `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`,
+  IP_RATE_LIMIT: PLACE_IP_LIMIT_MESSAGE,
+  PHONE_ORDER_LIMIT: PLACE_PHONE_LIMIT_MESSAGE,
 };
 
 /**
@@ -143,7 +152,7 @@ export interface PlaceOrderTx {
   shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
   shopTierLimit: Pick<PrismaClient["shopTierLimit"], "findMany">;
   shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findMany">;
-  order: Pick<PrismaClient["order"], "findFirst" | "create" | "updateMany" | "findUniqueOrThrow">;
+  order: Pick<PrismaClient["order"], "findFirst" | "count" | "create" | "updateMany" | "findUniqueOrThrow">;
   orderItem: Pick<PrismaClient["orderItem"], "createMany" | "aggregate">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
   notification: Pick<PrismaClient["notification"], "create">;
@@ -161,6 +170,11 @@ export interface PlaceOrderDeps {
   now?: () => Date;
   /** Sinh mã đơn; mặc định 8 ký tự chữ hoa/số dễ đọc. */
   generateCode?: () => string;
+  /**
+   * Lấy một lượt giới hạn theo IP; false thì từ chối (IP_RATE_LIMIT). Chỉ gọi sau khi
+   * loại lần gửi lại cùng `clientRequestId`, nên lần gửi lại không bị tính.
+   */
+  takeIpSlot?: () => boolean;
 }
 
 const DB_MEAL: Record<MealType, DbMealType> = {
@@ -690,6 +704,7 @@ async function placeInTx(
   input: ValidInput,
   current: Date,
   generateCode: () => string,
+  takeIpSlot?: () => boolean,
 ): Promise<PlaceOrderResult> {
   const { shopId, customerName, phone, deliveryPointId, lines, clientRequestId } = input;
 
@@ -743,6 +758,8 @@ async function placeInTx(
   });
   if (replay) return replay;
 
+  if (takeIpSlot && !takeIpSlot()) return fail("IP_RATE_LIMIT");
+
   const deliveryPoint = await tx.deliveryPoint.findUnique({
     where: { id: deliveryPointId },
     select: { id: true, isHidden: true },
@@ -791,6 +808,14 @@ async function placeInTx(
       }
       merged = true;
     }
+  }
+
+  if (!merged) {
+    // Đếm dưới cùng khóa (bữa, số) với việc tạo đơn nên không lệch khi đặt song song.
+    const orderCount = await tx.order.count({
+      where: { shopMealId: shopMeal.id, phoneNormalized: phone },
+    });
+    if (orderCount >= PLACE_PHONE_ORDER_LIMIT) return fail("PHONE_ORDER_LIMIT");
   }
 
   const orderSelect = ORDER_RESULT_SELECT;
@@ -876,7 +901,13 @@ export async function placeOrder(
     try {
       const placed = await db.$transaction(
         async (tx) => {
-          const result = await placeInTx(tx, validated.data, now(), generateCode);
+          const result = await placeInTx(
+            tx,
+            validated.data,
+            now(),
+            generateCode,
+            deps?.takeIpSlot,
+          );
           // Lỗi sau khi đã khóa: rollback để chắc chắn không ghi gì.
           if (!result.ok) throw new PlaceOrderAbort(result);
           return result;

@@ -10,6 +10,9 @@ import {
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
 import { placeOrder, placeOrderErrorLog, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
+import { headers } from "next/headers";
+import { clientIp } from "@/lib/client-ip";
+import { ipSlotTaker } from "@/lib/order/place-limit";
 import { validatePhone } from "@/lib/phone";
 
 export type CheckCartPricesResult =
@@ -46,6 +49,7 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
   if (!phone.ok) return { ok: false, code: phone.code, message: phone.message, itemNames: [] };
 
   try {
+    const ip = clientIp(await headers());
     const result = await placeOrder({
       shopId: input.shopId as string,
       customerName: input.customerName as string,
@@ -53,7 +57,7 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
       deliveryPointId: input.deliveryPointId as string,
       lines: input.lines as PlaceOrderPayload["lines"],
       clientRequestId: input.clientRequestId,
-    });
+    }, { takeIpSlot: ipSlotTaker(ip) });
     if (result.ok) {
       return { ok: true, code: result.code, totalVnd: result.totalVnd, merged: result.merged };
     }

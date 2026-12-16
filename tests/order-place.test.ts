@@ -250,6 +250,11 @@ function fakeDb(state: State) {
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
         return found[0] ? { ...found[0] } : null;
       },
+      async count({ where }: { where: { shopMealId: string; phoneNormalized: string } }) {
+        return state.orders.filter(
+          (o) => o.shopMealId === where.shopMealId && o.phoneNormalized === where.phoneNormalized,
+        ).length;
+      },
       async create({ data }: { data: W }) {
         if (state.orders.some((o) => o.code === data.code)) {
           throw new Prisma.PrismaClientKnownRequestError("Unique constraint", {
@@ -1049,5 +1054,42 @@ describe("isCustomItem — phân biệt món lẻ", () => {
     expect(isCustomItem(oneDish)).toBe(true);
     expect(isCustomItem({ ...base, dishId: null, itemName: "Suất tự chọn: A + B" })).toBe(true);
     expect(isCustomItem({ ...base, setMealId: "s-1", dishId: null, itemName: "Suất" })).toBe(false);
+  });
+});
+
+describe("placeOrder — giới hạn đặt đơn", () => {
+  it("số có 20 đơn riêng trong bữa: đơn thứ 21 bị từ chối, gộp vào đơn đang mở vẫn được", async () => {
+    const { state, deps } = setup();
+    for (let i = 0; i < 20; i++) {
+      const r = await placeOrder(input({ customerName: `K${i}` }), deps);
+      expect(r).toMatchObject({ ok: true });
+      // Quán chuyển đơn sang "Chuẩn bị ship": lần đặt sau tạo đơn mới.
+      state.orders[state.orders.length - 1].status = "READY";
+    }
+    expect(state.orders).toHaveLength(20);
+    const r = await placeOrder(input(), deps);
+    expect(r).toMatchObject({ ok: false, code: "PHONE_ORDER_LIMIT" });
+    expect(state.orders).toHaveLength(20);
+
+    state.orders[19].status = "NEW";
+    const merged = await placeOrder(input({ customerName: "Gộp" }), deps);
+    expect(merged).toMatchObject({ ok: true, merged: true });
+  });
+
+  it("số khác vẫn đặt được khi một số đã đủ 20 đơn", async () => {
+    const { state, deps } = setup();
+    for (let i = 0; i < 20; i++) {
+      await placeOrder(input(), deps);
+      state.orders[state.orders.length - 1].status = "READY";
+    }
+    expect(await placeOrder(input({ phone: "0987654321" }), deps)).toMatchObject({ ok: true });
+  });
+
+  it("IP hết lượt: từ chối bằng câu tiếng Việt, không có đơn mới", async () => {
+    const { state, deps } = setup();
+    const r = await placeOrder(input(), { ...deps, takeIpSlot: () => false });
+    expect(r).toMatchObject({ ok: false, code: "IP_RATE_LIMIT" });
+    expect(r.ok === false && r.message).toMatch(/quá nhiều/);
+    nothingWritten(state);
   });
 });

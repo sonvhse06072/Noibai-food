@@ -428,9 +428,8 @@ export async function setShopLocked(
   }
 
   try {
-    const run: NonNullable<ShopDb["$transaction"]> =
-      db.$transaction ?? ((fn) => prisma.$transaction((tx) => fn(tx)));
-    const { shop, cancelledIds } = await run(async (tx) => {
+    // Gọi như phương thức (giữ `this`): tách `$transaction` khỏi prisma sẽ làm Prisma ném lỗi.
+    const lockInTx = async (tx: ShopLockTx) => {
       const updated = await tx.shop.update({
         where: { id },
         data: { isLocked },
@@ -454,7 +453,11 @@ export async function setShopLocked(
         }
       }
       return { shop: updated, cancelledIds: ids };
-    });
+    };
+    const txDb: ShopDb = db;
+    const { shop, cancelledIds } = txDb.$transaction
+      ? await txDb.$transaction(lockInTx)
+      : await prisma.$transaction(lockInTx);
     for (const orderId of cancelledIds) publishShopEvent(id, "ORDER_CANCELLED", orderId);
     return { ok: true, shop };
   } catch (err) {

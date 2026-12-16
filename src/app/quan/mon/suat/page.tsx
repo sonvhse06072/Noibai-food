@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { formatPriceVnd } from "@/lib/quan/format";
@@ -10,6 +11,8 @@ import {
 } from "@/lib/quan/set-meals";
 import { MenuSubnav } from "../menu-subnav";
 import { hideSetMealAction } from "./actions";
+
+export const metadata: Metadata = { title: "Suất cơm" };
 
 export const dynamic = "force-dynamic";
 

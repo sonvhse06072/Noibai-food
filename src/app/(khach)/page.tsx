@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { listKhachShops } from "@/lib/khach/shops";
 import { ShopImage } from "./shop-image";
+
+export const metadata: Metadata = { title: "Chọn quán" };
 
 export const dynamic = "force-dynamic";
 

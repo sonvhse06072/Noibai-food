@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { DeliveryPointForm } from "../delivery-point-form";
 
 export const metadata: Metadata = {
-  title: `Thêm điểm giao - ${APP_NAME}`,
+  title: "Thêm điểm giao",
 };
 
 export const dynamic = "force-dynamic";

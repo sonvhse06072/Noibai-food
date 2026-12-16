@@ -1,12 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { listCategoryNames } from "@/lib/admin/categories";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { ShopForm } from "../shop-form";
 
 export const metadata: Metadata = {
-  title: `Thêm quán mới - ${APP_NAME}`,
+  title: "Thêm quán mới",
 };
 
 export const dynamic = "force-dynamic";

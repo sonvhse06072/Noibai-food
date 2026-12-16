@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { MEAL_LABELS } from "@/lib/admin/meal-windows-labels";
 import { requireRolePage } from "@/lib/auth/page-guard";
@@ -6,6 +7,8 @@ import { listSellerOrders, resolveSellerMeal } from "@/lib/quan/orders";
 import type { MealType } from "@/lib/time";
 import { OrderCard, type OrderCardData } from "./order-card";
 import { OrderLive } from "./order-live";
+
+export const metadata: Metadata = { title: "Đơn hôm nay" };
 
 export const dynamic = "force-dynamic";
 

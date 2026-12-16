@@ -4,7 +4,7 @@ import { APP_DESCRIPTION, APP_NAME } from "@/lib/app-info";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: APP_NAME,
+  title: { default: APP_NAME, template: `%s · ${APP_NAME}` },
   description: APP_DESCRIPTION,
 };
 

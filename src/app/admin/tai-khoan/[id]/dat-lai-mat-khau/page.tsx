@@ -2,12 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getSellerAccountById } from "@/lib/admin/accounts";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { ResetPasswordForm } from "../../reset-password-form";
 
 export const metadata: Metadata = {
-  title: `Đặt lại mật khẩu - ${APP_NAME}`,
+  title: "Đặt lại mật khẩu",
 };
 
 export const dynamic = "force-dynamic";

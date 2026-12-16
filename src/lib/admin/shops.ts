@@ -1,5 +1,6 @@
-import { Prisma, type SaleMode, type PrismaClient, type Shop } from "@prisma/client";
+import { Prisma, type OrderStatus, type SaleMode, type PrismaClient, type Shop } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { publishShopEvent } from "@/lib/order/events";
 import { SALE_MODE_OPTIONS } from "./sale-mode";
 import { ensureCategories, type CategoryServiceDeps } from "./categories";
 import { parseCategoryNames } from "./category-match";
@@ -120,9 +121,18 @@ export type ShopMutationResult =
   | { ok: true; shop: Shop }
   | { ok: false; message: string; fieldErrors: ShopFieldErrors };
 
+export interface ShopLockTx {
+  shop: Pick<PrismaClient["shop"], "update">;
+  order: Pick<PrismaClient["order"], "findMany" | "updateMany">;
+}
+
 export interface ShopDb {
   shop: Pick<PrismaClient["shop"], "findMany" | "findUnique" | "create" | "update">;
+  /** Chỉ `setShopLocked` dùng (khóa quán + hủy đơn đang mở cùng transaction). */
+  $transaction?: <T>(fn: (tx: ShopLockTx) => Promise<T>) => Promise<T>;
 }
+
+export const SHOP_LOCKED_CANCEL_REASON = "Quán tạm khóa";
 
 export interface ShopServiceDeps {
   db?: ShopDb;
@@ -414,10 +424,33 @@ export async function setShopLocked(
   }
 
   try {
-    const shop = await db.shop.update({
-      where: { id },
-      data: { isLocked },
+    const run: NonNullable<ShopDb["$transaction"]> =
+      db.$transaction ?? ((fn) => prisma.$transaction((tx) => fn(tx)));
+    const { shop, cancelledIds } = await run(async (tx) => {
+      const updated = await tx.shop.update({
+        where: { id },
+        data: { isLocked },
+      });
+      let ids: string[] = [];
+      if (isLocked) {
+        const open = { shopId: id, status: { in: ["NEW", "COOKING"] as OrderStatus[] } };
+        ids = (await tx.order.findMany({ where: open, select: { id: true } })).map((o) => o.id);
+        if (ids.length > 0) {
+          await tx.order.updateMany({
+            where: { ...open, id: { in: ids } },
+            data: {
+              status: "CANCELLED",
+              cancelledBy: "SHOP",
+              cancelReason: SHOP_LOCKED_CANCEL_REASON,
+              statusChangedBy: "SHOP",
+              statusChangedAt: new Date(),
+            },
+          });
+        }
+      }
+      return { shop: updated, cancelledIds: ids };
     });
+    for (const orderId of cancelledIds) publishShopEvent(id, "ORDER_CANCELLED", orderId);
     return { ok: true, shop };
   } catch (err) {
     if (isRecordNotFoundError(err)) {

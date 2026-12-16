@@ -115,6 +115,8 @@ describe("rejectOrder", () => {
       prevStatus: from,
       statusChangedAt: NOW,
       statusChangedBy: "SHOP",
+      // Bằng statusChangedAt: hoàn tác nhận ra lần ghi khác sau đó.
+      updatedAt: NOW,
     });
   });
 

@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { MERGEABLE_STATUSES } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
 import { rejectOrder } from "@/lib/order/reject";
+import { UNDO_WINDOW_MS, undoOrderStatus } from "@/lib/order/undo";
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -252,6 +253,147 @@ describe.skipIf(!hasDb)("advanceOrderStatus trên Postgres thật", () => {
       const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
       expect(row.status).toBe(rejected.ok ? "CANCELLED" : "READY");
       if (!rejected.ok) expect(rejected.code).toBe("ORDER_READY");
+    }
+  });
+  // ---- Hoàn tác một bước ----
+
+  const undo = (orderId: string, now?: () => Date) =>
+    undoOrderStatus(prisma as never, { shopId: ids.shop, orderId }, { now });
+  const advance = (orderId: string, seenStatus: "NEW" | "COOKING" | "READY") =>
+    advanceOrderStatus(prisma as never, { shopId: ids.shop, orderId, seenStatus });
+
+  /** Khách sửa/hủy: cùng lệnh ghi như `conditionalUpdate` trong amend.ts. */
+  async function customerAmend(orderId: string) {
+    const { count } = await prisma.order.updateMany({
+      where: { id: orderId, status: { in: [...MERGEABLE_STATUSES] } },
+      data: { totalVnd: 500, editedAt: new Date(), lastChangeSummary: "Sửa" },
+    });
+    expect(count).toBe(1);
+  }
+  async function customerCancel(orderId: string) {
+    const { count } = await prisma.order.updateMany({
+      where: { id: orderId, status: { in: [...MERGEABLE_STATUSES] } },
+      data: {
+        status: "CANCELLED",
+        editedAt: new Date(),
+        lastChangeSummary: "Khách hủy đơn.",
+        cancelledBy: "CUSTOMER",
+        statusChangedBy: "CUSTOMER",
+      },
+    });
+    expect(count).toBe(1);
+  }
+
+  it.each([
+    ["Nhận làm", "NEW", "COOKING"],
+    ["Làm xong", "COOKING", "READY"],
+    ["Giao ship", "READY", "SHIPPED"],
+  ] as const)("%s ghi dấu hoàn tác; hoàn tác trong 5 phút đưa đơn về đúng một bước", async (_label, from, to) => {
+    const orderId = await orderWithStatus(from);
+    expect(await advance(orderId, from)).toMatchObject({ ok: true, status: to });
+    const changed = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(changed).toMatchObject({ status: to, prevStatus: from, statusChangedBy: "SHOP" });
+    expect(changed.updatedAt.getTime()).toBe(changed.statusChangedAt!.getTime());
+
+    // Sát mốc 5 phút vẫn được.
+    const at = changed.statusChangedAt!.getTime() + UNDO_WINDOW_MS;
+    expect(await undo(orderId, () => new Date(at))).toMatchObject({ ok: true, from: to, status: from });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({
+      status: from,
+      prevStatus: null,
+      statusChangedBy: "SHOP",
+    });
+    // Lần hai liên tiếp: không hoàn tác chuỗi.
+    expect(await undo(orderId)).toMatchObject({ ok: false, code: "NOTHING_TO_UNDO" });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe(from);
+  });
+
+  it.each(["NEW", "COOKING"] as const)("hoàn tác Từ chối đơn %s: về trạng thái cũ, xóa người hủy và lý do", async (from) => {
+    const orderId = await orderWithStatus(from);
+    expect(await reject(orderId, "Hết món")).toMatchObject({ ok: true });
+    expect(await undo(orderId)).toMatchObject({ ok: true, from: "CANCELLED", status: from });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({
+      status: from,
+      cancelledBy: null,
+      cancelReason: null,
+      prevStatus: null,
+    });
+  });
+
+  it("quá 5 phút: bị từ chối, DB không đổi", async () => {
+    const orderId = await orderWithStatus("NEW");
+    await advance(orderId, "NEW");
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    const late = row.statusChangedAt!.getTime() + UNDO_WINDOW_MS + 1;
+    const res = await undo(orderId, () => new Date(late));
+    expect(res).toMatchObject({ ok: false, code: "UNDO_EXPIRED" });
+    expect(!res.ok && res.message).toMatch(/5 phút/);
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({
+      status: "COOKING",
+      prevStatus: "NEW",
+    });
+  });
+
+  it("khách sửa đơn sau khi quán đổi trạng thái: bị từ chối", async () => {
+    const orderId = await orderWithStatus("NEW");
+    await advance(orderId, "NEW");
+    await customerAmend(orderId);
+    expect(await undo(orderId)).toMatchObject({ ok: false, code: "ORDER_CHANGED" });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("COOKING");
+  });
+
+  it("gộp đơn sau khi quán đổi trạng thái: bị từ chối", async () => {
+    const orderId = await orderWithStatus("NEW");
+    await advance(orderId, "NEW");
+    expect(await prisma.$transaction((tx) => merge(orderId, tx))).toBe(1);
+    expect(await undo(orderId)).toMatchObject({ ok: false, code: "ORDER_CHANGED" });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("COOKING");
+  });
+
+  it("khách hủy sau khi quán đổi trạng thái, hoặc đơn do khách hủy: bị từ chối", async () => {
+    const orderId = await orderWithStatus("NEW");
+    await advance(orderId, "NEW");
+    await customerCancel(orderId);
+    const res = await undo(orderId);
+    expect(res).toMatchObject({ ok: false, code: "CUSTOMER_CANCELLED" });
+    expect(!res.ok && res.message).toMatch(/khách tự hủy/);
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({
+      status: "CANCELLED",
+      cancelledBy: "CUSTOMER",
+    });
+
+    const other = await orderWithStatus("NEW");
+    await customerCancel(other);
+    expect(await undo(other)).toMatchObject({ ok: false, code: "CUSTOMER_CANCELLED" });
+  });
+
+  it("đơn chưa từng đổi trạng thái: không có gì để hoàn tác", async () => {
+    const orderId = await orderWithStatus("NEW");
+    expect(await undo(orderId)).toMatchObject({ ok: false, code: "NOTHING_TO_UNDO" });
+  });
+
+  it("hai lần hoàn tác song song: đúng một lần thành công", async () => {
+    for (let round = 0; round < 10; round++) {
+      const orderId = await orderWithStatus(round % 2 ? "NEW" : "COOKING");
+      if (round % 2) await advance(orderId, "NEW");
+      else await reject(orderId);
+      const results = await Promise.all([undo(orderId), undo(orderId)]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.find((r) => !r.ok)).toMatchObject({ code: "NOTHING_TO_UNDO" });
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+      expect(row).toMatchObject({ status: round % 2 ? "NEW" : "COOKING", prevStatus: null, cancelledBy: null });
+    }
+  });
+
+  it("hoàn tác và gộp đơn song song: không bao giờ hoàn tác sau khi đã gộp", async () => {
+    for (let round = 0; round < 10; round++) {
+      const orderId = await orderWithStatus("NEW");
+      await advance(orderId, "NEW");
+      const [undone, count] = await Promise.all([undo(orderId), prisma.$transaction((tx) => merge(orderId, tx))]);
+      expect(count).toBe(1);
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+      expect(row.status).toBe(undone.ok ? "NEW" : "COOKING");
+      if (!undone.ok) expect(undone.code).toBe("ORDER_CHANGED");
     }
   });
 });

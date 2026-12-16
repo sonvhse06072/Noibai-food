@@ -7,6 +7,11 @@ import {
   type RejectOrderErrorCode,
   type RejectOrderResult,
 } from "@/lib/order/reject";
+import {
+  runUndoOrderStatusAction,
+  type UndoStatusErrorCode,
+  type UndoStatusResult,
+} from "@/lib/order/undo";
 import { runMarkOrderSeenAction } from "@/lib/quan/orders";
 
 /**
@@ -49,6 +54,26 @@ export async function rejectOrderAction(
   const result = await runRejectOrderAction({ orderId, reason, otherText });
   if (result.ok || REJECT_STALE_CODES.includes(result.code)) {
     await runMarkOrderSeenAction(orderId, seenNotificationIds);
+    revalidatePath("/quan", "layout");
+  }
+  return result;
+}
+
+/** Lỗi do đơn đã đổi từ lúc tải trang: trang cần tải lại để thấy trạng thái mới. */
+const UNDO_STALE_CODES: readonly UndoStatusErrorCode[] = [
+  "ORDER_CHANGED",
+  "CUSTOMER_CANCELLED",
+  "NOTHING_TO_UNDO",
+  "UNDO_EXPIRED",
+];
+
+/**
+ * Quán hoàn tác lần đổi trạng thái gần nhất của đơn (một bước, trong 5 phút).
+ * shopId lấy từ session SELLER; đơn của quán khác trả ORDER_NOT_FOUND.
+ */
+export async function undoOrderAction(orderId: string): Promise<UndoStatusResult> {
+  const result = await runUndoOrderStatusAction({ orderId });
+  if (result.ok || UNDO_STALE_CODES.includes(result.code)) {
     revalidatePath("/quan", "layout");
   }
   return result;

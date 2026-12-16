@@ -1,4 +1,4 @@
-import { OrderStatus, type PrismaClient } from "@prisma/client";
+import { OrderActor, OrderStatus, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { AuthError, requireSeller, type GuardDeps } from "@/lib/auth/guards";
 import type { SessionDb } from "@/lib/auth/session";
@@ -15,6 +15,11 @@ import { publishShopEvent } from "./events";
  * lại WHERE sau khi chờ khóa: gộp trước thì lệnh đổi trạng thái chờ gộp commit
  * (món thêm nằm trong đơn trước khi chuyển); đổi trạng thái trước thì gộp được
  * count = 0 và món thêm thành đơn mới. Không món nào vào đơn đã READY.
+ *
+ * Mỗi lần chuyển ghi dấu hoàn tác (`prevStatus`, `statusChangedAt`,
+ * `statusChangedBy = SHOP`) và đặt `updatedAt` đúng bằng `statusChangedAt`. Mọi
+ * lần ghi sau đó (khách sửa/hủy, gộp đơn) làm `updatedAt` đổi, nên `undo.ts`
+ * biết đơn đã bị đổi sau lần chuyển này.
  */
 
 export const NEXT_STATUS: Readonly<Partial<Record<OrderStatus, OrderStatus>>> =
@@ -94,9 +99,14 @@ export interface AdvanceStatusInput {
 
 const STATUSES = new Set<string>(Object.values(OrderStatus));
 
+export interface AdvanceStatusOptions {
+  now?: () => Date;
+}
+
 export async function advanceOrderStatus(
   db: AdvanceStatusDb,
   input: AdvanceStatusInput,
+  options: AdvanceStatusOptions = {},
 ): Promise<AdvanceStatusResult> {
   const raw = (input ?? {}) as Partial<
     Record<keyof AdvanceStatusInput, unknown>
@@ -113,6 +123,7 @@ export async function advanceOrderStatus(
   }
   const { shopId, orderId } = raw as { shopId: string; orderId: string };
   const seenStatus = raw.seenStatus as OrderStatus;
+  const now = options.now ?? (() => new Date());
 
   const result = await db.$transaction(async (tx): Promise<AdvanceStatusResult> => {
     const order = await tx.order.findFirst({
@@ -131,9 +142,16 @@ export async function advanceOrderStatus(
     if (!next) return fail("INVALID_INPUT");
 
     // Điều kiện status trong WHERE: nếu ai đó vừa đổi, count = 0.
+    const changedAt = now();
     const { count } = await tx.order.updateMany({
       where: { id: orderId, shopId, status: order.status },
-      data: { status: next },
+      data: {
+        status: next,
+        prevStatus: order.status,
+        statusChangedAt: changedAt,
+        statusChangedBy: OrderActor.SHOP,
+        updatedAt: changedAt,
+      },
     });
     if (count !== 1) return fail("STATUS_MISMATCH");
     return { ok: true as const, orderId, from: order.status, status: next };
@@ -162,9 +180,13 @@ export async function runAdvanceOrderStatusAction(
     throw err;
   }
   const db = (deps?.db ?? prisma) as AdvanceStatusDb;
-  return advanceOrderStatus(db, {
-    shopId,
-    orderId: input.orderId as string,
-    seenStatus: input.seenStatus as OrderStatus,
-  });
+  return advanceOrderStatus(
+    db,
+    {
+      shopId,
+      orderId: input.orderId as string,
+      seenStatus: input.seenStatus as OrderStatus,
+    },
+    { now: deps?.now },
+  );
 }

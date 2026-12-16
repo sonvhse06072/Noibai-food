@@ -171,6 +171,8 @@ export async function rejectOrder(
     }
 
     // Điều kiện status trong WHERE: nếu ai đó vừa đổi/hủy, count = 0.
+    // `updatedAt` = `statusChangedAt` để hoàn tác (`undo.ts`) nhận ra lần ghi sau đó.
+    const changedAt = now();
     const { count } = await tx.order.updateMany({
       where: { id: orderId, shopId, status: order.status },
       data: {
@@ -178,8 +180,9 @@ export async function rejectOrder(
         cancelledBy: OrderActor.SHOP,
         cancelReason,
         prevStatus: order.status,
-        statusChangedAt: now(),
+        statusChangedAt: changedAt,
         statusChangedBy: OrderActor.SHOP,
+        updatedAt: changedAt,
       },
     });
     if (count !== 1) {

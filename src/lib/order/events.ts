@@ -1,7 +1,7 @@
 /**
  * Bus sự kiện trong process, theo shopId. Route SSE `/api/quan/events` đăng ký
  * nghe đúng shop của session; `placeOrder`, `amendOrder`/hủy đơn và
- * `advanceOrderStatus` phát sự kiện sau khi commit.
+ * `advanceOrderStatus`, `rejectOrder`, `undoOrderStatus` phát sự kiện sau khi commit.
  *
  * Bus nằm trên `globalThis` để mọi bundle của Next.js (route handler, server
  * action) trong cùng process dùng chung một bản. Chỉ đúng khi chạy một process;

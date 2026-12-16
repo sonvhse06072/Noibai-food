@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdvanceStatusErrorCode, AdvanceStatusResult } from "@/lib/order/status";
 import type { RejectOrderErrorCode, RejectOrderResult } from "@/lib/order/reject";
+import type { UndoStatusErrorCode, UndoStatusResult } from "@/lib/order/undo";
 
 const revalidatePath = vi.fn();
 const runAdvanceOrderStatusAction = vi.fn<
@@ -14,12 +15,18 @@ const runRejectOrderAction = vi.fn<
   (input: { orderId: unknown; reason: unknown; otherText?: unknown }) => Promise<RejectOrderResult>
 >();
 
+const runUndoOrderStatusAction = vi.fn<
+  (input: { orderId: unknown }) => Promise<UndoStatusResult>
+>();
+
 vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("@/lib/order/reject", () => ({ runRejectOrderAction }));
 vi.mock("@/lib/order/status", () => ({ runAdvanceOrderStatusAction }));
+vi.mock("@/lib/order/undo", () => ({ runUndoOrderStatusAction }));
 vi.mock("@/lib/quan/orders", () => ({ runMarkOrderSeenAction }));
 
-const { advanceOrderStatusAction, markOrderSeenAction, rejectOrderAction } = await import("@/app/quan/don/actions");
+const { advanceOrderStatusAction, markOrderSeenAction, rejectOrderAction, undoOrderAction } =
+  await import("@/app/quan/don/actions");
 
 describe("advanceOrderStatusAction", () => {
   beforeEach(() => {
@@ -179,4 +186,41 @@ describe("rejectOrderAction", () => {
     expect(runMarkOrderSeenAction).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
+});
+
+describe("undoOrderAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("chỉ chuyển orderId xuống logic (shopId lấy từ session); thành công thì revalidate", async () => {
+    const okResult: UndoStatusResult = { ok: true, orderId: "ord-1", from: "COOKING", status: "NEW" };
+    runUndoOrderStatusAction.mockResolvedValue(okResult);
+
+    expect(await undoOrderAction("ord-1")).toEqual(okResult);
+    expect(runUndoOrderStatusAction).toHaveBeenCalledWith({ orderId: "ord-1" });
+    expect(revalidatePath).toHaveBeenCalledWith("/quan", "layout");
+  });
+
+  it.each<UndoStatusErrorCode>(["ORDER_CHANGED", "CUSTOMER_CANCELLED", "NOTHING_TO_UNDO", "UNDO_EXPIRED"])(
+    "không hoàn tác được vì đơn đã đổi (%s): trả lỗi và revalidate để trang tải trạng thái mới",
+    async (code) => {
+      const failed: UndoStatusResult = { ok: false, code, message: "Lỗi" };
+      runUndoOrderStatusAction.mockResolvedValue(failed);
+
+      expect(await undoOrderAction("ord-1")).toEqual(failed);
+      expect(revalidatePath).toHaveBeenCalledWith("/quan", "layout");
+    },
+  );
+
+  it.each<UndoStatusErrorCode>(["UNAUTHORIZED", "INVALID_INPUT", "ORDER_NOT_FOUND"])(
+    "lỗi %s: không revalidate",
+    async (code) => {
+      const failed: UndoStatusResult = { ok: false, code, message: "Lỗi" };
+      runUndoOrderStatusAction.mockResolvedValue(failed);
+
+      expect(await undoOrderAction("ord-1")).toEqual(failed);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -9,7 +9,7 @@ import {
   type PlaceOrderActionResult,
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
-import { placeOrder, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
+import { placeOrder, placeOrderErrorLog, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
 import { validatePhone } from "@/lib/phone";
 
 export type CheckCartPricesResult =
@@ -65,7 +65,8 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
           : withItemNames(PLACE_ORDER_ERROR_MESSAGES[result.code], result.itemNames);
     return { ok: false, code: result.code, message, itemNames: result.itemNames };
   } catch (err) {
-    console.error("placeOrderAction failed", err);
+    // Chỉ tên lỗi và mã lỗi: không in số điện thoại hay tên khách.
+    console.error("placeOrderAction failed", placeOrderErrorLog(err));
     return { ok: false, code: "SERVER_ERROR", message: PLACE_ORDER_GENERIC_ERROR, itemNames: [] };
   }
 }

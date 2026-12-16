@@ -121,7 +121,7 @@ Mọi tiêu chí của 5 plan đều có ít nhất một mục. Cột "Loại" 
 | P3.8 | Giá lấy từ DB lúc đặt, bỏ giá client; quán đổi giá sau đó đơn cũ không đổi | Postgres | [E8](#e8-giá-do-server-tính-đổi-giá-không-ảnh-hưởng-đơn-cũ) |
 | P3.9 | Lúc bấm Đặt mà món vừa hết/ẩn hoặc quán vừa đóng: không tạo đơn, báo món nào, giỏ giữ nguyên | unit + e2e | [E9](#e9-món-vừa-hết-hoặc-quán-vừa-đóng-lúc-bấm-đặt) |
 | P3.10 | "+84 912.345 678" thành "0912345678"; số sai bị từ chối bằng tiếng Việt | unit | [E10](#e10-chuẩn-hóa-và-kiểm-số-điện-thoại) |
-| P3.11 | 6 chữ số chưa gợi ý; 7 chữ số có gợi ý; chọn số thì điền điểm giao, sửa được; lần sau điền điểm mới | e2e | [E11](#e11-gợi-ý-số-điện-thoại) |
+| P3.11 | Gợi ý chỉ từ số đã đặt trên chính máy này (tối đa 5, có nút Xóa); 6 chữ số chưa gợi ý; 7 chữ số có gợi ý; chọn số thì điền điểm giao, sửa được; lần sau điền điểm mới | e2e | [E11](#e11-gợi-ý-số-điện-thoại) |
 | P3.12 | Không có bước thanh toán; màn khách 360 px, nút ≥44 px; CI xanh | e2e | [E3](#e3-tự-chọn-suất-nút--giỏ-nhiều-suất), [G1](#g1-màn-hình-360-px), [A5](#a5-không-có-bí-mật-trong-repo-gate-xanh) |
 
 ### Plan 4 (#56): Xử lý đơn, chuông, tra cứu/sửa/hủy
@@ -164,7 +164,7 @@ Tiêu chí: P5.1, P1.1
 **Tiền đề:** Máy Windows 10/11 đã cài Docker Desktop (đang Running), đã tải repo, chưa có `.env`.
 
 **Các bước:**
-1. Làm theo [docs/chay-thu-windows.md](chay-thu-windows.md) mục 3: `Copy-Item .env.example .env`, mở `.env` đặt `POSTGRES_PASSWORD` (sửa cùng giá trị trong `DATABASE_URL`), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DEMO_SELLER_PASSWORD`, `SESSION_SECRET`.
+1. Làm theo [docs/chay-thu-windows.md](chay-thu-windows.md) mục 3: `Copy-Item .env.example .env`, mở `.env` đặt `POSTGRES_PASSWORD` (sửa cùng giá trị trong `DATABASE_URL`), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DEMO_SELLER_PASSWORD`.
 2. Chạy `powershell -ExecutionPolicy Bypass -File scripts\windows\chay.ps1`.
 3. Đợi script chạy xong (lần đầu có thể vài phút).
 4. Thử thêm: đổi tên `.env` tạm thành `.env.bak`, chạy lại script, rồi đổi tên lại.
@@ -811,14 +811,16 @@ Tiêu chí: P3.10
 
 Tiêu chí: P3.11
 
-**Tiền đề:** Số `0912345678` đã đặt ít nhất một đơn (ví dụ ở A2, điểm "Nhà ga T1 - Cổng nhân viên"). Cửa sổ K, màn đặt đơn của một quán có giỏ.
+**Tiền đề:** Số `0912345678` đã đặt ít nhất một đơn **trên chính trình duyệt của cửa sổ K** (ví dụ ở A2, điểm "Nhà ga T1 - Cổng nhân viên"). Cửa sổ K, màn đặt đơn của một quán có giỏ. Gợi ý lưu trong trình duyệt (localStorage), server không trả số của người khác.
 
 **Các bước:**
 1. Ô "Số điện thoại" gõ `091234` (6 chữ số), đợi 1–2 giây.
 2. Gõ thêm `5` (thành `0912345`, 7 chữ số).
-3. Chọn số `0912345678` trong mục "Số đã đặt trước đây".
+3. Chọn số `0912345678` trong mục "Số đã đặt trên máy này".
 4. Đổi "Điểm giao" sang "Nhà ga T2 - Sảnh đến", đặt đơn.
 5. Mở màn đặt đơn lần nữa, gõ lại `0912345`, chọn số đó.
+6. Mở màn đặt đơn ở một trình duyệt khác (hoặc cửa sổ ẩn danh), gõ `0912345`.
+7. Ở cửa sổ K, gõ `0912345`, bấm "Xóa" cạnh `0912345678`, tải lại trang rồi gõ lại.
 
 **Kết quả mong đợi:**
 - Bước 1: chưa có gợi ý.
@@ -826,6 +828,8 @@ Tiêu chí: P3.11
 - Bước 3: ô số được điền, "Điểm giao" tự chọn "Nhà ga T1 - Cổng nhân viên".
 - Bước 4: đổi được điểm giao trước khi đặt.
 - Bước 5: điểm giao tự điền là "Nhà ga T2 - Sảnh đến".
+- Bước 6: không có gợi ý (máy này chưa đặt số đó).
+- Bước 7: số `0912345678` biến mất khỏi gợi ý, kể cả sau khi tải lại; các số khác (nếu có) còn nguyên.
 
 - [ ] Đạt
 

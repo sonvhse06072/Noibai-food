@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-alpine AS base
+# Pinned to a Node 22 minor release (patch updates only); keep in sync with .nvmrc
+# and "engines" in package.json.
+FROM node:22.24-alpine AS base
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
@@ -35,6 +37,10 @@ COPY . .
 RUN mkdir -p public && npx prisma generate && npm run build
 
 FROM base AS runner
+# Keep in sync with "version" in package.json.
+ARG APP_VERSION=1.0.0-rc.1
+LABEL org.opencontainers.image.title="noibai-food" \
+      org.opencontainers.image.version="${APP_VERSION}"
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0

@@ -1,4 +1,8 @@
-import { Role } from "@prisma/client";
+/*
+ * Do not import runtime values from "@prisma/client" here: this file is bundled
+ * into the edge middleware, where the Prisma client cannot load.
+ */
+import type { Role } from "@prisma/client";
 
 export const LOGIN_PATH = "/dang-nhap";
 export const ADMIN_PATH = "/admin";
@@ -8,7 +12,7 @@ export const SELLER_HOME_PATH = "/quan/mon";
 
 /** Where a signed-in account of this role lands (and is sent back to when it strays). */
 export function homePathForRole(role: Role): string {
-  return role === Role.ADMIN ? ADMIN_PATH : SELLER_HOME_PATH;
+  return role === "ADMIN" ? ADMIN_PATH : SELLER_HOME_PATH;
 }
 
 /**
@@ -28,8 +32,8 @@ export function requiredRoleForPath(pathname: string): Role | null {
   if (isCustomerShopPath(pathname)) return null;
   const isUnder = (base: string) =>
     pathname === base || pathname.startsWith(`${base}/`);
-  if (isUnder(ADMIN_PATH)) return Role.ADMIN;
-  if (isUnder(SELLER_PATH)) return Role.SELLER;
+  if (isUnder(ADMIN_PATH)) return "ADMIN";
+  if (isUnder(SELLER_PATH)) return "SELLER";
   return null;
 }
 

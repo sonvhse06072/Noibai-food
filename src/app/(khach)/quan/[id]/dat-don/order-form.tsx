@@ -25,6 +25,19 @@ import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions"
 import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
 
+/**
+ * UUID v4 cho khóa chống đặt trùng. `crypto.randomUUID` chỉ có trong secure
+ * context (HTTPS/localhost); ngoài đó tạo từ `crypto.getRandomValues`.
+ */
+function newClientRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export interface OrderDeliveryPoint {
   id: string;
   name: string;
@@ -70,6 +83,8 @@ export function OrderForm({
   const [done, setDone] = useState<Done | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  /** Khóa của lần bấm "Đặt đơn" chưa thành công, kèm dữ liệu đã gửi (để thử lại giữ khóa). */
+  const pendingRequest = useRef<{ id: string; fingerprint: string } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeq = useRef(0);
 
@@ -166,15 +181,23 @@ export function OrderForm({
     inFlight.current = true;
     setSubmitting(true);
     setFailure(null);
+    const payload = {
+      shopId,
+      customerName: name,
+      phone,
+      deliveryPointId: pointId,
+      lines: cartToOrderLines(cart),
+    };
+    // Mỗi lần bấm "Đặt đơn" một khóa mới; bấm lại (thử lại) với cùng thông tin và
+    // giỏ thì giữ khóa cũ, để server trả đơn đã nhận thay vì đặt thêm.
+    const fingerprint = JSON.stringify(payload);
+    if (!pendingRequest.current || pendingRequest.current.fingerprint !== fingerprint) {
+      pendingRequest.current = { id: newClientRequestId(), fingerprint };
+    }
     try {
-      const result = await placeOrderAction({
-        shopId,
-        customerName: name,
-        phone,
-        deliveryPointId: pointId,
-        lines: cartToOrderLines(cart),
-      });
+      const result = await placeOrderAction({ ...payload, clientRequestId: pendingRequest.current.id });
       if (result.ok) {
+        pendingRequest.current = null;
         // Chỉ xóa giỏ khi server đã nhận đơn.
         update(() => emptyCart());
         setDone(result);

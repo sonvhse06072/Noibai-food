@@ -28,6 +28,7 @@ export async function suggestPhonesAction(prefix: string): Promise<SuggestResult
  * Gửi đơn của khách. Không tin dữ liệu từ client: số điện thoại được kiểm lại,
  * giá (suất mẫu, mức giá của suất tự chọn, đơn giá món lẻ), kiểu bán của quán,
  * ghi chú (≤200 ký tự) và trạng thái quán/món do `placeOrder` kiểm trong transaction.
+ * Gửi lại cùng `clientRequestId` thì nhận lại kết quả lần trước, không đặt thêm.
  */
 export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrderActionResult> {
   const input = (raw && typeof raw === "object" ? raw : {}) as Partial<PlaceOrderPayload>;
@@ -41,6 +42,7 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
       phone: phone.phone,
       deliveryPointId: input.deliveryPointId as string,
       lines: input.lines as PlaceOrderPayload["lines"],
+      clientRequestId: input.clientRequestId,
     });
     if (result.ok) {
       return { ok: true, code: result.code, totalVnd: result.totalVnd, merged: result.merged };

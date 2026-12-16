@@ -38,7 +38,7 @@ RUN mkdir -p public && npx prisma generate && npm run build
 
 FROM base AS runner
 # Keep in sync with "version" in package.json.
-ARG APP_VERSION=1.0.0
+ARG APP_VERSION=1.0.0-rc.1
 LABEL org.opencontainers.image.title="noibai-food" \
       org.opencontainers.image.version="${APP_VERSION}"
 ENV NODE_ENV=production

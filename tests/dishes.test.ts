@@ -364,12 +364,23 @@ describe("dishes lib: giới hạn theo quán", () => {
     }
   });
 
-  it("danh sách chỉ có món đang hiện của đúng quán", async () => {
+  it("danh sách chỉ có món đang hiện của đúng quán (dùng chọn món vào suất)", async () => {
     const a1 = seed("shop_A");
     seed("shop_A", { isHidden: true });
     seed("shop_B");
     const list = await lib.listShopDishes("shop_A");
     expect(list.map((d) => d.id)).toEqual([a1.id]);
+  });
+
+  it("danh sách màn Món của quán có cả món đã ẩn, xếp cuối, giữ thứ tự còn lại", async () => {
+    const h1 = seed("shop_A", { isHidden: true });
+    const a1 = seed("shop_A");
+    const h2 = seed("shop_A", { isHidden: true });
+    const a2 = seed("shop_A");
+    seed("shop_B");
+    const list = await lib.listShopDishesForSeller("shop_A");
+    expect(list.map((d) => d.id)).toEqual([a1.id, a2.id, h1.id, h2.id]);
+    expect(await lib.listShopDishesForSeller("")).toEqual([]);
   });
 
   it("quán A không xem/sửa/ẩn/đổi trạng thái được món của quán B", async () => {
@@ -382,6 +393,7 @@ describe("dishes lib: giới hạn theo quán", () => {
       code: "khong-tim-thay",
     });
     expect(await lib.hideDish("shop_A", b.id)).toMatchObject({ ok: false, code: "khong-tim-thay" });
+    expect(await lib.unhideDish("shop_A", b.id)).toMatchObject({ ok: false, code: "khong-tim-thay" });
     expect(await lib.setDishAvailability("shop_A", b.id, false)).toMatchObject({
       ok: false,
       code: "khong-tim-thay",
@@ -402,9 +414,17 @@ describe("dishes lib: giới hạn theo quán", () => {
 
     expect(await lib.hideDish("shop_A", a.id)).toMatchObject({ ok: true, dish: { isHidden: true } });
     expect(rows.find((r) => r.id === a.id)).toBeDefined();
-    expect(await lib.getShopDish("shop_A", a.id)).toBeNull();
-    // Món đã ẩn không sửa / đổi trạng thái được nữa.
-    expect(await lib.setDishAvailability("shop_A", a.id, false)).toMatchObject({ ok: false });
+    // Món đã ẩn quán vẫn mở và sửa được.
+    expect(await lib.getShopDish("shop_A", a.id)).toMatchObject({ id: a.id, isHidden: true });
+    expect(await lib.updateDish("shop_A", a.id, { name: "Sửa khi ẩn" })).toMatchObject({
+      ok: true,
+      dish: { name: "Sửa khi ẩn", isHidden: true },
+    });
+    // Bấm ẩn hai lần không lỗi.
+    expect(await lib.hideDish("shop_A", a.id)).toMatchObject({ ok: true, dish: { isHidden: true } });
+
+    expect(await lib.unhideDish("shop_A", a.id)).toMatchObject({ ok: true, dish: { isHidden: false } });
+    expect(rows.find((r) => r.id === a.id)?.isHidden).toBe(false);
   });
 
   it("sửa món giữ ảnh cũ khi không có ảnh mới; không đụng cột giá cũ", async () => {
@@ -457,6 +477,23 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
     expect(rows.find((r) => r.id === b.id)?.isHidden).toBe(false);
   });
 
+  it("gọi thẳng unhideDishAction với id món đã ẩn của quán B → không hiện lại được", async () => {
+    const b = seed("shop_B", { isHidden: true });
+    const before = { ...b };
+    await expect(actions.unhideDishAction(form({ dishId: b.id }))).rejects.toThrow(
+      "REDIRECT:/quan/mon?loi=khong-tim-thay",
+    );
+    expect(rows.find((r) => r.id === b.id)).toEqual(before);
+  });
+
+  it("hideDishAction / unhideDishAction ẩn rồi hiện lại món của chính quán", async () => {
+    const a = seed("shop_A");
+    await expect(actions.hideDishAction(form({ dishId: a.id }))).rejects.toThrow(/^REDIRECT:\/quan\/mon$/);
+    expect(rows.find((r) => r.id === a.id)?.isHidden).toBe(true);
+    await expect(actions.unhideDishAction(form({ dishId: a.id }))).rejects.toThrow(/^REDIRECT:\/quan\/mon$/);
+    expect(rows.find((r) => r.id === a.id)?.isHidden).toBe(false);
+  });
+
   it("gọi thẳng updateDishAction với id món quán B → không sửa được, không lưu ảnh thừa", async () => {
     const b = seed("shop_B", { imageUrl: `/uploads/${IMG_B}` });
     const hiddenOwn = seed("shop_A", { isHidden: true });
@@ -482,14 +519,15 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
       expect(res.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
       expect(rows.find((r) => r.id === b.id)).toEqual(before);
 
-      const resHidden = await actions.updateDishAction(
-        hiddenOwn.id,
-        emptyState,
-        form({ name: "Sửa món ẩn", image: new Blob([new Uint8Array(png)], { type: "image/png" }) }),
-      );
-      expect(resHidden.error).toBe(lib.DISH_ERROR_MESSAGES["khong-tim-thay"]);
-
       expect(saveUploadedImage).not.toHaveBeenCalled();
+      expect(await readdir(tmpDir)).toEqual([]);
+
+      // Món đã ẩn của chính quán vẫn sửa được.
+      shopModes.shop_A = "COMBO";
+      await expect(
+        actions.updateDishAction(hiddenOwn.id, emptyState, form({ name: "Sửa món ẩn" })),
+      ).rejects.toThrow(/^REDIRECT:/);
+      expect(rows.find((r) => r.id === hiddenOwn.id)).toMatchObject({ name: "Sửa món ẩn", isHidden: true });
       expect(await readdir(tmpDir)).toEqual([]);
     } finally {
       if (prevUploadDir === undefined) delete process.env.UPLOAD_DIR;
@@ -583,6 +621,7 @@ describe("server actions: shopId luôn lấy từ phiên", () => {
   it("action ghi khi chưa đăng nhập chuyển về /dang-nhap", async () => {
     sessionShopId = null;
     await expect(actions.hideDishAction(form({ dishId: "x" }))).rejects.toThrow("REDIRECT:/dang-nhap");
+    await expect(actions.unhideDishAction(form({ dishId: "x" }))).rejects.toThrow("REDIRECT:/dang-nhap");
   });
 });
 

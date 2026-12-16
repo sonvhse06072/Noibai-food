@@ -10,7 +10,7 @@ import {
   type SetMealErrorCode,
 } from "@/lib/quan/set-meals";
 import { MenuSubnav } from "../menu-subnav";
-import { hideSetMealAction } from "./actions";
+import { hideSetMealAction, unhideSetMealAction } from "./actions";
 
 export const metadata: Metadata = { title: "Suất cơm" };
 
@@ -82,13 +82,20 @@ export default async function SellerSetMealsPage({
       ) : (
         <ul aria-label="Danh sách suất mẫu" className="space-y-3">
           {setMeals.map((setMeal) => {
-            const reason = setMealBlockReason(setMeal);
+            const hidden = setMeal.isHidden;
+            // Suất đã ẩn: nhãn riêng nói rõ, không lặp "Không đặt được: Suất đã ẩn".
+            const reason = hidden ? null : setMealBlockReason(setMeal);
             return (
               <li
                 key={setMeal.id}
                 data-set-meal-id={setMeal.id}
-                data-orderable={reason ? "false" : "true"}
-                className="min-w-0 rounded-2xl border border-stone-200 bg-white p-2 shadow-sm"
+                data-orderable={hidden || reason ? "false" : "true"}
+                data-hidden={hidden ? "true" : "false"}
+                className={`min-w-0 rounded-2xl border p-2 ${
+                  hidden
+                    ? "border-dashed border-stone-300 bg-stone-100"
+                    : "border-stone-200 bg-white shadow-sm"
+                }`}
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-stone-100">
@@ -101,7 +108,7 @@ export default async function SellerSetMealsPage({
                         height={64}
                         loading="lazy"
                         decoding="async"
-                        className="h-full w-full object-cover"
+                        className={`h-full w-full object-cover ${hidden ? "opacity-50 grayscale" : ""}`}
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-2xl font-bold text-stone-400">
@@ -113,6 +120,11 @@ export default async function SellerSetMealsPage({
                     <h3 className="break-words text-base font-bold text-stone-900">
                       {setMeal.name}
                     </h3>
+                    {hidden ? (
+                      <span className="self-start rounded-full bg-stone-700 px-2 py-0.5 text-xs font-semibold text-white">
+                        Đã ẩn – khách không thấy
+                      </span>
+                    ) : null}
                     <p className="text-sm font-semibold text-amber-800">
                       {formatPriceVnd(setMeal.priceVnd)}
                     </p>
@@ -142,15 +154,27 @@ export default async function SellerSetMealsPage({
                   >
                     Sửa
                   </Link>
-                  <form action={hideSetMealAction}>
-                    <input type="hidden" name="setMealId" value={setMeal.id} />
-                    <button
-                      type="submit"
-                      className={`${buttonBase} border-stone-300 bg-stone-100 text-stone-700 hover:bg-stone-200`}
-                    >
-                      Ẩn suất
-                    </button>
-                  </form>
+                  {hidden ? (
+                    <form action={unhideSetMealAction}>
+                      <input type="hidden" name="setMealId" value={setMeal.id} />
+                      <button
+                        type="submit"
+                        className={`${buttonBase} border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`}
+                      >
+                        Hiện lại
+                      </button>
+                    </form>
+                  ) : (
+                    <form action={hideSetMealAction}>
+                      <input type="hidden" name="setMealId" value={setMeal.id} />
+                      <button
+                        type="submit"
+                        className={`${buttonBase} border-stone-300 bg-stone-100 text-stone-700 hover:bg-stone-200`}
+                      >
+                        Ẩn với khách
+                      </button>
+                    </form>
+                  )}
                 </div>
               </li>
             );

@@ -7,9 +7,9 @@ import { findAcceptingShopIds, type KhachShopDb } from "./shops";
 /**
  * Menu một quán cho khách (chỉ xem). Quán ITEM chỉ bán món lẻ (món có đơn giá);
  * quán COMBO bán suất mẫu, suất tự chọn (món chưa có đơn giá) và món lẻ / đồ
- * uống (món có đơn giá). Món hết/ẩn và suất chứa món hết/ẩn vẫn
- * hiện nhưng được đánh dấu `isOrderable: false` để trang làm mờ. Suất đã ẩn
- * (người bán bấm "Ẩn suất") không hiện.
+ * uống (món có đơn giá). Món hết và suất chứa món hết/ẩn vẫn hiện nhưng
+ * được đánh dấu `isOrderable: false` để trang làm mờ. Món đã ẩn và suất đã ẩn
+ * (người bán bấm "Ẩn với khách") không hiện.
  */
 
 export type KhachMenuDb = KhachShopDb & Pick<PrismaClient, "dish" | "setMeal">;
@@ -83,7 +83,7 @@ export async function getKhachShopMenu(
     { id: "asc" as const },
   ];
   const [dishes, setMeals, accepting] = await Promise.all([
-    db.dish.findMany({ where: { shopId: shop.id }, orderBy }),
+    db.dish.findMany({ where: { shopId: shop.id, isHidden: false }, orderBy }),
     db.setMeal.findMany({
       where: { shopId: shop.id, isHidden: false },
       include: setMealInclude,

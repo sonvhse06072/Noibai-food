@@ -398,7 +398,7 @@ describe("getKhachShopMenu", () => {
     ],
   });
 
-  it("món hết/ẩn và suất chứa món hết/ẩn không đặt được; suất ẩn không hiện", async () => {
+  it("món hết và suất chứa món hết/ẩn không đặt được; món ẩn và suất ẩn không hiện", async () => {
     const menu = await getKhachShopMenu("a", {
       db,
       now: () => new Date("2026-12-14T05:00:00Z"),
@@ -409,7 +409,6 @@ describe("getKhachShopMenu", () => {
     ).toEqual({
       ok: true,
       het: false,
-      an: false,
     });
     expect(
       Object.fromEntries(menu!.setMeals.map((s) => [s.id, s.isOrderable])),

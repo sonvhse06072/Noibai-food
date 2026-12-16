@@ -11,6 +11,7 @@ import {
   getShopDish,
   hideDish,
   setDishAvailability,
+  unhideDish,
   updateDish,
   validateDishInput,
   type DishErrorCode,
@@ -90,7 +91,7 @@ async function saveDish(
   };
 
   if (mode.kind === "update") {
-    // Kiểm tra món tồn tại, đang hiện và thuộc đúng quán trước khi lưu ảnh.
+    // Kiểm tra món tồn tại và thuộc đúng quán trước khi lưu ảnh (món đã ẩn vẫn sửa được).
     const existing = await getShopDish(shopId, mode.dishId);
     if (!existing) {
       return { error: DISH_ERROR_MESSAGES["khong-tim-thay"], fieldErrors: {}, values };
@@ -187,6 +188,15 @@ export async function setDishAvailabilityAction(
 export async function hideDishAction(formData: FormData): Promise<void> {
   const shopId = await sellerShopIdOrRedirect();
   const result = await hideDish(shopId, readString(formData, "dishId"));
+  revalidatePath("/quan/mon");
+  if (!result.ok) redirect(`/quan/mon?loi=${result.code}`);
+  redirect("/quan/mon");
+}
+
+/** Hiện lại món đã ẩn: chỉ món của quán trong phiên. */
+export async function unhideDishAction(formData: FormData): Promise<void> {
+  const shopId = await sellerShopIdOrRedirect();
+  const result = await unhideDish(shopId, readString(formData, "dishId"));
   revalidatePath("/quan/mon");
   if (!result.ok) redirect(`/quan/mon?loi=${result.code}`);
   redirect("/quan/mon");

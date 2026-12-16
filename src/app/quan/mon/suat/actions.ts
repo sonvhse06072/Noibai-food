@@ -11,6 +11,7 @@ import {
   getShopSetMeal,
   hideSetMeal,
   SET_MEAL_ERROR_MESSAGES,
+  unhideSetMeal,
   updateSetMeal,
   validateSetMealInput,
   type SetMealFieldErrors,
@@ -140,6 +141,15 @@ export async function updateSetMealAction(
 export async function hideSetMealAction(formData: FormData): Promise<void> {
   const shopId = await sellerShopIdOrRedirect();
   const result = await hideSetMeal(shopId, readString(formData, "setMealId"));
+  revalidatePath(LIST_PATH);
+  if (!result.ok) redirect(`${LIST_PATH}?loi=${result.code}`);
+  redirect(LIST_PATH);
+}
+
+/** Hiện lại suất đã ẩn: chỉ suất của quán trong phiên. */
+export async function unhideSetMealAction(formData: FormData): Promise<void> {
+  const shopId = await sellerShopIdOrRedirect();
+  const result = await unhideSetMeal(shopId, readString(formData, "setMealId"));
   revalidatePath(LIST_PATH);
   if (!result.ok) redirect(`${LIST_PATH}?loi=${result.code}`);
   redirect(LIST_PATH);

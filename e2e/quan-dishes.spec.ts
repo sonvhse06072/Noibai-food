@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { MealType, PrismaClient, Role, type SaleMode } from "@prisma/client";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { hashPassword } from "../src/lib/auth/password";
 import { findOrCreatePriceTier } from "../src/lib/shared-price-tier";
@@ -78,6 +78,39 @@ async function login(page: Page, username: string) {
 
 function card(page: Page, dishId: string): Locator {
   return page.locator(`li[data-dish-id="${dishId}"]`);
+}
+
+/** Chạy axe-core (đã có trong node_modules) trên trang, trả về các lỗi a11y. */
+async function axeViolations(page: Page): Promise<Array<{ id: string; targets: string[] }>> {
+  const axePath = path.join(process.cwd(), "node_modules/axe-core/axe.min.js");
+  await page.addScriptTag({ path: axePath });
+  return page.evaluate(async () => {
+    const w = window as unknown as {
+      axe: { run: (ctx: Document) => Promise<{ violations: Array<{ id: string; nodes: Array<{ target: unknown[] }> }> }> };
+    };
+    const res = await w.axe.run(document);
+    return res.violations.map((v) => ({
+      id: v.id,
+      targets: v.nodes.map((n) => n.target.map(String).join(" ")),
+    }));
+  });
+}
+
+/** Thứ tự id món trên màn Món của quán. */
+async function sellerDishOrder(page: Page): Promise<string[]> {
+  return page
+    .getByRole("list", { name: "Danh sách món" })
+    .locator(":scope > li[data-dish-id]")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-dish-id") ?? ""));
+}
+
+/** Mở trang quán phía khách trong phiên riêng (không đăng nhập). */
+async function openCustomerShop(browser: Browser, shopId: string): Promise<Page> {
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(`/quan/${shopId}`);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  return page;
 }
 
 async function expectNoHorizontalScroll(page: Page) {
@@ -242,7 +275,7 @@ test.describe("tab Món của quán (cần database)", () => {
     for (const el of [
       c.getByRole("button", { name: "Báo hết" }),
       c.getByRole("link", { name: "Sửa" }),
-      c.getByRole("button", { name: "Ẩn món" }),
+      c.getByRole("button", { name: "Ẩn với khách" }),
       page.getByRole("link", { name: "Thêm món" }),
     ]) {
       const box = await el.boundingBox();
@@ -257,7 +290,7 @@ test.describe("tab Món của quán (cần database)", () => {
       [
         c.getByRole("button", { name: "Báo hết" }),
         c.getByRole("link", { name: "Sửa" }),
-        c.getByRole("button", { name: "Ẩn món" }),
+        c.getByRole("button", { name: "Ẩn với khách" }),
       ].map((el) => el.boundingBox()),
     );
     for (const box of rowBoxes) {
@@ -321,29 +354,101 @@ test.describe("tab Món của quán (cần database)", () => {
     await expect(card(page, dish.id).getByRole("button", { name: "Báo hết" })).toBeVisible();
   });
 
-  test("ẩn món thì mất khỏi grid, đơn cũ không đổi", async ({ page }) => {
+  test("ẩn với khách: món xuống cuối danh sách, có nhãn và nút Hiện lại; khách không thấy; hiện lại về chỗ cũ; đơn cũ không đổi; 360px, axe", async ({
+    page,
+    browser,
+  }) => {
+    // Món đứng sau món đã có đơn, có đơn giá để khách thấy trong "Món lẻ".
+    await prisma!.dish.update({ where: { id: orderedDishA }, data: { unitPriceVnd: 30000 } });
+    const after = await prisma!.dish.create({
+      data: { shopId: sellerA.shopId, name: `Món sau ${tag}`, unitPriceVnd: 20000 },
+    });
     const orderBefore = await prisma!.order.findUniqueOrThrow({
       where: { id: orderId },
       include: { items: true },
     });
-    await login(page, sellerA.username);
-    const c = card(page, orderedDishA);
-    await expect(c).toBeVisible();
-    await c.getByRole("button", { name: "Ẩn món" }).click();
-    await expect(card(page, orderedDishA)).toHaveCount(0);
+    const customerDish = (p: Page, id: string) => p.locator(`li[data-retail-dish-id="${id}"]`);
 
-    const hidden = await prisma!.dish.findUniqueOrThrow({ where: { id: orderedDishA } });
-    expect(hidden.isHidden).toBe(true);
+    // Trước khi ẩn: khách thấy và đặt được.
+    const khach = await openCustomerShop(browser, sellerA.shopId);
+    await expect(customerDish(khach, orderedDishA)).toHaveAttribute("data-orderable", "true");
+
+    await login(page, sellerA.username);
+    const orderBeforeHide = await sellerDishOrder(page);
+    expect(orderBeforeHide.indexOf(orderedDishA)).toBeLessThan(orderBeforeHide.indexOf(after.id));
+    expect(orderBeforeHide.at(-1)).not.toBe(orderedDishA);
+
+    const c = card(page, orderedDishA);
+    await expect(c.getByText("Đã ẩn – khách không thấy")).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Hiện lại" })).toHaveCount(0);
+    await c.getByRole("button", { name: "Ẩn với khách" }).click();
+
+    // Món vẫn trên màn quán, xuống cuối, có nhãn và nút Hiện lại.
+    await expect(c.getByText("Đã ẩn – khách không thấy")).toBeVisible();
+    await expect(c).toHaveAttribute("data-hidden", "true");
+    await expect(c.getByRole("button", { name: "Hiện lại" })).toBeVisible();
+    await expect(c.getByRole("button", { name: "Ẩn với khách" })).toHaveCount(0);
+    const orderHidden = await sellerDishOrder(page);
+    expect(orderHidden.at(-1)).toBe(orderedDishA);
+    expect(orderHidden.filter((id) => id !== orderedDishA)).toEqual(
+      orderBeforeHide.filter((id) => id !== orderedDishA),
+    );
+    expect(await prisma!.dish.findUniqueOrThrow({ where: { id: orderedDishA } })).toMatchObject({
+      isHidden: true,
+    });
     const orderAfter = await prisma!.order.findUniqueOrThrow({
       where: { id: orderId },
       include: { items: true },
     });
     expect(orderAfter).toEqual(orderBefore);
 
-    await page.reload();
-    await expect(card(page, orderedDishA)).toHaveCount(0);
-    await page.goto(`/quan/mon/${orderedDishA}/sua`);
-    await expect(page.getByRole("heading", { name: "Không tìm thấy món" })).toBeVisible();
+    // 360px không cuộn ngang, nút ≥44px, thẻ mờ hơn, axe không lỗi.
+    expect(page.viewportSize()?.width).toBe(360);
+    await expectNoHorizontalScroll(page);
+    for (const el of [
+      c.getByRole("button", { name: /Báo hết|Làm đầy/ }),
+      c.getByRole("link", { name: "Sửa" }),
+      c.getByRole("button", { name: "Hiện lại" }),
+    ]) {
+      const box = await el.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    const bg = (l: Locator) => l.evaluate((n) => getComputedStyle(n).backgroundColor);
+    expect(await bg(c)).not.toBe(await bg(card(page, after.id)));
+    expect(await axeViolations(page)).toEqual([]);
+
+    // Khách không còn thấy món.
+    await khach.reload();
+    await expect(khach.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(customerDish(khach, orderedDishA)).toHaveCount(0);
+    await expect(khach.getByText(`Món đã có đơn ${tag}`)).toHaveCount(0);
+    await expect(customerDish(khach, after.id)).toBeVisible();
+
+    // Món đã ẩn vẫn sửa được.
+    await c.getByRole("link", { name: "Sửa" }).click();
+    await expect(page).toHaveURL(new RegExp(`/quan/mon/${orderedDishA}/sua$`));
+    await expect(page.getByRole("heading", { name: "Sửa món" })).toBeVisible();
+    await page.getByLabel("Chú thích").fill("Sửa khi đang ẩn");
+    await page.getByRole("button", { name: "Lưu thay đổi" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon$/);
+    await expect(card(page, orderedDishA).getByText("Sửa khi đang ẩn")).toBeVisible();
+    await expect(card(page, orderedDishA).getByText("Đã ẩn – khách không thấy")).toBeVisible();
+
+    // Hiện lại: về vị trí cũ, khách thấy lại và đặt được.
+    await card(page, orderedDishA).getByRole("button", { name: "Hiện lại" }).click();
+    await expect(card(page, orderedDishA).getByRole("button", { name: "Ẩn với khách" })).toBeVisible();
+    await expect(card(page, orderedDishA).getByText("Đã ẩn – khách không thấy")).toHaveCount(0);
+    expect(await sellerDishOrder(page)).toEqual(orderBeforeHide);
+    expect(await prisma!.dish.findUniqueOrThrow({ where: { id: orderedDishA } })).toMatchObject({
+      isHidden: false,
+    });
+    await khach.reload();
+    await expect(customerDish(khach, orderedDishA)).toHaveAttribute("data-orderable", "true");
+    await expect(
+      customerDish(khach, orderedDishA).getByRole("button", { name: "Thêm vào giỏ" }),
+    ).toBeVisible();
+    await khach.context().close();
   });
 
   test("quán A không xem/sửa/ẩn/đổi trạng thái món của quán B, kể cả gọi thẳng server action", async ({
@@ -377,10 +482,32 @@ test.describe("tab Món của quán (cần database)", () => {
     await expect(c.getByRole("alert")).toHaveText("Không tìm thấy món.");
     await expect(c.getByRole("button", { name: "Báo hết" })).toBeVisible();
 
-    await c.getByRole("button", { name: "Ẩn món" }).click();
+    await c.getByRole("button", { name: "Ẩn với khách" }).click();
     await expect(page).toHaveURL(/\/quan\/mon\?loi=khong-tim-thay$/);
     await expect(page.getByRole("alert").filter({ hasText: "Không tìm thấy món." })).toBeVisible();
     await page.unroute("**/quan/mon");
+
+    // Hiện lại: đổi id món đã ẩn của A thành id món đã ẩn của B.
+    const hiddenB = await prisma!.dish.create({
+      data: { shopId: sellerB.shopId, name: `Món ẩn B ${tag}`, unitPriceVnd: 10000, isHidden: true },
+    });
+    const hiddenOwn = await prisma!.dish.create({
+      data: { shopId: sellerA.shopId, name: `Món ẩn mồi ${tag}`, unitPriceVnd: 10000, isHidden: true },
+    });
+    await page.goto("/quan/mon");
+    await page.route("**/quan/mon", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+      const body = req.postDataBuffer()?.toString("utf8") ?? "";
+      expect(body).toContain(hiddenOwn.id);
+      return route.continue({ postData: body.split(hiddenOwn.id).join(hiddenB.id) });
+    });
+    await card(page, hiddenOwn.id).getByRole("button", { name: "Hiện lại" }).click();
+    await expect(page).toHaveURL(/\/quan\/mon\?loi=khong-tim-thay$/);
+    await page.unroute("**/quan/mon");
+    expect((await prisma!.dish.findUniqueOrThrow({ where: { id: hiddenB.id } })).isHidden).toBe(true);
+    expect((await prisma!.dish.findUniqueOrThrow({ where: { id: hiddenOwn.id } })).isHidden).toBe(true);
+    await expect(card(page, hiddenB.id)).toHaveCount(0);
 
     const after = await prisma!.dish.findUniqueOrThrow({ where: { id: dishB } });
     expect(after).toEqual(before);

@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { imageUrlFromUploadName, parsePriceVnd } from "./dishes";
+import { hiddenLast, imageUrlFromUploadName, parsePriceVnd } from "./dishes";
 import { SET_MEAL_MAX_DISHES, SET_MEAL_NAME_MAX } from "./format";
 
 /**
@@ -9,7 +9,9 @@ import { SET_MEAL_MAX_DISHES, SET_MEAL_NAME_MAX } from "./format";
  * (`ShopPriceTier` chưa xóa mềm); giá ngoài các mức bị từ chối.
  * Mọi hàm nhận `shopId` lấy từ phiên đăng nhập (không bao giờ từ dữ liệu client
  * gửi lên); suất hoặc món của quán khác được xử lý như không tồn tại. Không có
- * xóa cứng: "Ẩn suất" chỉ bật cờ `isHidden`, nên các đơn cũ vẫn giữ nguyên.
+ * xóa cứng: "Ẩn với khách" chỉ bật cờ `isHidden` (khách không thấy, không đặt
+ * được), "Hiện lại" tắt cờ; các đơn cũ vẫn giữ nguyên. Quán vẫn thấy và sửa
+ * được suất đã ẩn (xếp cuối danh sách của quán).
  */
 
 export {
@@ -158,21 +160,25 @@ export function validateSetMealInput(raw: SetMealInput): SetMealValidationResult
   return { ok: true, data: { name, priceVnd: priceVnd!, dishIds } };
 }
 
-/** Suất đang hiện của quán, kèm món (cả món đã ẩn/hết để biết suất có đặt được không). */
+/**
+ * Mọi suất của quán, kèm món (cả món đã ẩn/hết để biết suất có đặt được
+ * không). Suất đang hiện trước, suất đã ẩn xếp cuối; mỗi phần giữ thứ tự cũ.
+ */
 export async function listShopSetMeals(
   shopId: string,
   deps?: SetMealDeps,
 ): Promise<SetMealWithItems[]> {
   const shop = cleanId(shopId);
   if (!shop) return [];
-  return getDb(deps).setMeal.findMany({
-    where: { shopId: shop, isHidden: false },
+  const setMeals = await getDb(deps).setMeal.findMany({
+    where: { shopId: shop },
     include: setMealInclude,
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
   });
+  return hiddenLast(setMeals);
 }
 
-/** Một suất đang hiện của quán; null nếu không có, đã ẩn hoặc thuộc quán khác. */
+/** Một suất của quán (kể cả đã ẩn, để quán sửa được); null nếu không có hoặc thuộc quán khác. */
 export async function getShopSetMeal(
   shopId: string,
   setMealId: string,
@@ -182,7 +188,7 @@ export async function getShopSetMeal(
   const id = cleanId(setMealId);
   if (!shop || !id) return null;
   return getDb(deps).setMeal.findFirst({
-    where: { id, shopId: shop, isHidden: false },
+    where: { id, shopId: shop },
     include: setMealInclude,
   });
 }
@@ -295,7 +301,7 @@ export async function updateSetMeal(
   return runTx(deps, async (tx) => {
     // Kiểm tra hết trước khi ghi, để lỗi không bao giờ để lại thay đổi dở dang.
     const existing = await tx.setMeal.findFirst({
-      where: { id, shopId: shop, isHidden: false },
+      where: { id, shopId: shop },
       select: { id: true },
     });
     if (!existing) return fail("khong-tim-thay");
@@ -307,7 +313,7 @@ export async function updateSetMeal(
     }
 
     const { count } = await tx.setMeal.updateMany({
-      where: { id, shopId: shop, isHidden: false },
+      where: { id, shopId: shop },
       data: imageUrl ? { name, priceVnd, imageUrl } : { name, priceVnd },
     });
     if (count === 0) throw new SetMealAbort(fail("khong-tim-thay"));
@@ -325,18 +331,36 @@ export async function updateSetMeal(
   });
 }
 
-/** Ẩn suất (không xóa): suất mất khỏi danh sách, đơn cũ vẫn giữ nguyên. */
+/** Ẩn với khách (không xóa): khách không thấy, không đặt được; đơn cũ giữ nguyên. */
 export async function hideSetMeal(
   shopId: string,
   setMealId: string,
+  deps?: SetMealDeps,
+): Promise<{ ok: true } | SetMealFailure> {
+  return setOwnSetMealHidden(shopId, setMealId, true, deps);
+}
+
+/** Hiện lại suất đã ẩn: khách thấy lại và đặt được (nếu đủ món). */
+export async function unhideSetMeal(
+  shopId: string,
+  setMealId: string,
+  deps?: SetMealDeps,
+): Promise<{ ok: true } | SetMealFailure> {
+  return setOwnSetMealHidden(shopId, setMealId, false, deps);
+}
+
+async function setOwnSetMealHidden(
+  shopId: string,
+  setMealId: string,
+  isHidden: boolean,
   deps?: SetMealDeps,
 ): Promise<{ ok: true } | SetMealFailure> {
   const shop = cleanId(shopId);
   const id = cleanId(setMealId);
   if (!shop || !id) return fail("khong-tim-thay");
   const { count } = await getDb(deps).setMeal.updateMany({
-    where: { id, shopId: shop, isHidden: false },
-    data: { isHidden: true },
+    where: { id, shopId: shop },
+    data: { isHidden },
   });
   if (count === 0) return fail("khong-tim-thay");
   return { ok: true };

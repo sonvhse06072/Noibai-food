@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { logoutAction } from "@/app/dang-nhap/actions";
+import { InstallAppButton } from "@/components/install-app-button";
 import { APP_NAME, NOINDEX_ROBOTS } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { countUnseenOrders } from "@/lib/quan/orders";
@@ -53,7 +54,10 @@ export default async function SellerLayout({ children }: { children: ReactNode }
         </div>
       </header>
       <QuanTabs unseenOrders={unseenOrders} />
-      <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
+      <main className="min-w-0 flex-1 px-4 py-4">
+        <InstallAppButton className="mb-4" />
+        {children}
+      </main>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { APP_DESCRIPTION, APP_NAME } from "@/lib/app-info";
 import { listKhachShops } from "@/lib/khach/shops";
 import { openGraphFor } from "@/lib/open-graph";
+import { InstallAppButton } from "@/components/install-app-button";
 import { ShopImage } from "./shop-image";
 
 export const metadata: Metadata = {
@@ -20,6 +21,7 @@ export default async function HomePage() {
 
   return (
     <section className="space-y-3">
+      <InstallAppButton />
       <h1 className="text-xl font-bold text-stone-900">Chọn quán</h1>
       {shops.length === 0 ? (
         <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-base text-stone-700">

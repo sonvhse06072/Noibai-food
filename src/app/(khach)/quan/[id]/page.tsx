@@ -132,6 +132,7 @@ export default async function KhachShopPage({ params }: Params) {
   if (!menu) notFound();
   const { shop, dishes, setMeals, isAcceptingOrders } = menu;
   const mode = shop.saleMode;
+  const tel = shop.phone?.replace(/[^\d+]/g, "") ?? "";
   // Món có đơn giá bán lẻ; món chưa có đơn giá chỉ dùng trong suất (quán COMBO).
   const retailDishes = dishes.filter(isRetailDish);
   const setDishes = dishes.filter((d) => !isRetailDish(d));
@@ -164,6 +165,15 @@ export default async function KhachShopPage({ params }: Params) {
         />
         <div className="min-w-0 flex-1">
           <h1 className="break-words text-xl font-bold text-stone-900">{shop.name}</h1>
+          {tel ? (
+            <a
+              href={`tel:${tel}`}
+              data-testid="shop-phone"
+              className="mt-1 inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1 break-all rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-semibold text-amber-900"
+            >
+              Gọi {shop.phone}
+            </a>
+          ) : null}
           {isAcceptingOrders ? (
             <p className="mt-1 text-sm font-semibold text-emerald-700">Đang nhận đơn</p>
           ) : (

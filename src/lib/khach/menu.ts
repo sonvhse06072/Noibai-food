@@ -46,6 +46,7 @@ export interface KhachShopMenu {
     name: string;
     description: string | null;
     imageUrl: string | null;
+    phone: string | null;
     theme: string;
     saleMode: SaleMode;
   };
@@ -70,6 +71,7 @@ export async function getKhachShopMenu(
       name: true,
       description: true,
       imageUrl: true,
+      phone: true,
       theme: true,
       saleMode: true,
     },

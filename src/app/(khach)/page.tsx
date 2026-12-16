@@ -28,7 +28,6 @@ export default async function HomePage() {
       ) : (
         <ul aria-label="Danh sách quán" className="space-y-3">
           {shops.map((shop, index) => {
-            const tel = shop.phone?.replace(/[^\d+]/g, "") ?? "";
             return (
               <li
                 key={shop.id}
@@ -97,15 +96,6 @@ export default async function HomePage() {
                       )}
                     </div>
                   </Link>
-                  {tel ? (
-                    <a
-                      href={`tel:${tel}`}
-                      data-testid="shop-phone"
-                      className="mx-3 mb-3 inline-flex min-h-[44px] min-w-[44px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-semibold text-amber-900"
-                    >
-                      Gọi {shop.phone}
-                    </a>
-                  ) : null}
                 </div>
               </li>
             );

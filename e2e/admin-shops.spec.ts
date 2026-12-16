@@ -254,6 +254,52 @@ test.describe("admin quản lý quán (cần database)", () => {
     await expect(alert).toContainText("Không tìm thấy quán.");
   });
 
+  test("admin khóa quán thì tài khoản quán đang đăng nhập bị đưa về đăng nhập; mở khóa thì đăng nhập lại được", async ({
+    page,
+    browser,
+  }) => {
+    const admin = await createAccount(Role.ADMIN);
+    const seller = await createAccount(Role.SELLER);
+    const shop = await prisma!.account.findUniqueOrThrow({
+      where: { id: seller.id },
+      select: { shop: { select: { id: true, slug: true } } },
+    });
+    const slug = shop.shop!.slug;
+
+    const sellerContext = await browser.newContext({ viewport: { width: 360, height: 740 } });
+    try {
+      const sellerPage = await sellerContext.newPage();
+      await login(sellerPage, seller.username);
+      await expect(sellerPage).toHaveURL(/\/quan\/mon$/);
+
+      // Quản trị khóa quán qua giao diện.
+      await login(page, admin.username);
+      await expect(page).toHaveURL(/\/admin\/quan$/);
+      const card = page.locator(`li[data-shop-slug="${slug}"]`);
+      await card.getByRole("button", { name: "Tạm khóa" }).click();
+      await expect(card).toContainText("Đang tạm khóa");
+
+      // Tài khoản quán đang đăng nhập bị đưa về trang đăng nhập ở lần tải sau.
+      await sellerPage.reload();
+      await expect(sellerPage).toHaveURL(/\/dang-nhap$/);
+
+      // Đăng nhập lại thấy thông báo quán bị khóa.
+      await login(sellerPage, seller.username);
+      await expect(sellerPage.locator("form [role=alert]")).toContainText(
+        "Quán đang tạm khóa. Liên hệ quản trị.",
+      );
+      await expect(sellerPage).toHaveURL(/\/dang-nhap$/);
+
+      // Mở khóa quán thì đăng nhập được.
+      await card.getByRole("button", { name: "Mở khóa" }).click();
+      await expect(card).toContainText("Đang hoạt động");
+      await login(sellerPage, seller.username);
+      await expect(sellerPage).toHaveURL(/\/quan\/mon$/);
+    } finally {
+      await sellerContext.close();
+    }
+  });
+
   test("?loi= chỉ nhận mã cố định: chữ tùy ý không hiện, mã hợp lệ hiện câu tiếng Việt", async ({
     page,
   }) => {

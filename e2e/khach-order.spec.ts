@@ -691,11 +691,13 @@ test.describe("khách đặt đơn (cần database)", () => {
     }
   });
 
-  test("gợi ý số: 6 chữ số chưa gợi ý, 7 chữ số thì có; chọn số điền điểm giao, sửa được; lần sau điền điểm mới", async ({
+  test("gợi ý số chỉ từ máy này: số đặt ở máy khác không gợi ý; 6 chữ số chưa gợi ý, 7 thì có kèm điểm giao lần trước; lần sau điền điểm mới; 360px", async ({
     page,
+    browser,
   }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
     const phone = newPhone();
-    // Số đã lưu từ một đơn trước, giao ở điểm A.
+    // Số này đã đặt ở máy khác (server có KnownPhone, điểm A) nhưng máy này chưa đặt lần nào.
     await prisma!.knownPhone.create({
       data: {
         phoneNormalized: phone,
@@ -710,17 +712,32 @@ test.describe("khách đặt đơn (cần database)", () => {
     ];
     await seedCart(page, ids.shopOpen, cartLines);
     await page.goto(`/quan/${ids.shopOpen}/dat-don`);
-
-    await phoneInput(page).fill(phone.slice(0, 6));
+    await expect(page.getByTestId("order-form")).toBeVisible();
+    await phoneInput(page).fill(phone.slice(0, 7));
     await page.waitForTimeout(800);
+    await expect(suggestions(page)).toHaveCount(0);
+    await phoneInput(page).fill(phone);
+    await page.waitForTimeout(300);
+    await expect(suggestions(page)).toHaveCount(0);
+
+    // Đặt đơn trên máy này ở điểm A.
+    await fillAndConfirm(page, phone, "Khách quen", ids.pointA);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+
+    await seedCart(page, ids.shopOpen, cartLines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await phoneInput(page).fill(phone.slice(0, 6));
+    await page.waitForTimeout(500);
     await expect(suggestions(page)).toHaveCount(0);
 
     await phoneInput(page).fill(phone.slice(0, 7));
-    const option = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    const option = suggestions(page).getByRole("button", { name: new RegExp(`^${phone}`) });
     await expect(option).toBeVisible();
     await expect(option).toContainText(`Giao lần trước: ${names.pointA}`);
-    expect(await suggestions(page).getByRole("button").count()).toBeLessThanOrEqual(5);
+    await expect(suggestions(page).getByRole("button", { name: `Xóa ${phone}` })).toBeVisible();
     await expectTouchHeight(option);
+    await expectTouchHeight(suggestions(page).getByRole("button", { name: `Xóa ${phone}` }));
     await expectNoHorizontalScroll(page);
     await option.click();
     await expect(phoneInput(page)).toHaveValue(phone);
@@ -739,16 +756,77 @@ test.describe("khách đặt đơn (cần database)", () => {
     await seedCart(page, ids.shopOpen, cartLines);
     await page.goto(`/quan/${ids.shopOpen}/dat-don`);
     await phoneInput(page).fill(phone.slice(0, 7));
-    const again = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    const again = suggestions(page).getByRole("button", { name: new RegExp(`^${phone}`) });
     await expect(again).toContainText(`Giao lần trước: ${names.pointB}`);
     await phoneInput(page).fill("");
     await expect(suggestions(page)).toHaveCount(0);
     await phoneInput(page).fill(phone);
-    const exact = suggestions(page).getByRole("button", { name: new RegExp(phone) });
+    const exact = suggestions(page).getByRole("button", { name: new RegExp(`^${phone}`) });
     await expect(exact).toBeVisible();
     await expect(exact).toContainText(`Giao lần trước: ${names.pointB}`);
     await exact.click();
     await expect(pointSelect(page)).toHaveValue(ids.pointB);
+
+    // Máy khác (trình duyệt mới, localStorage trống): không gợi ý số này dù server đã có đơn.
+    const other = await browser.newContext();
+    try {
+      const otherPage = await other.newPage();
+      await seedCart(otherPage, ids.shopOpen, cartLines);
+      await otherPage.goto(`/quan/${ids.shopOpen}/dat-don`);
+      await expect(otherPage.getByTestId("order-form")).toBeVisible();
+      await phoneInput(otherPage).fill(phone.slice(0, 7));
+      await otherPage.waitForTimeout(800);
+      await expect(suggestions(otherPage)).toHaveCount(0);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test("gợi ý số: máy giữ tối đa 5 số, số mới đặt lên đầu; nút Xóa bỏ đúng số đó", async ({ page }) => {
+    const prefix = `09${String(randomInt(0, 100_000)).padStart(5, "0")}`;
+    const old = Array.from({ length: 5 }, (_, i) => `${prefix}00${i}`);
+    const phone = `${prefix}009`;
+    phones.push(...old, phone);
+    const cartLines: SeedLine[] = [
+      { kind: "set", setMealId: ids.setB, name: names.setB, unitPriceVnd: 20000, quantity: 1 },
+    ];
+    await seedCart(page, ids.shopOpen, cartLines);
+    // Máy này đã đặt 5 số (cũ nhất ở cuối).
+    await page.evaluate(
+      (list) =>
+        localStorage.setItem(
+          "phones",
+          JSON.stringify({ v: 1, phones: list.map((p) => ({ phone: p, deliveryPointId: null })) }),
+        ),
+      [...old].reverse(),
+    );
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await phoneInput(page).fill(prefix);
+    await expect(suggestions(page).getByRole("button", { name: /^Xóa / })).toHaveCount(5);
+
+    // Đặt thêm số thứ 6: số cũ nhất bị bỏ.
+    await fillAndConfirm(page, phone, "Khách sáu", ids.pointA);
+    await page.getByRole("button", { name: "Đặt đơn" }).click();
+    await expect(page.getByTestId("order-done")).toBeVisible();
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("phones") ?? "{}"));
+    expect(stored.phones.map((e: { phone: string }) => e.phone)).toEqual([phone, old[4], old[3], old[2], old[1]]);
+    expect(stored.phones[0].deliveryPointId).toBe(ids.pointA);
+
+    await seedCart(page, ids.shopOpen, cartLines);
+    await page.goto(`/quan/${ids.shopOpen}/dat-don`);
+    await phoneInput(page).fill(prefix);
+    await expect(suggestions(page).getByRole("button", { name: /^Xóa / })).toHaveCount(5);
+    await expect(suggestions(page).getByRole("button", { name: `Xóa ${old[0]}` })).toHaveCount(0);
+
+    // Xóa đúng số old[2]; các số khác còn nguyên, cả sau khi tải lại trang.
+    await suggestions(page).getByRole("button", { name: `Xóa ${old[2]}` }).click();
+    await expect(suggestions(page).getByRole("button", { name: `Xóa ${old[2]}` })).toHaveCount(0);
+    await expect(suggestions(page).getByRole("button", { name: /^Xóa / })).toHaveCount(4);
+    await page.reload();
+    await phoneInput(page).fill(prefix);
+    await expect(suggestions(page).getByRole("button", { name: /^Xóa / })).toHaveCount(4);
+    const left = await page.evaluate(() => JSON.parse(localStorage.getItem("phones") ?? "{}"));
+    expect(left.phones.map((e: { phone: string }) => e.phone)).toEqual([phone, old[4], old[3], old[1]]);
   });
 
   test("bấm đúp Đặt đơn chỉ gửi một lần, không nhân đôi suất trong đơn", async ({ page }) => {

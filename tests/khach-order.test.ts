@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addToCart, emptyCart } from "@/lib/khach/cart";
 import { checkCartPrices, type CartPricesDb } from "@/lib/khach/cart-prices";
-import {
-  cartToOrderLines,
-  SUGGEST_MIN_DIGITS,
-  unavailableItemsMessage,
-} from "@/lib/khach/order";
-import { MIN_SUGGEST_DIGITS } from "@/lib/order/phone-suggest";
+import { cartToOrderLines, unavailableItemsMessage } from "@/lib/khach/order";
 
 describe("màn đặt đơn: phần thuần", () => {
   it("giỏ thành dòng đơn chỉ gồm id và số lượng (không gửi giá)", () => {
@@ -61,10 +56,6 @@ describe("màn đặt đơn: phần thuần", () => {
   it("thông báo món hết kèm tên món", () => {
     expect(unavailableItemsMessage(["Gà luộc", "Suất canh"])).toContain("Gà luộc, Suất canh");
     expect(unavailableItemsMessage([])).toMatch(/hết/);
-  });
-
-  it("ngưỡng gợi ý ở client khớp server", () => {
-    expect(SUGGEST_MIN_DIGITS).toBe(MIN_SUGGEST_DIGITS);
   });
 });
 

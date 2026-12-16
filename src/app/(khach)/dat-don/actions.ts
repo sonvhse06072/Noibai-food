@@ -1,7 +1,5 @@
 "use server";
 
-import { headers } from "next/headers";
-import { clientIp } from "@/lib/client-ip";
 import type { RepriceResult } from "@/lib/khach/cart";
 import { checkCartPrices } from "@/lib/khach/cart-prices";
 import {
@@ -11,21 +9,8 @@ import {
   type PlaceOrderActionResult,
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
-import { suggestPhones, type SuggestResult } from "@/lib/order/phone-suggest";
 import { placeOrder, placeOrderErrorLog, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
 import { validatePhone } from "@/lib/phone";
-
-/** Gợi ý chỉ là tiện ích: DB lỗi thì trả danh sách rỗng, không chặn khách đặt đơn. */
-export async function suggestPhonesAction(prefix: string): Promise<SuggestResult> {
-  try {
-    const h = await headers();
-    return await suggestPhones(String(prefix ?? ""), { ip: clientIp(h) });
-  } catch (err) {
-    // Không in lỗi đầy đủ: thông điệp Prisma có thể lặp lại số điện thoại đang gõ.
-    console.error("suggestPhonesAction failed", placeOrderErrorLog(err));
-    return { ok: true, suggestions: [] };
-  }
-}
 
 export type CheckCartPricesResult =
   | ({ ok: true } & RepriceResult)

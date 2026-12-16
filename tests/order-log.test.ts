@@ -21,12 +21,9 @@ vi.mock("@/lib/order/place", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/order/place")>()),
   placeOrder: vi.fn(() => Promise.reject(leakyPrismaError())),
 }));
-vi.mock("@/lib/order/phone-suggest", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/order/phone-suggest")>()),
-  suggestPhones: vi.fn(() => Promise.reject(leakyPrismaError())),
-}));
 
-const { placeOrderAction, suggestPhonesAction } = await import("@/app/(khach)/dat-don/actions");
+const actions = await import("@/app/(khach)/dat-don/actions");
+const { placeOrderAction } = actions;
 const { placeOrderErrorLog } = await import("@/lib/order/place");
 
 afterEach(() => vi.restoreAllMocks());
@@ -51,13 +48,8 @@ describe("log lỗi đặt đơn", () => {
     expect(log).not.toContain("Invalid prisma");
   });
 
-  it("gợi ý số điện thoại lỗi: log không chứa số đang gõ", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    await suggestPhonesAction(PHONE.slice(0, 6));
-    const log = JSON.stringify(logged.mock.calls);
-    expect(log).toContain("P2002");
-    expect(log).not.toContain(PHONE);
-    expect(log).not.toContain(NAME);
+  it("không còn action gợi ý số phía server (gợi ý chỉ lấy từ localStorage của máy)", () => {
+    expect("suggestPhonesAction" in actions).toBe(false);
   });
 
   it("giữ mã đơn khi có, bỏ giá trị lạ", () => {

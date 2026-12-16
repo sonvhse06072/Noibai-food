@@ -24,9 +24,6 @@ export type PlaceOrderActionResult =
   | { ok: true; code: string; totalVnd: number; merged: boolean }
   | { ok: false; code: string; message: string; itemNames: string[] };
 
-/** Gõ từ bấy nhiêu chữ số thì gọi gợi ý (khớp MIN_SUGGEST_DIGITS của server). */
-export const SUGGEST_MIN_DIGITS = 7;
-
 export function cartToOrderLines(cart: Cart): OrderLinePayload[] {
   return cart.lines.map((line) => {
     const note = line.note ? { note: line.note } : {};

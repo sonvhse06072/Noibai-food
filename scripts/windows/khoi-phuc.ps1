@@ -1,13 +1,17 @@
 ﻿# Khôi phục Nội Bài Food (chạy bằng Docker Desktop) từ một bản do sao-luu.ps1 hoặc scripts/sao-luu.sh tạo ra.
 # GHI ĐÈ toàn bộ dữ liệu trong cơ sở dữ liệu và toàn bộ ảnh đã tải lên. Ứng dụng phải đang chạy.
-# Cách dùng: powershell -ExecutionPolicy Bypass -File scripts\windows\khoi-phuc.ps1 [-Ban 20261216-213000] [-ThuMuc DIR] [-Yes]
+# Trước khi ghi đè, script tự sao lưu dữ liệu hiện tại (sao-luu.ps1) và in tên bản vừa tạo;
+# sao lưu trước không thành công thì dừng, không khôi phục.
+# Cách dùng: powershell -ExecutionPolicy Bypass -File scripts\windows\khoi-phuc.ps1 [-Ban 20261216-213000] [-ThuMuc DIR] [-Yes] [-KhongSaoLuuTruoc]
 #   -Ban     mốc thời gian hoặc đường dẫn tệp .dump / -anh.tar.gz; bỏ trống = bản mới nhất
 #   -ThuMuc  thư mục sao lưu (mặc định thư mục backups trong repo)
 #   -Yes     không hỏi xác nhận
+#   -KhongSaoLuuTruoc  bỏ bước tự sao lưu dữ liệu hiện tại trước khi khôi phục
 param(
     [string]$Ban = '',
     [string]$ThuMuc = '',
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$KhongSaoLuuTruoc
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -41,13 +45,21 @@ function Test-ServiceRunning([string]$Service) {
 Set-Location (Join-Path $PSScriptRoot '..\..')
 $RepoRoot = (Get-Location).Path
 if (-not $ThuMuc) { $ThuMuc = Join-Path $RepoRoot 'backups' }
+# Nơi tự sao lưu trước khi khôi phục: thư mục sao lưu, kể cả khi -Ban trỏ tới tệp ở chỗ khác.
+$ThuMucSaoLuu = $ThuMuc
 
-# Xác định cặp tệp của bản cần khôi phục.
+function Get-Moc([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Dir -File |
+        ForEach-Object { if ($_.Name -match '^noibai-(\d{8}-\d{6})(\.dump|-anh\.tar\.gz)$') { $Matches[1] } } |
+        Sort-Object -Unique)
+}
+
+# Xác định cặp tệp của bản cần khôi phục (chọn trước khi tự sao lưu, nên bản mới tạo không bị chọn
+# nhầm; lần tự sao lưu này cũng không xóa bản cũ nào).
 if (-not $Ban) {
     if (-not (Test-Path -LiteralPath $ThuMuc)) { Stop-Loi "Không có thư mục sao lưu $ThuMuc." }
-    $Stamp = Get-ChildItem -LiteralPath $ThuMuc -File |
-        ForEach-Object { if ($_.Name -match '^noibai-(\d{8}-\d{6})(\.dump|-anh\.tar\.gz)$') { $Matches[1] } } |
-        Sort-Object -Unique | Select-Object -Last 1
+    $Stamp = Get-Moc $ThuMuc | Select-Object -Last 1
     if (-not $Stamp) { Stop-Loi "Không có bản sao lưu nào trong $ThuMuc." }
 } else {
     if ($Ban -match '[\\/]' -or $Ban -match '\.(dump|tar\.gz)$') {
@@ -94,12 +106,31 @@ Write-Host "Sẽ khôi phục bản noibai-$Stamp :"
 Write-Host "  $Dump"
 Write-Host "  $Anh"
 Write-Host 'CẢNH BÁO: toàn bộ dữ liệu hiện có (đơn hàng, món, tài khoản quán, ảnh) sẽ bị thay bằng dữ liệu trong bản sao lưu.' -ForegroundColor Yellow
+if ($KhongSaoLuuTruoc) {
+    Write-Host 'CẢNH BÁO: đã chọn -KhongSaoLuuTruoc, dữ liệu hiện tại sẽ KHÔNG được sao lưu trước.' -ForegroundColor Yellow
+} else {
+    Write-Host "Dữ liệu hiện tại sẽ được tự sao lưu vào $ThuMucSaoLuu trước khi khôi phục."
+}
 if (-not $Yes) {
     $answer = Read-Host 'Gõ đúng chữ KHOIPHUC (viết hoa) để đồng ý; nhấn Enter hoặc gõ gì khác để hủy'
     if ($answer -cne 'KHOIPHUC') {
         Write-Host 'Đã hủy. Dữ liệu không bị thay đổi.'
         exit 0
     }
+}
+
+if (-not $KhongSaoLuuTruoc) {
+    Write-Host 'Đang tự sao lưu dữ liệu hiện tại trước khi khôi phục...'
+    $truoc = Get-Moc $ThuMucSaoLuu
+    & (Join-Path $PSScriptRoot 'sao-luu.ps1') -ThuMuc $ThuMucSaoLuu -KhongXoaBanCu
+    $rc = $LASTEXITCODE
+    Set-Location $RepoRoot
+    $moi = @(Get-Moc $ThuMucSaoLuu | Where-Object { $truoc -notcontains $_ })
+    if ($rc -ne 0 -or $moi.Count -ne 1) {
+        Stop-Loi 'Sao lưu dữ liệu hiện tại không thành công nên KHÔNG khôi phục; dữ liệu chưa bị thay đổi.'
+    }
+    Write-Host "Đã sao lưu trước khi khôi phục: noibai-$($moi[0])" -ForegroundColor Green
+    Write-Host "  Muốn quay lại dữ liệu trước khi khôi phục: khoi-phuc.ps1 -Ban $($moi[0])"
 }
 
 $TmpDump = '/tmp/khoi-phuc.dump'

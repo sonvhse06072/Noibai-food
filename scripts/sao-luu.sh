@@ -7,6 +7,8 @@
 # Cấu hình khác (DATABASE_URL, UPLOAD_DIR, ...) xem scripts/sao-luu-chung.sh.
 # Khôi phục: scripts/khoi-phuc.sh
 set -euo pipefail
+# Bản sao lưu chứa tên và SĐT khách: thư mục 700, tệp 600.
+umask 077
 source "$(dirname "${BASH_SOURCE[0]}")/sao-luu-chung.sh"
 
 while [ $# -gt 0 ]; do
@@ -24,43 +26,9 @@ can_chuong_trinh psql "$PSQL" PSQL
 command -v tar >/dev/null 2>&1 || loi "Không tìm thấy tar."
 kiem_tra_ket_noi
 
-mkdir -p "$SAO_LUU_DIR" || loi "Không tạo được thư mục sao lưu $SAO_LUU_DIR."
-
-# Mốc thời gian là tên bản sao lưu; trùng giây với bản đã có thì đợi sang giây sau.
-while :; do
-  STAMP="$(date +%Y%m%d-%H%M%S)"
-  DUMP="$SAO_LUU_DIR/${BACKUP_PREFIX}${STAMP}.dump"
-  ANH="$SAO_LUU_DIR/${BACKUP_PREFIX}${STAMP}-anh.tar.gz"
-  [ -e "$DUMP" ] || [ -e "$ANH" ] || break
-  sleep 1
-done
-
-# Ghi ra tệp .part rồi mới đổi tên, để bản hỏng giữa chừng không bị coi là bản sao lưu.
-cleanup() { rm -f "$DUMP.part" "$ANH.part"; [ -z "${EMPTY_DIR:-}" ] || rmdir "$EMPTY_DIR" 2>/dev/null || true; }
-trap cleanup EXIT
-
-echo "Đang sao lưu cơ sở dữ liệu $(an_mat_khau "$PG_URL") ..."
-if ! "$PG_DUMP" -Fc --no-owner --no-privileges -f "$DUMP.part" "$PG_URL"; then
-  loi "pg_dump không thành công (xem thông báo ở trên). Chưa tạo bản sao lưu nào."
-fi
-
-echo "Đang nén thư mục ảnh $UPLOAD_DIR ..."
-SRC_DIR="$UPLOAD_DIR"
-if [ ! -d "$UPLOAD_DIR" ]; then
-  echo "CẢNH BÁO: không có thư mục ảnh $UPLOAD_DIR; bản sao lưu ảnh sẽ rỗng. Kiểm tra UPLOAD_DIR nếu quán đã có ảnh." >&2
-  EMPTY_DIR="$(mktemp -d)"
-  SRC_DIR="$EMPTY_DIR"
-fi
-tar -czf "$ANH.part" -C "$SRC_DIR" . || loi "Nén thư mục ảnh không thành công. Chưa tạo bản sao lưu nào."
-
-mv "$DUMP.part" "$DUMP"
-mv "$ANH.part" "$ANH"
-
-SO_DON="$(dem_don)"
-SO_ANH="$(dem_anh "$UPLOAD_DIR")"
-echo "Đã sao lưu: $SO_DON đơn, $SO_ANH ảnh."
-echo "  $DUMP"
-echo "  $ANH"
+chuan_bi_thu_muc_sao_luu
+chon_moc_moi
+tao_ban_sao_luu "$MOC_MOI" || exit 1
 
 # Giữ N mốc mới nhất, xóa cả cặp tệp của các mốc cũ hơn.
 mapfile -t MOC < <(liet_ke_moc)

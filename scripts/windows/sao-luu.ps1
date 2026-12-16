@@ -3,11 +3,13 @@
 # Cách dùng: powershell -ExecutionPolicy Bypass -File scripts\windows\sao-luu.ps1 [-Giu 7] [-ThuMuc D:\sao-luu]
 #   -Giu N       số bản gần nhất được giữ (mặc định 7)
 #   -ThuMuc DIR  nơi lưu bản sao lưu (mặc định thư mục backups trong repo)
+#   -KhongXoaBanCu  không xóa bản cũ (khoi-phuc.ps1 dùng khi tự sao lưu trước khi khôi phục)
 # Mỗi bản là một cặp tệp: noibai-YYYYMMDD-HHMMSS.dump và noibai-YYYYMMDD-HHMMSS-anh.tar.gz
 # (cùng dạng với scripts/sao-luu.sh). Khôi phục: scripts\windows\khoi-phuc.ps1
 param(
     [int]$Giu = 7,
-    [string]$ThuMuc = ''
+    [string]$ThuMuc = '',
+    [switch]$KhongXoaBanCu
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -109,6 +111,8 @@ Write-Host "Đã sao lưu: $(($SoDon | Out-String).Trim()) đơn, $(($SoAnh | Ou
 Write-Host "  $Dump"
 Write-Host "  $Anh"
 
+if ($KhongXoaBanCu) { exit 0 }
+
 # Giữ N mốc mới nhất, xóa cả cặp tệp của các mốc cũ hơn.
 $Moc = @(Get-ChildItem -LiteralPath $ThuMuc -File |
     ForEach-Object { if ($_.Name -match '^noibai-(\d{8}-\d{6})(\.dump|-anh\.tar\.gz)$') { $Matches[1] } } |
@@ -120,3 +124,4 @@ for ($i = 0; $i -lt $Xoa; $i++) {
     Write-Host "Đã xóa bản cũ noibai-$s"
 }
 Write-Host "Đang giữ $([Math]::Min($Moc.Count, $Giu)) bản (tối đa $Giu) trong $ThuMuc."
+exit 0

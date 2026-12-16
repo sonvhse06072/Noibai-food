@@ -70,6 +70,7 @@ Mỗi bản sao lưu là một cặp tệp cùng mốc thời gian trong thư m�
   scripts/sao-luu.sh --giu 7
   scripts/khoi-phuc.sh                    # bản mới nhất, hỏi xác nhận KHOIPHUC
   scripts/khoi-phuc.sh 20261216-213000    # một bản cụ thể
+  scripts/khoi-phuc.sh --khong-sao-luu-truoc   # không tự sao lưu dữ liệu hiện tại trước
   ```
   Biến tùy chọn: `SAO_LUU_DIR` (thư mục sao lưu), `SAO_LUU_GIU` (số bản giữ). Xem đầu tệp `scripts/sao-luu-chung.sh`.
 - Windows (Docker Desktop, ứng dụng đang chạy; dùng `pg_dump`/`pg_restore` trong container `postgres`):
@@ -78,7 +79,11 @@ Mỗi bản sao lưu là một cặp tệp cùng mốc thời gian trong thư m�
   powershell -ExecutionPolicy Bypass -File scripts\windows\khoi-phuc.ps1
   ```
 
-Khôi phục **ghi đè** toàn bộ dữ liệu và ảnh hiện có. `pg_restore` phải cùng hoặc mới hơn bản `pg_dump` đã tạo tệp `.dump`.
+Khôi phục **ghi đè** toàn bộ dữ liệu và ảnh hiện có. Vì vậy, sau khi bạn xác nhận, script tự sao lưu dữ liệu hiện tại vào cùng thư mục sao lưu (cùng dạng tên) rồi mới khôi phục, và in tên bản vừa tạo để có đường quay lại. Sao lưu trước không thành công thì script dừng, không khôi phục. Bỏ bước này bằng `--khong-sao-luu-truoc` (Linux) hoặc `-KhongSaoLuuTruoc` (Windows). Bản tự tạo này không làm xóa bản cũ nào; lần sao lưu thường sau đó mới dọn về N bản. `pg_restore` phải cùng hoặc mới hơn bản `pg_dump` đã tạo tệp `.dump`.
+
+Bản sao lưu chứa tên và số điện thoại khách:
+- Linux/macOS: script đặt quyền `700` cho thư mục sao lưu và `600` cho tệp `.dump`, `-anh.tar.gz` (`umask 077`).
+- Windows: để thư mục sao lưu trong hồ sơ người dùng (ví dụ `-ThuMuc $env:USERPROFILE\noibai-sao-luu`), không đặt trong thư mục chia sẻ hay thư mục đồng bộ công khai, không chia sẻ cho người khác.
 
 ## Tài liệu chạy thử
 

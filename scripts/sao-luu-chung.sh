@@ -117,3 +117,52 @@ liet_ke_moc() {
     [[ "$stamp" =~ $STAMP_RE ]] && printf '%s\n' "$stamp"
   done | sort -u
 }
+
+# Tạo thư mục sao lưu (nếu chưa có) và đặt quyền 700: bản sao lưu chứa tên và SĐT khách.
+chuan_bi_thu_muc_sao_luu() {
+  (umask 077 && mkdir -p "$SAO_LUU_DIR") || loi "Không tạo được thư mục sao lưu $SAO_LUU_DIR."
+  chmod 700 "$SAO_LUU_DIR" || loi "Không đặt được quyền 700 cho thư mục sao lưu $SAO_LUU_DIR."
+}
+
+# Chọn mốc thời gian mới cho bản sao lưu (đặt biến MOC_MOI); trùng giây với bản đã có thì đợi.
+chon_moc_moi() {
+  while :; do
+    MOC_MOI="$(date +%Y%m%d-%H%M%S)"
+    [ -e "$SAO_LUU_DIR/${BACKUP_PREFIX}${MOC_MOI}.dump" ] ||
+      [ -e "$SAO_LUU_DIR/${BACKUP_PREFIX}${MOC_MOI}-anh.tar.gz" ] || break
+    sleep 1
+  done
+}
+
+# Tạo cặp tệp sao lưu cho mốc $1 (không xóa bản cũ). Chạy trong subshell: lỗi thì trả mã khác 0,
+# không để lại tệp dở. Tệp tạo ra có quyền 600 (umask 077).
+tao_ban_sao_luu() (
+  umask 077
+  stamp="$1"
+  dump="$SAO_LUU_DIR/${BACKUP_PREFIX}${stamp}.dump"
+  anh="$SAO_LUU_DIR/${BACKUP_PREFIX}${stamp}-anh.tar.gz"
+  empty_dir=""
+  # Ghi ra tệp .part rồi mới đổi tên, để bản hỏng giữa chừng không bị coi là bản sao lưu.
+  trap 'rm -f "$dump.part" "$anh.part"; [ -z "$empty_dir" ] || rmdir "$empty_dir" 2>/dev/null || true' EXIT
+
+  echo "Đang sao lưu cơ sở dữ liệu $(an_mat_khau "$PG_URL") ..."
+  "$PG_DUMP" -Fc --no-owner --no-privileges -f "$dump.part" "$PG_URL" ||
+    loi "pg_dump không thành công (xem thông báo ở trên). Chưa tạo bản sao lưu nào."
+
+  echo "Đang nén thư mục ảnh $UPLOAD_DIR ..."
+  src_dir="$UPLOAD_DIR"
+  if [ ! -d "$UPLOAD_DIR" ]; then
+    echo "CẢNH BÁO: không có thư mục ảnh $UPLOAD_DIR; bản sao lưu ảnh sẽ rỗng. Kiểm tra UPLOAD_DIR nếu quán đã có ảnh." >&2
+    empty_dir="$(mktemp -d)"
+    src_dir="$empty_dir"
+  fi
+  tar -czf "$anh.part" -C "$src_dir" . || loi "Nén thư mục ảnh không thành công. Chưa tạo bản sao lưu nào."
+
+  # Gọi kèm `|| ...` nên set -e không có hiệu lực ở đây: kiểm tra từng bước.
+  chmod 600 "$dump.part" "$anh.part" || loi "Không đặt được quyền 600 cho tệp sao lưu."
+  mv "$dump.part" "$dump" && mv "$anh.part" "$anh" || { rm -f "$dump"; loi "Không lưu được tệp sao lưu."; }
+
+  echo "Đã sao lưu: $(dem_don) đơn, $(dem_anh "$UPLOAD_DIR") ảnh."
+  echo "  $dump"
+  echo "  $anh"
+)

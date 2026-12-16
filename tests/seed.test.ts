@@ -469,6 +469,13 @@ describe("seed password guard", () => {
     const compose = readFileSync("docker-compose.yml", "utf8");
     expect(compose).toContain("POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?");
     expect(compose).not.toContain("change-me");
+    // A ": " inside an unquoted value makes YAML fail ("mapping values are not allowed").
+    const messages = [...compose.matchAll(/\$\{POSTGRES_PASSWORD:\?([^}]*)\}/g)];
+    expect(messages).toHaveLength(4);
+    for (const [, message] of messages) {
+      expect(message).toContain("Thiếu POSTGRES_PASSWORD");
+      expect(message).not.toMatch(/:\s|\s#/);
+    }
   });
 });
 

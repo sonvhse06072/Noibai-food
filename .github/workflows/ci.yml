@@ -54,6 +54,16 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Install PostgreSQL 16 client (pg_dump/pg_restore khớp server)
+        run: |
+          sudo apt-get update
+          if ! apt-cache policy postgresql-client-16 | grep -q 'Candidate: [0-9]'; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          sudo apt-get install -y postgresql-client-16
+          /usr/lib/postgresql/16/bin/pg_dump --version
+
       - name: Unit tests
         run: npm test
 

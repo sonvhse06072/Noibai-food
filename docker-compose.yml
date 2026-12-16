@@ -10,7 +10,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-noibai}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-dev-only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD, đặt trong .env}
       POSTGRES_DB: ${POSTGRES_DB:-noibai_food}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
@@ -30,7 +30,7 @@ services:
       dockerfile: Dockerfile
       target: migrate
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:-change-me-local-dev-only}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD, đặt trong .env}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,7 +45,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:-change-me-local-dev-only}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD, đặt trong .env}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
       UPLOAD_DIR: /app/uploads
     volumes:
       - uploads:/app/uploads
@@ -77,7 +77,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:-change-me-local-dev-only}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-noibai}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD, đặt trong .env}@postgres:5432/${POSTGRES_DB:-noibai_food}?schema=public
       UPLOAD_DIR: /app/uploads
     volumes:
       - uploads:/app/uploads

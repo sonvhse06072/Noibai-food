@@ -302,7 +302,61 @@ export function parseSeedArgs(argv: string[]): { demo: boolean; reset: boolean }
   };
 }
 
-export function readAdminCredentials(env: SeedEnv): {
+/** Sample passwords from `.env.example`; never acceptable on a real deployment. */
+export const SAMPLE_PASSWORDS: readonly string[] = [
+  "change-me-admin-password",
+  "change-me-demo-seller-password",
+  "change-me-local-dev-only",
+];
+
+/** Minimum length of a seed password on a real deployment. */
+export const REAL_PASSWORD_MIN_LENGTH = 12;
+
+/**
+ * The seed counts as a real run when NODE_ENV=production, TRUSTED_PROXY_HOPS >= 1
+ * or APP_BASE_URL points anywhere other than localhost / 127.0.0.1.
+ */
+export function isRealDeployment(env: SeedEnv): boolean {
+  if (env.NODE_ENV === "production") return true;
+  const hops = Number.parseInt((env.TRUSTED_PROXY_HOPS ?? "").trim(), 10);
+  if (Number.isFinite(hops) && hops >= 1) return true;
+  const base = (env.APP_BASE_URL ?? "").trim();
+  if (base) {
+    try {
+      const host = new URL(base).hostname;
+      if (!["localhost", "127.0.0.1", "[::1]", "::1"].includes(host)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Real run: throw on a sample or short password. Otherwise only warn. */
+export function checkSeedPassword(
+  name: string,
+  password: string,
+  env: SeedEnv,
+  warn: (message: string) => void = () => {},
+): void {
+  const sample = SAMPLE_PASSWORDS.includes(password);
+  const short = password.length < REAL_PASSWORD_MIN_LENGTH;
+  if (!sample && !short) return;
+  const problem = sample
+    ? `${name} đang dùng mật khẩu mẫu trong .env.example`
+    : `${name} ngắn hơn ${REAL_PASSWORD_MIN_LENGTH} ký tự`;
+  if (isRealDeployment(env)) {
+    throw new SeedConfigError(
+      `${problem}. Môi trường chạy thật (NODE_ENV=production, TRUSTED_PROXY_HOPS ≥ 1 hoặc APP_BASE_URL không phải localhost) bắt buộc đặt mật khẩu riêng, dài ít nhất ${REAL_PASSWORD_MIN_LENGTH} ký tự.`,
+    );
+  }
+  warn(`Cảnh báo: ${problem}. Chỉ chấp nhận khi chạy thử trên máy cục bộ.`);
+}
+
+export function readAdminCredentials(
+  env: SeedEnv,
+  warn?: (message: string) => void,
+): {
   username: string;
   password: string;
 } {
@@ -319,11 +373,15 @@ export function readAdminCredentials(env: SeedEnv): {
     );
   }
 
+  checkSeedPassword("ADMIN_PASSWORD", password, env, warn);
   return { username, password };
 }
 
 /** Password of every demo seller account, from `DEMO_SELLER_PASSWORD`. */
-export function readDemoSellerPassword(env: SeedEnv): string {
+export function readDemoSellerPassword(
+  env: SeedEnv,
+  warn?: (message: string) => void,
+): string {
   const password = env.DEMO_SELLER_PASSWORD ?? "";
   if (!password) {
     throw new SeedConfigError(
@@ -335,6 +393,7 @@ export function readDemoSellerPassword(env: SeedEnv): string {
       `DEMO_SELLER_PASSWORD phải có ít nhất ${DEMO_PASSWORD_MIN_LENGTH} ký tự.`,
     );
   }
+  checkSeedPassword("DEMO_SELLER_PASSWORD", password, env, warn);
   return password;
 }
 
@@ -650,8 +709,8 @@ export async function seedDatabase(options: SeedOptions): Promise<SeedResult> {
     throw new SeedConfigError("--reset chỉ dùng cùng --demo.");
   }
 
-  const { username, password } = readAdminCredentials(env);
-  const sellerPassword = demo ? readDemoSellerPassword(env) : "";
+  const { username, password } = readAdminCredentials(env, warn);
+  const sellerPassword = demo ? readDemoSellerPassword(env, warn) : "";
   if (demo && !isDemoDb(db)) {
     throw new Error("seedDatabase: --demo cần client có đủ bảng món, suất và bữa.");
   }

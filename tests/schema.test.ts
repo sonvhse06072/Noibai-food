@@ -357,3 +357,28 @@ describe("Order cancel/undo columns", () => {
     expect(sql.replace(/--.*$/gm, "")).not.toMatch(/UPDATE|DROP|DELETE/i);
   });
 });
+
+describe("Customer model and Order.customerId", () => {
+  it("defines Customer fields", () => {
+    expect(getField("Customer", "zaloId").isUnique).toBe(true);
+    expect(getField("Customer", "name").isRequired).toBe(true);
+    for (const n of ["pictureUrl", "phone", "lastDeliveryPointId"]) {
+      expect(getField("Customer", n).isRequired).toBe(false);
+    }
+    expect(getField("Customer", "lastDeliveryPoint").relationOnDelete).toBe("SetNull");
+  });
+
+  it("adds nullable Order.customerId with SetNull relation and add-only migration", () => {
+    expect(getField("Order", "customerId").isRequired).toBe(false);
+    expect(getField("Order", "customer").relationOnDelete).toBe("SetNull");
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, "20261223090000_customer", "migration.sql"),
+      "utf8",
+    );
+    expect(sql).toMatch(/ALTER TABLE "Order" ADD COLUMN\s+"customerId" TEXT;/);
+    expect(sql).toMatch(/"Order_customerId_createdAt_idx" ON "Order"\("customerId", "createdAt"\)/);
+    expect(sql).toMatch(/"Order_customerId_fkey".*ON DELETE SET NULL/);
+    expect(sql).toMatch(/"Customer_lastDeliveryPointId_fkey".*ON DELETE SET NULL/);
+    expect(sql.replace(/--.*$/gm, "")).not.toMatch(/^\s*UPDATE\b|DROP|DELETE FROM/im);
+  });
+});

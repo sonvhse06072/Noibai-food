@@ -171,9 +171,25 @@ model DeliveryPoint {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  orders Order[]
+  orders    Order[]
+  customers Customer[]
 
   @@index([isHidden, sortOrder])
+}
+
+model Customer {
+  id                  String         @id @default(cuid())
+  zaloId              String         @unique
+  name                String
+  pictureUrl          String?
+  /// Số điện thoại đã chuẩn hóa.
+  phone               String?
+  lastDeliveryPointId String?
+  lastDeliveryPoint   DeliveryPoint? @relation(fields: [lastDeliveryPointId], references: [id], onDelete: SetNull)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  orders Order[]
 }
 
 model MealWindow {
@@ -238,6 +254,9 @@ model Order {
   prevStatus          OrderStatus?
   statusChangedAt     DateTime?
   statusChangedBy     OrderActor?
+  /// Khách đã đăng nhập đặt đơn (null với đơn cũ / đơn không đăng nhập).
+  customerId          String?
+  customer            Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
 
@@ -252,6 +271,7 @@ model Order {
   @@index([deliveryPointId])
   @@index([phoneNormalized])
   @@index([createdAt])
+  @@index([customerId, createdAt])
 }
 
 model OrderItem {

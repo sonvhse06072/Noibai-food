@@ -4,6 +4,7 @@ import {
   hashPassword,
   MAX_PASSWORD_BYTES,
 } from "@/lib/auth/password";
+import { loginAttemptWhereForUser } from "@/lib/auth/ratelimit";
 import { normalizeUsername } from "@/lib/auth/username";
 import { prisma } from "@/lib/db";
 
@@ -413,7 +414,7 @@ export async function resetSellerPassword(
       });
       if (tx.loginAttempt) {
         await tx.loginAttempt.deleteMany({
-          where: { identifier: current.username },
+          where: loginAttemptWhereForUser(current.username),
         });
       }
       return {

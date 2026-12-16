@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireRolePage } from "@/lib/auth/page-guard";
-import {
-  getDeliveryPointErrorMessage,
-  listAllDeliveryPoints,
-} from "@/lib/delivery-points";
+import { getAdminFlashError } from "@/lib/admin/flash";
+import { listAllDeliveryPoints } from "@/lib/delivery-points";
 import {
   moveDeliveryPointAction,
   toggleDeliveryPointHiddenAction,
@@ -23,10 +21,7 @@ export default async function AdminDeliveryPointsPage({
 }) {
   await requireRolePage("ADMIN");
   const resolvedParams = searchParams ? await searchParams : {};
-  const rawError = Array.isArray(resolvedParams.loi)
-    ? resolvedParams.loi[0]
-    : resolvedParams.loi;
-  const errorMessage = getDeliveryPointErrorMessage(rawError);
+  const errorMessage = getAdminFlashError("diem-giao", resolvedParams.loi);
   const points = await listAllDeliveryPoints();
   const activeCount = points.filter((point) => !point.isHidden).length;
 

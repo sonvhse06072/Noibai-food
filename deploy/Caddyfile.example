@@ -1,0 +1,28 @@
+# Caddyfile mẫu cho Nội Bài Food chạy trên máy chủ Linux có tên miền.
+# Hướng dẫn đầy đủ: docs/trien-khai.md.
+#
+# Cách dùng: chép vào /etc/caddy/Caddyfile, thay noibai.example.com bằng tên miền thật
+# (bản ghi DNS A/AAAA phải trỏ về máy chủ, cổng 80 và 443 mở), rồi:
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+#
+# Caddy tự xin và gia hạn chứng chỉ HTTPS (Let's Encrypt), tự chuyển http:// sang https://.
+# Ứng dụng chỉ lắng nghe 127.0.0.1:3000 (docker compose mặc định); không mở cổng 3000 ra ngoài.
+# Caddy luôn đặt X-Forwarded-For bằng địa chỉ thật của khách, nên trong .env đặt TRUSTED_PROXY_HOPS=1.
+
+noibai.example.com {
+	# HSTS đặt ở đây, ứng dụng không tự đặt.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Chuông đơn mới của quán (SSE): gửi từng sự kiện ngay, không gom bộ đệm.
+	@chuong path /api/quan/events
+	handle @chuong {
+		reverse_proxy 127.0.0.1:3000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

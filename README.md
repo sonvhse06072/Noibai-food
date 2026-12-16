@@ -66,7 +66,7 @@
 
 - Khi `TRUSTED_PROXY_HOPS ≥ 1`, **không mở cổng 3000 ra ngoài** (không đặt `APP_BIND=0.0.0.0` và không mở cổng trên tường lửa). Compose mặc định chỉ publish `127.0.0.1:3000`. Nếu người ngoài gọi thẳng vào cổng 3000, họ tự đặt được `X-Forwarded-For` để lách giới hạn lượt.
 - Khi chạy production với `NODE_ENV=production` mà `TRUSTED_PROXY_HOPS=0`, ứng dụng ghi cảnh báo lúc khởi động (mọi khách dùng chung một hạn mức).
-- HSTS đặt ở Caddy, không đặt trong ứng dụng. Ví dụ `Caddyfile`:
+- HSTS đặt ở Caddy, không đặt trong ứng dụng. Cấu hình đầy đủ (kể cả tắt bộ đệm cho chuông `/api/quan/events`) ở [`deploy/Caddyfile.example`](deploy/Caddyfile.example). Ví dụ rút gọn:
   ```
   example.com {
       header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -99,6 +99,11 @@ Khôi phục **ghi đè** toàn bộ dữ liệu và ảnh hiện có. Vì vậy
 Bản sao lưu chứa tên và số điện thoại khách:
 - Linux/macOS: script đặt quyền `700` cho thư mục sao lưu và `600` cho tệp `.dump`, `-anh.tar.gz` (`umask 077`).
 - Windows: để thư mục sao lưu trong hồ sơ người dùng (ví dụ `-ThuMuc $env:USERPROFILE\noibai-sao-luu`), không đặt trong thư mục chia sẻ hay thư mục đồng bộ công khai, không chia sẻ cho người khác.
+
+## Triển khai và vận hành
+
+- [docs/trien-khai.md](docs/trien-khai.md): chạy thật trên máy chủ Linux có tên miền (Caddy, HTTPS, sao lưu bằng cron, cập nhật và quay lại bản cũ).
+- [docs/van-hanh.md](docs/van-hanh.md): tạo quán, tài khoản quán, mở bữa, xử lý khi quán quên đóng bữa, sao lưu, khôi phục, đổi mật khẩu.
 
 ## Tài liệu chạy thử
 

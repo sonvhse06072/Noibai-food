@@ -899,3 +899,34 @@ export async function placeOrder(
     }
   }
 }
+
+/** Fields that are safe to write to the server log when placing an order fails. */
+export interface PlaceOrderErrorLog {
+  /** Error class name, e.g. `PrismaClientKnownRequestError`. */
+  name: string;
+  /** Prisma/driver error code such as `P2002`, when there is one. */
+  code?: string;
+  /** Order code, when the failure happened after it was known. */
+  orderCode?: string;
+}
+
+/**
+ * Reduces a place-order error to its name and code. The message and `meta` of a
+ * Prisma error can echo query arguments (customer phone, name), so neither is
+ * kept. Pass `orderCode` only when the failure concerns an existing order.
+ */
+export function placeOrderErrorLog(err: unknown, orderCode?: string): PlaceOrderErrorLog {
+  const e = (typeof err === "object" && err !== null ? err : {}) as {
+    name?: unknown;
+    code?: unknown;
+    errorCode?: unknown;
+  };
+  const name =
+    typeof e.name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(e.name) ? e.name : typeof err;
+  const rawCode = typeof e.code === "string" ? e.code : typeof e.errorCode === "string" ? e.errorCode : undefined;
+  const code = rawCode && /^[A-Za-z0-9_-]{1,40}$/.test(rawCode) ? rawCode : undefined;
+  const log: PlaceOrderErrorLog = { name };
+  if (code) log.code = code;
+  if (orderCode && /^[A-Za-z0-9-]{1,40}$/.test(orderCode)) log.orderCode = orderCode;
+  return log;
+}

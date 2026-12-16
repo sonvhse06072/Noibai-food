@@ -12,7 +12,7 @@ import {
   type PlaceOrderPayload,
 } from "@/lib/khach/order";
 import { suggestPhones, type SuggestResult } from "@/lib/order/phone-suggest";
-import { placeOrder, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
+import { placeOrder, placeOrderErrorLog, PLACE_ORDER_ERROR_MESSAGES } from "@/lib/order/place";
 import { validatePhone } from "@/lib/phone";
 
 /** Gợi ý chỉ là tiện ích: DB lỗi thì trả danh sách rỗng, không chặn khách đặt đơn. */
@@ -21,7 +21,8 @@ export async function suggestPhonesAction(prefix: string): Promise<SuggestResult
     const h = await headers();
     return await suggestPhones(String(prefix ?? ""), { ip: clientIp(h) });
   } catch (err) {
-    console.error("suggestPhonesAction failed", err);
+    // Không in lỗi đầy đủ: thông điệp Prisma có thể lặp lại số điện thoại đang gõ.
+    console.error("suggestPhonesAction failed", placeOrderErrorLog(err));
     return { ok: true, suggestions: [] };
   }
 }
@@ -79,7 +80,8 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
           : withItemNames(PLACE_ORDER_ERROR_MESSAGES[result.code], result.itemNames);
     return { ok: false, code: result.code, message, itemNames: result.itemNames };
   } catch (err) {
-    console.error("placeOrderAction failed", err);
+    // Chỉ tên lỗi và mã lỗi: không in số điện thoại hay tên khách.
+    console.error("placeOrderAction failed", placeOrderErrorLog(err));
     return { ok: false, code: "SERVER_ERROR", message: PLACE_ORDER_GENERIC_ERROR, itemNames: [] };
   }
 }

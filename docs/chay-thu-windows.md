@@ -27,7 +27,6 @@ Mở `.env` bằng Notepad và đặt mật khẩu demo do bạn tự chọn (đ
 | `POSTGRES_PASSWORD` | Mật khẩu cơ sở dữ liệu. Nếu đổi, sửa cùng giá trị trong `DATABASE_URL`. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Tài khoản quản trị. |
 | `DEMO_SELLER_PASSWORD` | Mật khẩu chung của các tài khoản quán demo (ít nhất 8 ký tự). |
-| `SESSION_SECRET` | Chuỗi bí mật phiên, ít nhất 32 ký tự. |
 
 `.env` nằm ngoài git (đã có trong `.gitignore`): không commit, không gửi cho người khác.
 

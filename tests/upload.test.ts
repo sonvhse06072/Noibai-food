@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/prom
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/uploads/[name]/route";
 import {
   MAX_UPLOAD_BYTES,
@@ -205,6 +205,29 @@ describe("GET /uploads/[name]", () => {
       const response = await call(name);
       expect(response.status).toBe(404);
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+  });
+});
+
+describe("upload save errors", () => {
+  it("logs the cause (errno code, step) without the image bytes", async () => {
+    const blocker = path.join(dir, "not-a-dir");
+    await writeFile(blocker, "x");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const image = await makeImage("png", 8, 8);
+      const result = await saveUploadedImage(asFile(image, "a.png", "image/png"), {
+        dir: path.join(blocker, "sub"),
+      });
+      expect(result).toMatchObject({ ok: false, code: "loi-luu" });
+      expect(logged).toHaveBeenCalledOnce();
+      const [, fields] = logged.mock.calls[0] as [string, Record<string, unknown>];
+      expect(fields).toMatchObject({ step: "mkdir", code: "ENOTDIR" });
+      const log = JSON.stringify(logged.mock.calls);
+      expect(log.length).toBeLessThan(300);
+      expect(log).not.toContain(image.toString("base64").slice(0, 40));
+    } finally {
+      logged.mockRestore();
     }
   });
 });

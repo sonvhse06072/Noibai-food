@@ -79,6 +79,17 @@ export function detectImageKind(bytes: Uint8Array): ImageKind | null {
   return null;
 }
 
+/** Why storing failed (errno code, syscall), never the image bytes. */
+function logSaveError(step: "mkdir" | "write", error: unknown): void {
+  const e = (typeof error === "object" && error !== null ? error : {}) as NodeJS.ErrnoException;
+  console.error("upload: không lưu được ảnh", {
+    step,
+    name: typeof e.name === "string" ? e.name : typeof error,
+    code: typeof e.code === "string" ? e.code : undefined,
+    syscall: typeof e.syscall === "string" ? e.syscall : undefined,
+  });
+}
+
 function randomName(kind: ImageKind): string {
   return `${randomBytes(16).toString("hex")}.${EXTENSIONS[kind]}`;
 }
@@ -135,7 +146,8 @@ export async function saveUploadedImage(
   const dir = options.dir ? path.resolve(options.dir) : getUploadDir();
   try {
     await mkdir(dir, { recursive: true });
-  } catch {
+  } catch (error) {
+    logSaveError("mkdir", error);
     return fail("loi-luu");
   }
 
@@ -151,9 +163,13 @@ export async function saveUploadedImage(
         bytes: processed.data.length,
       };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") break;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        logSaveError("write", error);
+        return fail("loi-luu");
+      }
     }
   }
+  console.error("upload: không lưu được ảnh", { step: "write", code: "EEXIST", attempts: 5 });
   return fail("loi-luu");
 }
 

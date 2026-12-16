@@ -29,7 +29,6 @@ jobs:
       DATABASE_URL: postgresql://noibai:ci_test_password@localhost:5432/noibai_food?schema=public
       ADMIN_USERNAME: admin
       ADMIN_PASSWORD: ci_test_admin_password
-      SESSION_SECRET: ci_test_session_secret_at_least_32_characters
       SESSION_COOKIE_NAME: noibai_session
       SESSION_MAX_AGE: "604800"
 

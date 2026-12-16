@@ -4,7 +4,7 @@
 
 ## Yêu cầu môi trường
 
-- Node.js >= 20 và npm (nếu chạy local trực tiếp).
+- Node.js 22 (bản ghi trong `.nvmrc`; `package.json` khai báo `engines`) và npm, nếu chạy local trực tiếp. Image Docker dùng `node:22.24-alpine`.
 - Docker và Docker Compose (nếu chạy bằng container).
 
 ## Chạy local
@@ -50,6 +50,7 @@
    ```
    Service `migrate` sẽ tự động chạy `npx prisma migrate deploy` sau khi `postgres` sẵn sàng rồi mới khởi động `app`. Tài khoản quản trị (`ADMIN`) không tự seed; nếu cần vẫn chạy seed tay như mục **Chạy local** (`npx prisma db seed` hoặc `npx prisma db seed -- --demo`).
    Ứng dụng khởi động tại cổng `3000`: mở `http://localhost:3000`.
+   Service `app` có `healthcheck` gọi `GET /api/health` (công khai, không cần đăng nhập): trả `200 {"status":"ok"}` khi cơ sở dữ liệu trả lời `SELECT 1`, `503 {"status":"unavailable"}` khi không. Xem bằng `docker compose ps`. Log của `app` và `postgres` xoay vòng tối đa 3 file × 10 MB.
 3. Dừng các container khi không dùng nữa:
    ```bash
    docker compose down

@@ -164,7 +164,7 @@ Tiêu chí: P5.1, P1.1
 **Tiền đề:** Máy Windows 10/11 đã cài Docker Desktop (đang Running), đã tải repo, chưa có `.env`.
 
 **Các bước:**
-1. Làm theo [docs/chay-thu-windows.md](chay-thu-windows.md) mục 3: `Copy-Item .env.example .env`, mở `.env` đặt `POSTGRES_PASSWORD` (sửa cùng giá trị trong `DATABASE_URL`), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DEMO_SELLER_PASSWORD`, `SESSION_SECRET`.
+1. Làm theo [docs/chay-thu-windows.md](chay-thu-windows.md) mục 3: `Copy-Item .env.example .env`, mở `.env` đặt `POSTGRES_PASSWORD` (sửa cùng giá trị trong `DATABASE_URL`), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DEMO_SELLER_PASSWORD`.
 2. Chạy `powershell -ExecutionPolicy Bypass -File scripts\windows\chay.ps1`.
 3. Đợi script chạy xong (lần đầu có thể vài phút).
 4. Thử thêm: đổi tên `.env` tạm thành `.env.bak`, chạy lại script, rồi đổi tên lại.

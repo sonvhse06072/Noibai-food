@@ -16,6 +16,8 @@ export interface PlaceOrderPayload {
   phone: string;
   deliveryPointId: string;
   lines: OrderLinePayload[];
+  /** Khóa chống đặt trùng: UUID mỗi lần bấm "Đặt đơn", giữ nguyên khi thử lại. */
+  clientRequestId?: string;
 }
 
 export type PlaceOrderActionResult =

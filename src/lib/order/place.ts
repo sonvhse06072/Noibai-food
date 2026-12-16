@@ -21,11 +21,17 @@ import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-li
  * khóa theo (ShopMeal, số điện thoại) bằng `pg_advisory_xact_lock`, nên hai lần
  * đặt cùng số gửi song song luôn gộp vào một đơn. Giá lấy từ DB; giá do client
  * gửi lên (nếu có) bị bỏ qua.
+ *
+ * Chống đặt trùng: client gửi `clientRequestId` (UUID mỗi lần bấm "Đặt đơn", giữ
+ * nguyên khi thử lại). Đã có đơn cùng (bữa, số, khóa) thì trả lại kết quả lần trước,
+ * không gộp thêm, không ghi gì.
  */
 
 export const ORDER_MIN_PORTIONS = 1;
 export const ORDER_MAX_PORTIONS = 50;
 export const CUSTOMER_NAME_MAX = 60;
+/** Độ dài tối đa của khóa chống đặt trùng (UUID là 36 ký tự). */
+export const CLIENT_REQUEST_ID_MAX = 64;
 /** Ghi chú tối đa cho mỗi suất (khớp NOTE_MAX của giỏ). */
 export const ORDER_NOTE_MAX = 200;
 /** Số món tối đa của một suất tự chọn (áp dụng cả khi mức giá có giới hạn riêng). */
@@ -97,6 +103,11 @@ export interface PlaceOrderInput {
   phone: string;
   deliveryPointId: string;
   lines: PlaceOrderLineInput[];
+  /**
+   * Khóa chống đặt trùng do client tạo (chữ, số, `-`, `_`; tối đa 64 ký tự).
+   * Không gửi thì mỗi lần gọi là một lần đặt mới.
+   */
+  clientRequestId?: string | null;
 }
 
 export type PlaceOrderFailure = {
@@ -116,6 +127,8 @@ export type PlaceOrderResult =
       merged: boolean;
       totalVnd: number;
       deliveryChanged: boolean;
+      /** true khi đây là kết quả lần trước của cùng `clientRequestId` (không ghi gì thêm). */
+      replayed?: boolean;
     }
   | PlaceOrderFailure;
 
@@ -217,6 +230,22 @@ interface ValidInput {
   phone: string;
   deliveryPointId: string;
   lines: ValidLine[];
+  clientRequestId: string | null;
+}
+
+const CLIENT_REQUEST_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+function cleanClientRequestId(value: unknown): { ok: true; id: string | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, id: null };
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > CLIENT_REQUEST_ID_MAX ||
+    !CLIENT_REQUEST_ID_RE.test(value)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, id: value };
 }
 
 function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | PlaceOrderFailure {
@@ -224,6 +253,8 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
   const shopId = cleanId(input.shopId);
   const deliveryPointId = cleanId(input.deliveryPointId);
   if (!shopId || !deliveryPointId || !Array.isArray(input.lines)) return fail("INVALID_INPUT");
+  const clientRequestId = cleanClientRequestId(input.clientRequestId);
+  if (!clientRequestId.ok) return fail("INVALID_INPUT");
 
   const customerName =
     typeof input.customerName === "string" ? input.customerName.trim().replace(/\s+/g, " ") : "";
@@ -285,7 +316,14 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
 
   return {
     ok: true,
-    data: { shopId, customerName, phone: phone.phone, deliveryPointId, lines },
+    data: {
+      shopId,
+      customerName,
+      phone: phone.phone,
+      deliveryPointId,
+      lines,
+      clientRequestId: clientRequestId.id,
+    },
   };
 }
 
@@ -617,13 +655,48 @@ function isCodeConflict(err: unknown): boolean {
   return Array.isArray(target) ? target.includes("code") : String(target ?? "").includes("code");
 }
 
+const ORDER_RESULT_SELECT = {
+  id: true,
+  code: true,
+  totalVnd: true,
+  deliveryChanged: true,
+  clientRequestMerged: true,
+} as const;
+
+/**
+ * Kết quả lần đặt trước có cùng khóa (cùng quán, số, khóa), hoặc `null`. Đơn có
+ * thể đã đổi sau đó (sửa, gộp tiếp): trả tình trạng hiện tại của đơn đó.
+ */
+async function findReplay(
+  tx: PlaceOrderTx,
+  where: { shopId: string; phoneNormalized: string; clientRequestId: string | null; shopMealId?: string },
+): Promise<PlaceOrderResult | null> {
+  if (!where.clientRequestId) return null;
+  const prev = await tx.order.findFirst({ where, select: ORDER_RESULT_SELECT });
+  if (!prev) return null;
+  return {
+    ok: true,
+    orderId: prev.id,
+    code: prev.code,
+    merged: prev.clientRequestMerged,
+    totalVnd: prev.totalVnd,
+    deliveryChanged: prev.deliveryChanged,
+    replayed: true,
+  };
+}
+
 async function placeInTx(
   tx: PlaceOrderTx,
   input: ValidInput,
   current: Date,
   generateCode: () => string,
 ): Promise<PlaceOrderResult> {
-  const { shopId, customerName, phone, deliveryPointId, lines } = input;
+  const { shopId, customerName, phone, deliveryPointId, lines, clientRequestId } = input;
+
+  // Thử lại cùng khóa (vd. mạng rớt sau khi server đã nhận): trả kết quả cũ, kể cả
+  // khi quán đã khóa hoặc bữa đã đóng.
+  const earlier = await findReplay(tx, { shopId, phoneNormalized: phone, clientRequestId });
+  if (earlier) return earlier;
 
   const shop = await tx.shop.findUnique({
     where: { id: shopId },
@@ -661,6 +734,15 @@ async function placeInTx(
   // Khóa theo (bữa của quán, số): mọi lần đặt cùng số vào cùng bữa chạy lần lượt.
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${shopMeal.id}), hashtext(${phone}))`;
 
+  // Kiểm lại sau khi khóa: hai lần gửi cùng khóa song song chạy lần lượt, lần sau thấy đơn của lần trước.
+  const replay = await findReplay(tx, {
+    shopId,
+    shopMealId: shopMeal.id,
+    phoneNormalized: phone,
+    clientRequestId,
+  });
+  if (replay) return replay;
+
   const deliveryPoint = await tx.deliveryPoint.findUnique({
     where: { id: deliveryPointId },
     select: { id: true, isHidden: true },
@@ -694,6 +776,8 @@ async function placeInTx(
       data: {
         totalVnd: { increment: addedVnd },
         ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
+        // Đơn giữ khóa của lần gộp mới nhất (một cột cho mỗi đơn).
+        ...(clientRequestId ? { clientRequestId, clientRequestMerged: true } : {}),
       },
     });
     if (count === 1) {
@@ -709,7 +793,7 @@ async function placeInTx(
     }
   }
 
-  const orderSelect = { id: true, code: true, totalVnd: true, deliveryChanged: true } as const;
+  const orderSelect = ORDER_RESULT_SELECT;
   const order = merged
     ? await tx.order.findUniqueOrThrow({ where: { id: existing!.id }, select: orderSelect })
     : await tx.order.create({
@@ -720,6 +804,7 @@ async function placeInTx(
           deliveryPointId,
           phoneNormalized: phone,
           totalVnd: addedVnd,
+          clientRequestId,
         },
         select: orderSelect,
       });
@@ -773,6 +858,7 @@ async function placeInTx(
     merged,
     totalVnd: order.totalVnd,
     deliveryChanged: order.deliveryChanged,
+    replayed: false,
   };
 }
 
@@ -798,7 +884,7 @@ export async function placeOrder(
         { maxWait: 10_000, timeout: 15_000 },
       );
       // Đã commit: báo cho trang Đơn của quán đang mở (SSE).
-      if (placed.ok) {
+      if (placed.ok && !placed.replayed) {
         publishShopEvent(
           validated.data.shopId,
           placed.merged ? NOTIFICATION_ORDER_MERGED : NOTIFICATION_ORDER_NEW,

@@ -786,4 +786,113 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     const ok = await placeOrder(input(phone, { lines: [{ setMealId: ids.set, quantity: 5 }] }), deps());
     expect(ok).toMatchObject({ ok: true, merged: true });
   });
+
+  const orderSnapshot = async (phone: string) => ({
+    orders: await prisma.order.findMany({
+      where: { shopId: ids.shop, phoneNormalized: phone },
+      orderBy: { createdAt: "asc" },
+      include: { items: { orderBy: { id: "asc" } } },
+    }),
+    known: await prisma.knownPhone.findUnique({ where: { phoneNormalized: phone } }),
+    notifications: await prisma.notification.count({ where: { order: { phoneNormalized: phone } } }),
+  });
+
+  it("gửi lại cùng clientRequestId (đơn mới): không tạo đơn thêm, trả kết quả lần trước", async () => {
+    const phone = newPhone();
+    const key = crypto.randomUUID();
+    const first = await placeOrder(input(phone, { clientRequestId: key }), deps());
+    expect(first).toMatchObject({ ok: true, merged: false, totalVnd: 35000, replayed: false });
+    const before = await orderSnapshot(phone);
+    expect(before.orders).toHaveLength(1);
+    expect(before.orders[0].clientRequestId).toBe(key);
+
+    const again = await placeOrder(input(phone, { clientRequestId: key }), deps());
+    expect(again).toEqual({ ...first, replayed: true });
+    expect(await orderSnapshot(phone)).toEqual(before);
+  });
+
+  it("gửi lại cùng clientRequestId (lần gộp): không gộp thêm, trả kết quả lần trước", async () => {
+    const phone = newPhone();
+    await placeOrder(input(phone, { clientRequestId: crypto.randomUUID() }), deps());
+    const key = crypto.randomUUID();
+    const merged = await placeOrder(
+      input(phone, { clientRequestId: key, deliveryPointId: ids.dp2, customerName: "Thêm" }),
+      deps(),
+    );
+    expect(merged).toMatchObject({ ok: true, merged: true, totalVnd: 70000, deliveryChanged: true });
+    const before = await orderSnapshot(phone);
+
+    const again = await placeOrder(
+      input(phone, { clientRequestId: key, deliveryPointId: ids.dp2, customerName: "Thêm" }),
+      deps(),
+    );
+    expect(again).toEqual({ ...merged, replayed: true });
+    expect(await orderSnapshot(phone)).toEqual(before);
+    expect(before.orders).toHaveLength(1);
+    expect(before.orders[0].items).toHaveLength(2);
+  });
+
+  it("gửi song song cùng clientRequestId: chỉ một lần đặt được ghi", async () => {
+    const phone = newPhone();
+    const key = crypto.randomUUID();
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => placeOrder(input(phone, { clientRequestId: key }), deps())),
+    );
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(results.filter((r) => r.ok && !r.replayed)).toHaveLength(1);
+    expect(new Set(results.map((r) => (r.ok ? r.orderId : "")))).toHaveProperty("size", 1);
+    const snap = await orderSnapshot(phone);
+    expect(snap.orders).toHaveLength(1);
+    expect(snap.orders[0].items).toHaveLength(1);
+    expect(snap.orders[0].totalVnd).toBe(35000);
+    expect(snap.known?.orderCount).toBe(1);
+    expect(snap.notifications).toBe(1);
+  });
+
+  it("thử lại cùng clientRequestId khi bữa đã đóng vẫn trả đơn đã nhận", async () => {
+    const phone = newPhone();
+    const key = crypto.randomUUID();
+    const first = await placeOrder(input(phone, { clientRequestId: key }), deps());
+    expect(first.ok).toBe(true);
+    const later = new Date(now.getTime() + 2 * 3_600_000);
+    const again = await placeOrder(input(phone, { clientRequestId: key }), { now: () => later });
+    expect(again).toEqual({ ...first, replayed: true });
+    const fresh = await placeOrder(input(phone, { clientRequestId: crypto.randomUUID() }), {
+      now: () => later,
+    });
+    expect(fresh).toMatchObject({ ok: false, code: "NOT_OPEN" });
+  });
+
+  it("khóa khác thì đặt như bình thường (gộp); khóa không hợp lệ bị từ chối", async () => {
+    const phone = newPhone();
+    const a = await placeOrder(input(phone, { clientRequestId: crypto.randomUUID() }), deps());
+    const b = await placeOrder(input(phone, { clientRequestId: crypto.randomUUID() }), deps());
+    expect(a).toMatchObject({ ok: true, merged: false, totalVnd: 35000 });
+    expect(b).toMatchObject({ ok: true, merged: true, totalVnd: 70000, replayed: false });
+    // Không gửi khóa: vẫn đặt như trước.
+    const c = await placeOrder(input(phone), deps());
+    expect(c).toMatchObject({ ok: true, merged: true, totalVnd: 105000 });
+    const snap = await orderSnapshot(phone);
+    expect(snap.orders).toHaveLength(1);
+    expect(snap.orders[0].items).toHaveLength(3);
+
+    const before = await orderSnapshot(phone);
+    for (const bad of ["", "x".repeat(65), "có dấu", 42 as unknown as string]) {
+      expect(await placeOrder(input(phone, { clientRequestId: bad }), deps())).toMatchObject({
+        ok: false,
+        code: "INVALID_INPUT",
+      });
+    }
+    expect(await orderSnapshot(phone)).toEqual(before);
+  });
+
+  it("cùng khóa nhưng số khác: là lần đặt khác", async () => {
+    const key = crypto.randomUUID();
+    const p1 = newPhone();
+    const p2 = newPhone();
+    const a = await placeOrder(input(p1, { clientRequestId: key }), deps());
+    const b = await placeOrder(input(p2, { clientRequestId: key }), deps());
+    expect(a.ok && b.ok && a.orderId !== b.orderId).toBe(true);
+    expect(b).toMatchObject({ replayed: false });
+  });
 });

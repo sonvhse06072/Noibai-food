@@ -635,13 +635,14 @@ describe.skipIf(!hasDb)("sửa/hủy đơn trên Postgres thật", () => {
     const placed = await place(phone, "An", 2);
     const [item] = await prisma.orderItem.findMany({ where: { orderId: placed.orderId } });
     const r = await amendOrder(
-      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS }] },
+      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS - 1 }] },
       deps,
     );
     expect(r).toMatchObject({ ok: true });
+    // Gộp thêm 1 suất: đơn đúng 50 suất.
     await place(phone, "Bình", 1);
     const again = await amendOrder(
-      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS }] },
+      { code: placed.code, phone, items: [{ itemId: item.id, quantity: ORDER_MAX_PORTIONS - 1 }] },
       deps,
     );
     expect(again).toMatchObject({ ok: false, code: "NO_CHANGES" });

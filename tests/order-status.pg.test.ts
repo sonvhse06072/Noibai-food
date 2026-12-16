@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
+import { MERGEABLE_STATUSES } from "@/lib/order/place";
 import { advanceOrderStatus } from "@/lib/order/status";
 
 const hasDb = Boolean(process.env.DATABASE_URL);
@@ -60,6 +61,7 @@ describe.skipIf(!hasDb)("advanceOrderStatus trên Postgres thật", () => {
   }, 150_000);
 
   afterAll(async () => {
+    await prisma.orderItem.deleteMany({ where: { order: { shopId: ids.shop } } });
     await prisma.order.deleteMany({ where: { shopId: ids.shop } });
     await prisma.shopMeal.deleteMany({ where: { shopId: ids.shop } });
     await prisma.deliveryPoint.deleteMany({ where: { id: ids.dp } });
@@ -82,5 +84,82 @@ describe.skipIf(!hasDb)("advanceOrderStatus trên Postgres thật", () => {
       where: { id: ids.order },
     });
     expect(row.status).toBe("COOKING");
+  });
+
+  let seq = 0;
+  async function cookingOrder(): Promise<string> {
+    seq += 1;
+    const order = await prisma.order.create({
+      data: {
+        code: `C${String(seq).padStart(2, "0")}${tag}`.slice(0, 10).toUpperCase(),
+        shopId: ids.shop,
+        shopMealId: ids.sm,
+        deliveryPointId: ids.dp,
+        phoneNormalized: `09000000${String(seq).padStart(2, "0")}`,
+        totalVnd: 1000,
+        status: "COOKING",
+        items: { create: { ordererName: "Đầu", itemName: "Suất", unitPriceVnd: 1000, quantity: 1 } },
+      },
+    });
+    return order.id;
+  }
+
+  /** Gộp giống placeOrder: cập nhật có điều kiện trạng thái, rồi thêm món. */
+  async function merge(orderId: string, tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) {
+    const { count } = await tx.order.updateMany({
+      where: { id: orderId, status: { in: [...MERGEABLE_STATUSES] } },
+      data: { totalVnd: { increment: 2000 } },
+    });
+    if (count === 1) {
+      await tx.orderItem.create({
+        data: { orderId, ordererName: "Thêm", itemName: "Suất", unitPriceVnd: 2000, quantity: 1 },
+      });
+    }
+    return count;
+  }
+
+  const makeReady = (orderId: string) =>
+    advanceOrderStatus(prisma as never, { shopId: ids.shop, orderId, seenStatus: "COOKING" });
+
+  it("Làm xong khi một lần gộp đang giữ đơn: chờ gộp commit rồi mới READY, món thêm nằm trước khi chuyển", async () => {
+    const orderId = await cookingOrder();
+    let advance: ReturnType<typeof makeReady> | undefined;
+    let advanceDone = false;
+    await prisma.$transaction(async (tx) => {
+      expect(await merge(orderId, tx)).toBe(1);
+      advance = makeReady(orderId);
+      void advance.then(() => (advanceDone = true));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(advanceDone).toBe(false);
+    });
+    expect(await advance).toMatchObject({ ok: true, status: "READY" });
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+    expect(row).toMatchObject({ status: "READY", totalVnd: 3000 });
+    expect(row.items).toHaveLength(2);
+  });
+
+  it("Làm xong commit trước: lần gộp sau không còn hàng nào (count = 0), đơn READY không đổi", async () => {
+    const orderId = await cookingOrder();
+    expect(await makeReady(orderId)).toMatchObject({ ok: true, status: "READY" });
+    const count = await prisma.$transaction((tx) => merge(orderId, tx));
+    expect(count).toBe(0);
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+    expect(row).toMatchObject({ status: "READY", totalVnd: 1000 });
+    expect(row.items).toHaveLength(1);
+  });
+
+  it("gộp và Làm xong chạy song song nhiều lần: đơn READY luôn khớp món, không món nào thêm sau khi chuyển", async () => {
+    for (let round = 0; round < 10; round++) {
+      const orderId = await cookingOrder();
+      const [count, advanced] = await Promise.all([
+        prisma.$transaction((tx) => merge(orderId, tx)),
+        makeReady(orderId),
+      ]);
+      expect(advanced).toMatchObject({ ok: true, status: "READY" });
+      const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+      expect(row.status).toBe("READY");
+      expect(row.items).toHaveLength(1 + count);
+      expect(row.totalVnd).toBe(row.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0));
+    }
   });
 });

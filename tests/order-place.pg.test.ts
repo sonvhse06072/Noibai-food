@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { findOrCreatePriceTier } from "@/lib/shared-price-tier";
 import { getMealWindows } from "@/lib/admin/meal-windows";
-import { placeOrder, type PlaceOrderInput } from "@/lib/order/place";
+import { placeOrder, type PlaceOrderDb, type PlaceOrderInput, type PlaceOrderTx } from "@/lib/order/place";
+import { advanceOrderStatus } from "@/lib/order/status";
 import { vnServiceDate } from "@/lib/quan/shop-meal";
 
 const sharedTierId = async (priceVnd: number) => (await findOrCreatePriceTier(prisma, priceVnd)).id;
@@ -635,5 +636,154 @@ describe.skipIf(!hasDb)("placeOrder trên Postgres thật", () => {
     expect(orders).toHaveLength(1);
     expect(orders[0].totalVnd).toBe(n * 50000);
     expect(orders[0].items.filter((i) => i.kind === "RETAIL")).toHaveLength(n);
+  });
+
+  /** prisma với móc chạy ngay sau một lệnh trong transaction đặt đơn (để xen lệnh khác vào giữa). */
+  function hookedDb(hooks: {
+    afterFindFirst?: () => Promise<void>;
+    beforeCreateItems?: () => Promise<void>;
+  }): PlaceOrderDb {
+    return {
+      $transaction: (fn, options) =>
+        prisma.$transaction(async (tx) => {
+          const order = {
+            findFirst: (async (args: Parameters<typeof tx.order.findFirst>[0]) => {
+              const r = await tx.order.findFirst(args);
+              await hooks.afterFindFirst?.();
+              return r;
+            }) as typeof tx.order.findFirst,
+            create: tx.order.create.bind(tx.order),
+            updateMany: tx.order.updateMany.bind(tx.order),
+            findUniqueOrThrow: tx.order.findUniqueOrThrow.bind(tx.order),
+          } as PlaceOrderTx["order"];
+          const orderItem = {
+            aggregate: tx.orderItem.aggregate.bind(tx.orderItem),
+            createMany: (async (args: Parameters<typeof tx.orderItem.createMany>[0]) => {
+              await hooks.beforeCreateItems?.();
+              return tx.orderItem.createMany(args);
+            }) as typeof tx.orderItem.createMany,
+          } as PlaceOrderTx["orderItem"];
+          const wrapped = new Proxy(tx, {
+            get: (target, prop, receiver) =>
+              prop === "order" ? order : prop === "orderItem" ? orderItem : Reflect.get(target, prop, receiver),
+          }) as unknown as PlaceOrderTx;
+          return fn(wrapped);
+        }, options),
+    };
+  }
+
+  async function cookingOrder(phone: string): Promise<string> {
+    const first = await placeOrder(input(phone, { customerName: "Đầu" }), deps());
+    if (!first.ok) throw new Error(first.code);
+    await prisma.order.update({ where: { id: first.orderId }, data: { status: "COOKING" } });
+    return first.orderId;
+  }
+
+  const makeReady = (orderId: string) =>
+    advanceOrderStatus(prisma as never, { shopId: ids.shop, orderId, seenStatus: "COOKING" });
+
+  it("quán bấm Làm xong sau khi đơn được đọc để gộp: món đặt thêm thành đơn mới", async () => {
+    const phone = newPhone();
+    const orderId = await cookingOrder(phone);
+    const r = await placeOrder(input(phone, { customerName: "Thêm" }), {
+      ...deps(),
+      db: hookedDb({
+        afterFindFirst: async () => {
+          expect(await makeReady(orderId)).toMatchObject({ ok: true, status: "READY" });
+        },
+      }),
+    });
+    expect(r).toMatchObject({ ok: true, merged: false, totalVnd: 35000 });
+    expect(r.ok && r.orderId).not.toBe(orderId);
+    const ready = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+    expect(ready).toMatchObject({ status: "READY", totalVnd: 35000 });
+    expect(ready.items.map((i) => i.ordererName)).toEqual(["Đầu"]);
+    const fresh = await prisma.order.findUniqueOrThrow({
+      where: { id: r.ok ? r.orderId : "" },
+      include: { items: true },
+    });
+    expect(fresh.status).toBe("NEW");
+    expect(fresh.items.map((i) => i.ordererName)).toEqual(["Thêm"]);
+  });
+
+  it("quán bấm Làm xong khi đang gộp: chờ gộp xong rồi mới chuyển READY", async () => {
+    const phone = newPhone();
+    const orderId = await cookingOrder(phone);
+    let advance: ReturnType<typeof makeReady> | undefined;
+    let advanceDone = false;
+    const r = await placeOrder(input(phone, { customerName: "Thêm" }), {
+      ...deps(),
+      db: hookedDb({
+        beforeCreateItems: async () => {
+          advance = makeReady(orderId);
+          void advance.then(() => (advanceDone = true));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          // Dòng đơn đang bị khóa bởi lần gộp: lệnh đổi trạng thái phải chờ.
+          expect(advanceDone).toBe(false);
+        },
+      }),
+    });
+    expect(r).toMatchObject({ ok: true, merged: true, orderId, totalVnd: 70000 });
+    expect(await advance).toMatchObject({ ok: true, status: "READY" });
+    const ready = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+    expect(ready).toMatchObject({ status: "READY", totalVnd: 70000 });
+    expect(ready.items.map((i) => i.ordererName).sort()).toEqual(["Thêm", "Đầu"].sort());
+  });
+
+  it("gộp và Làm xong chạy song song: món đặt thêm hoặc gộp trước khi chuyển, hoặc thành đơn mới", async () => {
+    for (let round = 0; round < 10; round++) {
+      const phone = newPhone();
+      const orderId = await cookingOrder(phone);
+      const [placed, advanced] = await Promise.all([
+        placeOrder(input(phone, { customerName: "Thêm" }), deps()),
+        makeReady(orderId),
+      ]);
+      expect(advanced).toMatchObject({ ok: true, status: "READY" });
+      expect(placed.ok).toBe(true);
+      if (!placed.ok) continue;
+      const orders = await prisma.order.findMany({
+        where: { shopId: ids.shop, phoneNormalized: phone },
+        include: { items: true },
+      });
+      const original = orders.find((o) => o.id === orderId)!;
+      expect(original.status).toBe("READY");
+      // Tổng tiền khớp các món trong đơn: không có món nào được cộng sau khi chuyển.
+      expect(original.totalVnd).toBe(original.items.reduce((s, i) => s + i.unitPriceVnd * i.quantity, 0));
+      if (placed.merged) {
+        expect(placed.orderId).toBe(orderId);
+        expect(orders).toHaveLength(1);
+        expect(original.items).toHaveLength(2);
+      } else {
+        expect(orders).toHaveLength(2);
+        expect(original.items.map((i) => i.ordererName)).toEqual(["Đầu"]);
+        const fresh = orders.find((o) => o.id === placed.orderId)!;
+        expect(fresh.status).toBe("NEW");
+        expect(fresh.items.map((i) => i.ordererName)).toEqual(["Thêm"]);
+      }
+    }
+  });
+
+  it("gộp làm tổng suất vượt 50 bị từ chối, DB không đổi", async () => {
+    const phone = newPhone();
+    const first = await placeOrder(input(phone, { lines: [{ setMealId: ids.set, quantity: 30 }] }), deps());
+    expect(first).toMatchObject({ ok: true, merged: false });
+    await placeOrder(input(phone, { lines: [{ dishId: ids.tea, quantity: 15 }] }), deps());
+
+    const snapshot = async () => ({
+      orders: await prisma.order.findMany({
+        where: { shopId: ids.shop, phoneNormalized: phone },
+        include: { items: { orderBy: { id: "asc" } } },
+      }),
+      known: await prisma.knownPhone.findUnique({ where: { phoneNormalized: phone } }),
+      notifications: await prisma.notification.count({ where: { order: { phoneNormalized: phone } } }),
+    });
+    const before = await snapshot();
+
+    const r = await placeOrder(input(phone, { lines: [{ setMealId: ids.set, quantity: 6 }] }), deps());
+    expect(r).toMatchObject({ ok: false, code: "TOO_MANY_PORTIONS", message: "Mỗi đơn tối đa 50 suất." });
+    expect(await snapshot()).toEqual(before);
+
+    const ok = await placeOrder(input(phone, { lines: [{ setMealId: ids.set, quantity: 5 }] }), deps());
+    expect(ok).toMatchObject({ ok: true, merged: true });
   });
 });

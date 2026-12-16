@@ -268,8 +268,15 @@ function fakeDb(state: State) {
         state.orders.push(row);
         return { ...row };
       },
-      async update({ where, data }: { where: { id: string }; data: W }) {
-        const row = state.orders.find((o) => o.id === where.id)!;
+      async updateMany({
+        where,
+        data,
+      }: {
+        where: { id: string; status: { in: Status[] } };
+        data: W;
+      }) {
+        const row = state.orders.find((o) => o.id === where.id && where.status.in.includes(o.status));
+        if (!row) return { count: 0 };
         for (const [k, v] of Object.entries(data)) {
           if (v && typeof v === "object" && "increment" in v) {
             (row as unknown as Record<string, number>)[k] += (v as { increment: number }).increment;
@@ -277,10 +284,17 @@ function fakeDb(state: State) {
             (row as unknown as W)[k] = v;
           }
         }
-        return { ...row };
+        return { count: 1 };
+      },
+      async findUniqueOrThrow({ where }: { where: { id: string } }) {
+        return { ...state.orders.find((o) => o.id === where.id)! };
       },
     },
     orderItem: {
+      async aggregate({ where }: { where: { orderId: string } }) {
+        const items = state.orderItems.filter((i) => i.orderId === where.orderId);
+        return { _sum: { quantity: items.length ? items.reduce((s, i) => s + i.quantity, 0) : null } };
+      },
       async createMany({ data }: { data: W[] }) {
         for (const d of data) {
           state.orderItems.push({ id: nextId("item"), ...(d as object) } as State["orderItems"][number]);
@@ -484,6 +498,21 @@ describe("placeOrder — gộp đơn", () => {
     const r = await placeOrder(input({ phone: "0987654321" }), d);
     expect(r).toMatchObject({ ok: true, code: "FRESH" });
     expect(state.orders).toHaveLength(2);
+  });
+
+  it("gộp làm tổng suất vượt 50 thì từ chối, không ghi gì", async () => {
+    const { state, deps } = setup();
+    await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 45 }] }), deps);
+    const before = structuredClone(state);
+    const r = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 6 }] }), deps);
+    expect(r).toMatchObject({ ok: false, code: "TOO_MANY_PORTIONS", message: "Mỗi đơn tối đa 50 suất." });
+    expect(state.orders).toEqual(before.orders);
+    expect(state.orderItems).toEqual(before.orderItems);
+    expect(state.knownPhones).toEqual(before.knownPhones);
+    expect(state.notifications).toEqual(before.notifications);
+
+    const ok = await placeOrder(input({ lines: [{ setMealId: "s-pork", quantity: 5 }] }), deps);
+    expect(ok).toMatchObject({ ok: true, merged: true });
   });
 });
 

@@ -27,7 +27,6 @@ Mở `.env` bằng Notepad và đặt mật khẩu demo do bạn tự chọn (đ
 | `POSTGRES_PASSWORD` | Mật khẩu cơ sở dữ liệu. Nếu đổi, sửa cùng giá trị trong `DATABASE_URL`. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Tài khoản quản trị. |
 | `DEMO_SELLER_PASSWORD` | Mật khẩu chung của các tài khoản quán demo (ít nhất 8 ký tự). |
-| `SESSION_SECRET` | Chuỗi bí mật phiên, ít nhất 32 ký tự. |
 
 `.env` nằm ngoài git (đã có trong `.gitignore`): không commit, không gửi cho người khác.
 
@@ -67,7 +66,7 @@ Mật khẩu là giá trị bạn tự đặt ở bước 3; tài liệu này kh
 powershell -ExecutionPolicy Bypass -File scripts\windows\lam-moi-du-lieu.ps1
 ```
 
-Script xóa **toàn bộ** dữ liệu (đơn hàng, món, tài khoản quán, ảnh đã tải lên) và nạp lại bộ demo (chạy `docker compose --profile seed run --rm --build seed --demo --reset`). Script hỏi xác nhận: gõ đúng `XOA` (viết hoa) để đồng ý, nhấn Enter để hủy.
+Script xóa **toàn bộ** dữ liệu (đơn hàng, món, tài khoản quán, ảnh đã tải lên) và nạp lại bộ demo (chạy `docker compose run --rm --build seed --demo --reset`). Script hỏi xác nhận: gõ đúng `XOA` (viết hoa) để đồng ý, nhấn Enter để hủy.
 
 ## Lỗi hay gặp
 

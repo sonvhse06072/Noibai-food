@@ -1,8 +1,8 @@
+import type { Metadata } from "next";
 import { CUSTOMER_NAME_MAX, ORDER_MAX_PORTIONS } from "@/lib/order/place";
 import { LookupForm } from "./lookup-form";
 
-export const dynamic = "force-dynamic";
-export const metadata = { title: "Tra cứu đơn" };
+export const metadata: Metadata = { title: "Tra cứu đơn" };
 
 export default function TraCuuPage() {
   return (

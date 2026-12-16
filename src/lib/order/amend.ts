@@ -86,16 +86,21 @@ export type AmendErrorCode =
   | "ITEM_UNAVAILABLE"
   | "CUSTOM_NOT_INCREASABLE"
   | "RETAIL_PRICE_CHANGED"
+  | "SET_MEAL_CHANGED"
   | "SALE_MODE_RETIRED"
   | "TOO_MANY_PORTIONS"
   | "ORDER_READY"
   | "ORDER_SHIPPED"
-  | "ORDER_CANCELLED";
+  | "ORDER_CANCELLED"
+  | "SERVER_ERROR";
 
 export type AmendAction = "amend" | "cancel";
 
 /** Tăng dòng món lẻ khi quán đã đổi đơn giá món so với giá đã chụp. */
 export const RETAIL_PRICE_CHANGED_MESSAGE = "Giá món đã đổi, vui lòng đặt thêm đơn mới";
+
+/** Tăng dòng suất mẫu khi quán đã đổi giá hoặc đổi tên suất so với lúc đặt. */
+export const SET_MEAL_CHANGED_MESSAGE = "Suất đã đổi, vui lòng đặt thêm đơn mới";
 
 /** Dòng thuộc kiểu bán quán không còn dùng: chỉ giảm, bỏ, sửa ghi chú. */
 export const SALE_MODE_RETIRED_MESSAGE =
@@ -148,6 +153,8 @@ export function amendErrorMessage(
       return CUSTOM_NOT_INCREASABLE_MESSAGE;
     case "RETAIL_PRICE_CHANGED":
       return RETAIL_PRICE_CHANGED_MESSAGE;
+    case "SET_MEAL_CHANGED":
+      return SET_MEAL_CHANGED_MESSAGE;
     case "SALE_MODE_RETIRED":
       return SALE_MODE_RETIRED_MESSAGE;
     case "TOO_MANY_PORTIONS":
@@ -158,6 +165,8 @@ export function amendErrorMessage(
       return `Đơn đã giao ship, không ${verb} được.`;
     case "ORDER_CANCELLED":
       return `Đơn đã bị hủy, không ${verb} được.`;
+    case "SERVER_ERROR":
+      return `Hệ thống đang bận, chưa ${verb} được đơn. Vui lòng thử lại sau ít phút.`;
   }
 }
 
@@ -456,6 +465,8 @@ async function conditionalUpdate(
     deliveryChanged?: boolean;
     editedAt: Date;
     lastChangeSummary: string;
+    cancelledBy?: "CUSTOMER" | "SHOP";
+    statusChangedBy?: "CUSTOMER" | "SHOP";
   },
   action: AmendAction,
 ): Promise<void> {
@@ -478,7 +489,13 @@ async function cancelInTx(
   await conditionalUpdate(
     tx,
     order.id,
-    { status: OrderStatus.CANCELLED, editedAt: current, lastChangeSummary: summary },
+    {
+      status: OrderStatus.CANCELLED,
+      editedAt: current,
+      lastChangeSummary: summary,
+      cancelledBy: "CUSTOMER",
+      statusChangedBy: "CUSTOMER",
+    },
     "cancel",
   );
   await tx.notification.create({
@@ -559,11 +576,10 @@ async function assertCanAddMore(
       where: { shopId: order.shopId, deletedAt: null },
       select: { id: true, priceVnd: true },
     });
-    if (active.length > 0) {
-      const prices = new Set(active.map((t) => t.priceVnd));
-      if (customIncreased.some((i) => !prices.has(i.unitPriceVnd))) {
-        throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
-      }
+    // Không còn mức giá nào đang bật: coi như mức giá đã ẩn.
+    const prices = new Set(active.map((t) => t.priceVnd));
+    if (customIncreased.some((i) => !prices.has(i.unitPriceVnd))) {
+      throw new AmendAbort(fail("PRICE_TIER_NOT_FOUND", "amend"));
     }
   }
 
@@ -602,6 +618,25 @@ async function assertCanAddMore(
   });
   if (unavailable.length > 0) {
     throw new AmendAbort(fail("ITEM_UNAVAILABLE", "amend", unavailable));
+  }
+
+  // Suất mẫu: chỉ tăng khi giá và tên suất vẫn như lúc đặt (suất đã xóa đã bị
+  // chặn ở bước kiểm còn bán).
+  const sets = increased.filter((i) => i.setMealId && !isRetailItem(i));
+  if (sets.length > 0) {
+    const rows = await tx.setMeal.findMany({
+      where: { id: { in: [...new Set(sets.map((i) => i.setMealId!))] }, shopId: order.shopId },
+      select: { id: true, name: true, priceVnd: true },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    if (
+      sets.some((i) => {
+        const r = byId.get(i.setMealId!);
+        return !r || r.priceVnd !== i.unitPriceVnd || r.name !== i.itemName;
+      })
+    ) {
+      throw new AmendAbort(fail("SET_MEAL_CHANGED", "amend"));
+    }
   }
 
   // Món lẻ: chỉ tăng theo đúng giá đã chụp. Quán đổi (hoặc bỏ) đơn giá thì khách

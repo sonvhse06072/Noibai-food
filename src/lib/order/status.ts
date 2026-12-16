@@ -2,6 +2,7 @@ import { OrderStatus, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { AuthError, requireSeller, type GuardDeps } from "@/lib/auth/guards";
 import type { SessionDb } from "@/lib/auth/session";
+import { publishShopEvent } from "./events";
 
 /**
  * Quán chuyển trạng thái đơn đúng một bước: NEW → COOKING → READY → SHIPPED.
@@ -113,7 +114,7 @@ export async function advanceOrderStatus(
   const { shopId, orderId } = raw as { shopId: string; orderId: string };
   const seenStatus = raw.seenStatus as OrderStatus;
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx): Promise<AdvanceStatusResult> => {
     const order = await tx.order.findFirst({
       where: { id: orderId, shopId },
       select: { id: true, status: true },
@@ -137,6 +138,9 @@ export async function advanceOrderStatus(
     if (count !== 1) return fail("STATUS_MISMATCH");
     return { ok: true as const, orderId, from: order.status, status: next };
   });
+  // Đã commit: báo cho các máy khác của cùng quán đang mở trang Đơn (SSE).
+  if (result.ok) publishShopEvent(shopId, "ORDER_STATUS", orderId);
+  return result;
 }
 
 export type AdvanceActionDeps = Omit<GuardDeps, "db" | "now"> & {

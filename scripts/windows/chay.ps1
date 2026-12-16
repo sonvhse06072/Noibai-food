@@ -64,7 +64,7 @@ if ($script:NativeExit -ne 0) {
 }
 if ((($count | Out-String).Trim()) -eq '0') {
     Write-Host 'Cơ sở dữ liệu còn trống, đang nạp dữ liệu demo...'
-    Invoke-Docker compose --profile seed run --rm seed --demo
+    Invoke-Docker compose run --rm seed --demo
 } else {
     Write-Host 'Đã có dữ liệu, bỏ qua bước nạp demo.'
 }

@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import { getMealWindows } from "@/lib/admin/meal-windows";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { MealWindowForm } from "./meal-window-form";
 
 export const metadata: Metadata = {
-  title: `Khung giờ - ${APP_NAME}`,
+  title: "Khung giờ",
 };
 
 export const dynamic = "force-dynamic";

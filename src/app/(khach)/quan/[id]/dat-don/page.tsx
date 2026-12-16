@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { APP_NAME } from "@/lib/app-info";
 import { listActiveDeliveryPoints } from "@/lib/delivery-points";
 import { getKhachShopMenu } from "@/lib/khach/menu";
 import { OrderForm } from "./order-form";
@@ -10,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ id: string }> };
 
-export const metadata: Metadata = { title: `Đặt đơn - ${APP_NAME}` };
+export const metadata: Metadata = { title: "Đặt đơn" };
 
 export default async function KhachOrderPage({ params }: Params) {
   const { id } = await params;

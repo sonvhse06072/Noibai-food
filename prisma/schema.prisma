@@ -25,6 +25,12 @@ enum OrderStatus {
   CANCELLED
 }
 
+/// Ai hủy đơn / ai đổi trạng thái gần nhất.
+enum OrderActor {
+  CUSTOMER
+  SHOP
+}
+
 /// ITEM = "Món lẻ", COMBO = "Suất/combo".
 enum SaleMode {
   ITEM
@@ -95,9 +101,9 @@ model Session {
 }
 
 model Dish {
-  id           String   @id @default(cuid())
+  id           String         @id @default(cuid())
   shopId       String
-  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shop         Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
   name         String
   description  String?
   imageUrl     String?
@@ -105,14 +111,14 @@ model Dish {
   priceVnd     Int?
   /// Đơn giá món lẻ (VND, bội số 1.000). Bắt buộc khi quán bán kiểu ITEM.
   unitPriceVnd Int?
-  isAvailable  Boolean  @default(true)
-  isHidden     Boolean  @default(false)
-  sortOrder    Int      @default(0)
+  isAvailable  Boolean        @default(true)
+  isHidden     Boolean        @default(false)
+  sortOrder    Int            @default(0)
   /// Nhóm món của quán (để giới hạn theo mức giá); null = "Không tính".
   groupId      String?
   group        ShopDishGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
 
   setMealItems SetMealItem[]
   orderItems   OrderItem[]
@@ -198,30 +204,44 @@ model ShopMeal {
 }
 
 model Order {
-  id                String        @id @default(cuid())
-  code              String        @unique
-  shopId            String
-  shop              Shop          @relation(fields: [shopId], references: [id], onDelete: Restrict)
-  shopMealId        String
-  shopMeal          ShopMeal      @relation(fields: [shopMealId], references: [id], onDelete: Restrict)
-  deliveryPointId   String
-  deliveryPoint     DeliveryPoint @relation(fields: [deliveryPointId], references: [id], onDelete: Restrict)
-  status            OrderStatus   @default(NEW)
-  phoneNormalized   String
-  customerNote      String?
-  totalVnd          Int
+  id                  String        @id @default(cuid())
+  code                String        @unique
+  shopId              String
+  shop                Shop          @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  shopMealId          String
+  shopMeal            ShopMeal      @relation(fields: [shopMealId], references: [id], onDelete: Restrict)
+  deliveryPointId     String
+  deliveryPoint       DeliveryPoint @relation(fields: [deliveryPointId], references: [id], onDelete: Restrict)
+  status              OrderStatus   @default(NEW)
+  phoneNormalized     String
+  customerNote        String?
+  totalVnd            Int
   /// Set when a merged order moved to the delivery point of a later placement.
-  deliveryChanged   Boolean       @default(false)
+  deliveryChanged     Boolean       @default(false)
   /// Set when the customer last amended or cancelled the order.
-  editedAt          DateTime?
+  editedAt            DateTime?
   /// Vietnamese summary of the customer's last amend/cancel, shown to the shop.
-  lastChangeSummary String?
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  lastChangeSummary   String?
+  /// Khóa chống đặt trùng do client gửi (UUID mỗi lần bấm "Đặt đơn"). Lần gộp
+  /// ghi đè khóa của lần gộp mới nhất. null với đơn đặt trước khi có cột này.
+  clientRequestId     String?
+  /// true khi lần đặt mang `clientRequestId` được gộp vào đơn có sẵn (để trả lại đúng kết quả).
+  clientRequestMerged Boolean       @default(false)
+  /// Ai hủy đơn (null khi đơn chưa hủy hoặc hủy trước khi có cột này).
+  cancelledBy         OrderActor?
+  /// Lý do hủy (tối đa 100 ký tự, kiểm ở tầng ứng dụng).
+  cancelReason        String?
+  /// Dữ liệu hoàn tác: trạng thái trước lần đổi gần nhất, thời điểm và người đổi.
+  prevStatus          OrderStatus?
+  statusChangedAt     DateTime?
+  statusChangedBy     OrderActor?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
 
   items         OrderItem[]
   notifications Notification[]
 
+  @@unique([shopMealId, phoneNormalized, clientRequestId])
   @@index([shopId, status])
   @@index([shopId, createdAt])
   @@index([shopMealId])

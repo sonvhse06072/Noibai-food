@@ -159,7 +159,7 @@ export function ShopForm({
           className={inputClass}
         />
         <p className="mt-1 text-xs text-stone-500">
-          Có thể để trống. Hỗ trợ liên kết http://, https:// hoặc đường dẫn bắt đầu bằng /.
+          Có thể để trống. Hỗ trợ liên kết https:// hoặc đường dẫn bắt đầu bằng /uploads/.
         </p>
         {state.fieldErrors.imageUrl ? (
           <p className="mt-1 text-sm text-red-700">

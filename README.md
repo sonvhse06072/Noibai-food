@@ -4,7 +4,7 @@
 
 ## Yêu cầu môi trường
 
-- Node.js >= 20 và npm (nếu chạy local trực tiếp).
+- Node.js 22 (bản ghi trong `.nvmrc`; `package.json` khai báo `engines`) và npm, nếu chạy local trực tiếp. Image Docker dùng `node:22.24-alpine`.
 - Docker và Docker Compose (nếu chạy bằng container).
 
 ## Chạy local
@@ -48,8 +48,9 @@
    ```bash
    docker compose up --build
    ```
-   Service `migrate` sẽ tự động chạy `npx prisma migrate deploy` sau khi `postgres` sẵn sàng rồi mới khởi động `app`. Tài khoản quản trị (`ADMIN`) không tự seed; nếu cần vẫn chạy seed tay như mục **Chạy local** (`npx prisma db seed` hoặc `npx prisma db seed -- --demo`).
+   Service `migrate` sẽ tự động chạy `npx prisma migrate deploy` sau khi `postgres` sẵn sàng rồi mới khởi động `app`. Tài khoản quản trị (`ADMIN`) không tự seed; tạo admin đầu tiên bằng `docker compose run --rm seed` (chỉ có tài khoản admin, không có quán mẫu). Muốn thêm dữ liệu mẫu, ghi rõ `docker compose run --rm seed --demo`. `POSTGRES_PASSWORD` là bắt buộc (compose báo lỗi nếu thiếu). Seed từ chối mật khẩu mẫu hoặc ngắn hơn 12 ký tự khi chạy thật (`NODE_ENV=production`, `TRUSTED_PROXY_HOPS` ≥ 1, hoặc `APP_BASE_URL` không phải localhost/127.0.0.1); trên localhost chỉ cảnh báo.
    Ứng dụng khởi động tại cổng `3000`: mở `http://localhost:3000`.
+   Service `app` có `healthcheck` gọi `GET /api/health` (công khai, không cần đăng nhập): trả `200 {"status":"ok"}` khi cơ sở dữ liệu trả lời `SELECT 1`, `503 {"status":"unavailable"}` khi không. Xem bằng `docker compose ps`. Log của `app` và `postgres` xoay vòng tối đa 3 file × 10 MB.
 3. Dừng các container khi không dùng nữa:
    ```bash
    docker compose down
@@ -60,6 +61,18 @@
 - `TRUSTED_PROXY_HOPS`: số lớp reverse proxy tin cậy đứng trước ứng dụng (mặc định `0`).
   - `0` (mặc định khi chạy trực tiếp/local): bỏ qua hoàn toàn `X-Forwarded-For` và `X-Real-IP`, dùng một khóa cố định (`direct`) cho giới hạn lượt theo IP để tránh bị giả mạo header.
   - `1` (môi trường production đứng sau 1 reverse proxy như Nginx/Caddy): lấy phần tử ở vị trí thứ `1` tính từ bên phải của `X-Forwarded-For` (địa chỉ mà proxy tin cậy cuối cùng nhận được). Nếu đi qua `N` proxy tin cậy, đặt `TRUSTED_PROXY_HOPS=N`.
+
+#### Cổng 3000 và HSTS
+
+- Khi `TRUSTED_PROXY_HOPS ≥ 1`, **không mở cổng 3000 ra ngoài** (không đặt `APP_BIND=0.0.0.0` và không mở cổng trên tường lửa). Compose mặc định chỉ publish `127.0.0.1:3000`. Nếu người ngoài gọi thẳng vào cổng 3000, họ tự đặt được `X-Forwarded-For` để lách giới hạn lượt.
+- Khi chạy production với `NODE_ENV=production` mà `TRUSTED_PROXY_HOPS=0`, ứng dụng ghi cảnh báo lúc khởi động (mọi khách dùng chung một hạn mức).
+- HSTS đặt ở Caddy, không đặt trong ứng dụng. Ví dụ `Caddyfile`:
+  ```
+  example.com {
+      header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+      reverse_proxy 127.0.0.1:3000
+  }
+  ```
 
 ## Sao lưu và khôi phục
 

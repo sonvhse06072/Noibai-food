@@ -58,3 +58,21 @@ export function clientIp(
 
   return entries[entries.length - hops];
 }
+
+/**
+ * Vietnamese startup warning when running in production without a trusted
+ * proxy hop configured; returns null when no warning is needed.
+ */
+export function trustedProxyWarning(
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+  rawHops: string | undefined = process.env.TRUSTED_PROXY_HOPS,
+): string | null {
+  if (nodeEnv !== "production") return null;
+  if (parseTrustedProxyHops(rawHops) > 0) return null;
+  return "[cảnh báo] TRUSTED_PROXY_HOPS đang là 0 trong môi trường production: mọi khách dùng chung một hạn mức giới hạn lượt. Nếu ứng dụng đứng sau reverse proxy (Caddy/Nginx), hãy đặt TRUSTED_PROXY_HOPS bằng số proxy tin cậy.";
+}
+
+export function warnIfTrustedProxyMissing(): void {
+  const message = trustedProxyWarning();
+  if (message) console.warn(message);
+}

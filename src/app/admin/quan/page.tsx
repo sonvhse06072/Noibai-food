@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getShopCategoryNames } from "@/lib/admin/categories";
+import { getAdminFlashError } from "@/lib/admin/flash";
 import { listShops } from "@/lib/admin/shops";
-import { APP_NAME } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { toggleShopLockAction } from "./actions";
 
 export const metadata: Metadata = {
-  title: `Quản lý quán - ${APP_NAME}`,
+  title: "Quản lý quán",
 };
 
 export const dynamic = "force-dynamic";
@@ -19,10 +19,7 @@ export default async function AdminShopsPage({
 }) {
   await requireRolePage("ADMIN");
   const resolvedParams = searchParams ? await searchParams : {};
-  const rawError = Array.isArray(resolvedParams.loi)
-    ? resolvedParams.loi[0]
-    : resolvedParams.loi;
-  const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
+  const errorMessage = getAdminFlashError("quan", resolvedParams.loi);
   const shops = await listShops();
   const categoriesByShop = await getShopCategoryNames(shops.map((shop) => shop.id));
 
@@ -79,6 +76,10 @@ export default async function AdminShopsPage({
                     <img
                       src={shop.imageUrl}
                       alt={shop.name}
+                      width={56}
+                      height={56}
+                      loading="lazy"
+                      decoding="async"
                       className="h-14 w-14 shrink-0 rounded-xl border border-stone-200 object-cover"
                     />
                   ) : (

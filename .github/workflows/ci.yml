@@ -29,7 +29,6 @@ jobs:
       DATABASE_URL: postgresql://noibai:ci_test_password@localhost:5432/noibai_food?schema=public
       ADMIN_USERNAME: admin
       ADMIN_PASSWORD: ci_test_admin_password
-      SESSION_SECRET: ci_test_session_secret_at_least_32_characters
       SESSION_COOKIE_NAME: noibai_session
       SESSION_MAX_AGE: "604800"
 
@@ -54,6 +53,16 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Install PostgreSQL 16 client (pg_dump/pg_restore khớp server)
+        run: |
+          sudo apt-get update
+          if ! apt-cache policy postgresql-client-16 | grep -q 'Candidate: [0-9]'; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          sudo apt-get install -y postgresql-client-16
+          /usr/lib/postgresql/16/bin/pg_dump --version
 
       - name: Unit tests
         run: npm test

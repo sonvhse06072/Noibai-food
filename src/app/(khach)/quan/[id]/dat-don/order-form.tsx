@@ -10,20 +10,40 @@ import {
   emptyCart,
   lineKey,
   lineTotalVnd,
+  removedLineMessage,
+  type CartLineCheck,
   type CartSaleMode,
 } from "@/lib/khach/cart";
 import {
   cartToOrderLines,
   PLACE_ORDER_GENERIC_ERROR,
-  SUGGEST_MIN_DIGITS,
   type PlaceOrderActionResult,
 } from "@/lib/khach/order";
-import type { PhoneSuggestion } from "@/lib/order/phone-suggest";
-import { normalizePhone, validatePhone } from "@/lib/phone";
+import {
+  forgetPhone,
+  loadPhoneHistory,
+  matchSavedPhones,
+  rememberPhone,
+  type SavedPhone,
+} from "@/lib/order/phone-history";
+import { validatePhone } from "@/lib/phone";
 import { formatPriceVnd, formatRetailLine } from "@/lib/quan/format";
-import { placeOrderAction, suggestPhonesAction } from "../../../dat-don/actions";
+import { checkCartPricesAction, placeOrderAction } from "../../../dat-don/actions";
 import { CartClearedNotice } from "../cart-panel";
 import { useCart } from "../use-cart";
+
+/**
+ * UUID v4 cho khóa chống đặt trùng. `crypto.randomUUID` chỉ có trong secure
+ * context (HTTPS/localhost); ngoài đó tạo từ `crypto.getRandomValues`.
+ */
+function newClientRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 export interface OrderDeliveryPoint {
   id: string;
@@ -32,7 +52,6 @@ export interface OrderDeliveryPoint {
 }
 
 const NAME_MAX = 60;
-const SUGGEST_DELAY_MS = 250;
 
 const input =
   "block min-h-[44px] w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900";
@@ -64,79 +83,52 @@ export function OrderForm({
   const [name, setName] = useState("");
   const [pointId, setPointId] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [suggestions, setSuggestions] = useState<PhoneSuggestion[]>([]);
-  const [suggestNote, setSuggestNote] = useState<string | null>(null);
+  /** Số đã đặt trên máy này (localStorage); đọc sau khi mount để khớp HTML của server. */
+  const [savedPhones, setSavedPhones] = useState<SavedPhone[]>([]);
+  /** Ẩn gợi ý sau khi chọn số hoặc bấm "Tiếp tục"; gõ lại thì hiện. */
+  const [suggestHidden, setSuggestHidden] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  /** Kết quả tính lại giá theo DB ở lần bấm "Tiếp tục" gần nhất. */
+  const [priceChecks, setPriceChecks] = useState<CartLineCheck[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const requestSeq = useRef(0);
+  /** Khóa của lần bấm "Đặt đơn" chưa thành công, kèm dữ liệu đã gửi (để thử lại giữ khóa). */
+  const pendingRequest = useRef<{ id: string; fingerprint: string } | null>(null);
 
-  useEffect(
-    () => () => {
-      if (timer.current) {
-        clearTimeout(timer.current);
-        timer.current = null;
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    setSavedPhones(loadPhoneHistory());
+  }, []);
 
   const portions = cartPortions(cart);
   const total = cartTotalVnd(cart);
   const point = deliveryPoints.find((p) => p.id === pointId) ?? null;
 
+  const suggestions = suggestHidden ? [] : matchSavedPhones(savedPhones, phone);
+
   function onPhoneChange(value: string) {
     setPhone(value);
+    setSuggestHidden(false);
     setErrors((e) => ({ ...e, phone: undefined }));
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const seq = ++requestSeq.current;
-    const normalized = normalizePhone(value);
-    if (!/^\d+$/.test(normalized) || normalized.length < SUGGEST_MIN_DIGITS) {
-      setSuggestions([]);
-      setSuggestNote(null);
-      return;
-    }
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      suggestPhonesAction(normalized)
-        .then((res) => {
-          if (seq !== requestSeq.current) return;
-          if (res.ok) {
-            setSuggestions(res.suggestions);
-            setSuggestNote(null);
-          } else {
-            setSuggestions([]);
-            setSuggestNote(res.message);
-          }
-        })
-        .catch(() => {
-          if (seq === requestSeq.current) setSuggestions([]);
-        });
-    }, SUGGEST_DELAY_MS);
   }
 
-  function pickSuggestion(s: PhoneSuggestion) {
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    requestSeq.current++;
+  function pickSuggestion(s: SavedPhone) {
     setPhone(s.phone);
-    setSuggestions([]);
-    setSuggestNote(null);
+    setSuggestHidden(true);
     setErrors((e) => ({ ...e, phone: undefined }));
-    if (s.lastDeliveryPointId && deliveryPoints.some((p) => p.id === s.lastDeliveryPointId)) {
-      setPointId(s.lastDeliveryPointId);
+    if (s.deliveryPointId && deliveryPoints.some((p) => p.id === s.deliveryPointId)) {
+      setPointId(s.deliveryPointId);
       setErrors((e) => ({ ...e, point: undefined }));
     }
   }
 
-  function goConfirm(event: React.FormEvent) {
+  function removeSuggestion(s: SavedPhone) {
+    setSavedPhones(forgetPhone(s.phone));
+  }
+
+  async function goConfirm(event: React.FormEvent) {
     event.preventDefault();
     const next: FieldErrors = {};
     const p = validatePhone(phone);
@@ -148,17 +140,31 @@ export function OrderForm({
     if (!point) next.point = "Vui lòng chọn điểm giao.";
     setErrors(next);
     if (Object.keys(next).length > 0) return;
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    requestSeq.current++;
     if (p.ok) setPhone(p.phone);
     setName(cleanName);
-    setSuggestions([]);
-    setSuggestNote(null);
+    setSuggestHidden(true);
     setFailure(null);
-    setStep("confirm");
+    setCheckError(null);
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setChecking(true);
+    try {
+      // Màn xác nhận hiện giá server tính theo DB; dòng đổi giá được cập nhật vào
+      // giỏ, dòng hết/ẩn/mất giá bị bỏ. Server vẫn tính lại giá khi đặt đơn.
+      const result = await checkCartPricesAction(shopId, cart);
+      if (!result.ok) {
+        setCheckError(result.message);
+        return;
+      }
+      if (result.changed) update(() => result.cart);
+      setPriceChecks(result.lines);
+      if (result.cart.lines.length > 0) setStep("confirm");
+    } catch {
+      setCheckError("Chưa kiểm được giá mới nhất. Vui lòng thử lại.");
+    } finally {
+      inFlight.current = false;
+      setChecking(false);
+    }
   }
 
   async function submit() {
@@ -166,15 +172,25 @@ export function OrderForm({
     inFlight.current = true;
     setSubmitting(true);
     setFailure(null);
+    const payload = {
+      shopId,
+      customerName: name,
+      phone,
+      deliveryPointId: pointId,
+      lines: cartToOrderLines(cart),
+    };
+    // Mỗi lần bấm "Đặt đơn" một khóa mới; bấm lại (thử lại) với cùng thông tin và
+    // giỏ thì giữ khóa cũ, để server trả đơn đã nhận thay vì đặt thêm.
+    const fingerprint = JSON.stringify(payload);
+    if (!pendingRequest.current || pendingRequest.current.fingerprint !== fingerprint) {
+      pendingRequest.current = { id: newClientRequestId(), fingerprint };
+    }
     try {
-      const result = await placeOrderAction({
-        shopId,
-        customerName: name,
-        phone,
-        deliveryPointId: pointId,
-        lines: cartToOrderLines(cart),
-      });
+      const result = await placeOrderAction({ ...payload, clientRequestId: pendingRequest.current.id });
       if (result.ok) {
+        pendingRequest.current = null;
+        // Nhớ số và điểm giao trên máy này để lần sau gợi ý (không gửi đi đâu).
+        setSavedPhones(rememberPhone(payload.phone, payload.deliveryPointId));
         // Chỉ xóa giỏ khi server đã nhận đơn.
         update(() => emptyCart());
         setDone(result);
@@ -227,10 +243,43 @@ export function OrderForm({
     );
   }
 
+  const priceChanged = new Map(
+    priceChecks.flatMap((c) => (c.status === "PRICE_CHANGED" ? [[c.key, c] as const] : [])),
+  );
+  const removed = priceChecks.filter((c) => c.status === "REMOVED");
+  const removedNotice =
+    removed.length > 0 ? (
+      <div
+        role="alert"
+        data-testid="order-removed"
+        className="min-w-0 space-y-1 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-800"
+      >
+        <p className="font-semibold">Đã bỏ khỏi giỏ vì không đặt được:</p>
+        <ul className="list-disc pl-5">
+          {removed.map((c) => (
+            <li key={c.key} className="break-words">
+              {c.name}: {removedLineMessage(c.reason)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+  const priceNotice =
+    priceChanged.size > 0 ? (
+      <p
+        role="status"
+        data-testid="order-price-updated"
+        className="rounded-xl border border-amber-400 bg-amber-100 p-3 text-sm font-semibold text-amber-900"
+      >
+        Giá đã cập nhật theo giá mới của quán. Vui lòng xem lại tổng tiền.
+      </p>
+    ) : null;
+
   if (cart.lines.length === 0) {
     return (
       <section data-testid="order-empty" className="space-y-3">
         {cleared ? <CartClearedNotice /> : null}
+        {removedNotice}
         <p className="text-base text-stone-700">
           Giỏ đang trống. Hãy chọn {unit} trước khi đặt đơn.
         </p>
@@ -277,6 +326,15 @@ export function OrderForm({
                   {cartLineName(line)} × {line.quantity}
                 </>
               )}
+              {priceChanged.has(lineKey(line)) ? (
+                <span data-testid="order-line-price-updated" className="block text-xs font-semibold text-amber-800">
+                  Giá đã cập nhật (trước:{" "}
+                  <span className="whitespace-nowrap">
+                    {formatPriceVnd(priceChanged.get(lineKey(line))!.oldUnitPriceVnd)}
+                  </span>
+                  )
+                </span>
+              ) : null}
               {line.note ? (
                 <span data-testid="order-line-note" className="block text-xs text-stone-600">
                   Ghi chú: {line.note}
@@ -305,6 +363,8 @@ export function OrderForm({
       <div className="space-y-4" data-testid="order-confirm">
         {closedNotice}
         <h2 className="text-lg font-bold text-stone-900">Xác nhận đơn</h2>
+        {removedNotice}
+        {priceNotice}
         {summary}
         <dl className="min-w-0 space-y-1 rounded-2xl border border-stone-200 bg-white p-3 text-sm">
           <div className="flex min-w-0 gap-2">
@@ -390,25 +450,37 @@ export function OrderForm({
             {errors.phone}
           </p>
         ) : null}
-        {suggestNote ? <p className="text-sm text-stone-600">{suggestNote}</p> : null}
         {suggestions.length > 0 ? (
-          <ul aria-label="Số đã đặt trước đây" data-testid="phone-suggestions" className="space-y-1">
-            {suggestions.map((s) => (
-              <li key={s.phone}>
-                <button
-                  type="button"
-                  onClick={() => pickSuggestion(s)}
-                  className="flex min-h-[44px] w-full min-w-0 flex-col items-start justify-center rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-left hover:bg-amber-100"
-                >
-                  <span className="font-mono text-base font-semibold text-stone-900">{s.phone}</span>
-                  {s.lastDeliveryPointName ? (
-                    <span className="min-w-0 break-words text-xs text-stone-600">
-                      Giao lần trước: {s.lastDeliveryPointName}
-                    </span>
-                  ) : null}
-                </button>
-              </li>
-            ))}
+          <ul aria-label="Số đã đặt trên máy này" data-testid="phone-suggestions" className="space-y-1">
+            {suggestions.map((s) => {
+              const lastPoint = s.deliveryPointId
+                ? (deliveryPoints.find((p) => p.id === s.deliveryPointId) ?? null)
+                : null;
+              return (
+                <li key={s.phone} className="flex min-w-0 items-stretch gap-2">
+                  <button
+                    type="button"
+                    onClick={() => pickSuggestion(s)}
+                    className="flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-left hover:bg-amber-100"
+                  >
+                    <span className="font-mono text-base font-semibold text-stone-900">{s.phone}</span>
+                    {lastPoint ? (
+                      <span className="min-w-0 break-words text-xs text-stone-600">
+                        Giao lần trước: {lastPoint.name}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeSuggestion(s)}
+                    aria-label={`Xóa ${s.phone}`}
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-white px-3 text-sm font-semibold text-stone-800 hover:bg-stone-100"
+                  >
+                    Xóa
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         ) : null}
       </div>
@@ -473,8 +545,13 @@ export function OrderForm({
         ) : null}
       </div>
 
-      <button type="submit" className={primaryBtn} disabled={!isAcceptingOrders}>
-        Tiếp tục
+      {checkError ? (
+        <p role="alert" data-testid="order-check-error" className="text-sm text-red-700">
+          {checkError}
+        </p>
+      ) : null}
+      <button type="submit" className={primaryBtn} disabled={!isAcceptingOrders || checking}>
+        {checking ? "Đang kiểm giá…" : "Tiếp tục"}
       </button>
     </form>
   );

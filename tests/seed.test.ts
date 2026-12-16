@@ -419,6 +419,66 @@ const DEMO_ENV = {
 // 2026-12-14 10:30 in Asia/Ho_Chi_Minh → inside the demo lunch window.
 const VN_MORNING = new Date("2026-12-14T03:30:00.000Z");
 
+describe("seed password guard", () => {
+  const SAMPLE = {
+    ADMIN_USERNAME: "admin",
+    ADMIN_PASSWORD: "change-me-admin-password",
+    DEMO_SELLER_PASSWORD: "change-me-demo-seller-password",
+  };
+  const REAL_SIGNS: Record<string, Record<string, string>> = {
+    NODE_ENV: { NODE_ENV: "production" },
+    TRUSTED_PROXY_HOPS: { TRUSTED_PROXY_HOPS: "1" },
+    APP_BASE_URL: { APP_BASE_URL: "https://vi-du.vn" },
+  };
+
+  for (const [sign, extra] of Object.entries(REAL_SIGNS)) {
+    it(`rejects sample or short passwords when ${sign} marks a real run`, () => {
+      expect(() => readAdminCredentials({ ...SAMPLE, ...extra })).toThrow(SeedConfigError);
+      expect(() => readDemoSellerPassword({ ...SAMPLE, ...extra })).toThrow(SeedConfigError);
+      expect(() =>
+        readAdminCredentials({ ...SAMPLE, ...extra, ADMIN_PASSWORD: "Short#123" }),
+      ).toThrow(/12/);
+      expect(
+        readAdminCredentials({ ...SAMPLE, ...extra, ADMIN_PASSWORD: "Str0ng#Secret-2026" })
+          .password,
+      ).toBe("Str0ng#Secret-2026");
+      expect(
+        readDemoSellerPassword({ ...SAMPLE, ...extra, DEMO_SELLER_PASSWORD: "Str0ng#Seller-2026" }),
+      ).toBe("Str0ng#Seller-2026");
+    });
+  }
+
+  for (const url of ["http://localhost:3000", "http://127.0.0.1:3000"]) {
+    it(`only warns for sample passwords with APP_BASE_URL=${url}`, () => {
+      const warns: string[] = [];
+      const env = { ...SAMPLE, APP_BASE_URL: url, TRUSTED_PROXY_HOPS: "0" };
+      expect(readAdminCredentials(env, (m) => warns.push(m)).password).toBe(SAMPLE.ADMIN_PASSWORD);
+      expect(readDemoSellerPassword(env, (m) => warns.push(m))).toBe(SAMPLE.DEMO_SELLER_PASSWORD);
+      expect(warns).toHaveLength(2);
+    });
+  }
+
+  it("only warns in dev with no signs set", () => {
+    const warns: string[] = [];
+    readAdminCredentials(SAMPLE, (m) => warns.push(m));
+    expect(warns).toHaveLength(1);
+  });
+
+  it("docker-compose requires POSTGRES_PASSWORD with no sample default", async () => {
+    const { readFileSync } = await import("node:fs");
+    const compose = readFileSync("docker-compose.yml", "utf8");
+    expect(compose).toContain("POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?");
+    expect(compose).not.toContain("change-me");
+    // A ": " inside an unquoted value makes YAML fail ("mapping values are not allowed").
+    const messages = [...compose.matchAll(/\$\{POSTGRES_PASSWORD:\?([^}]*)\}/g)];
+    expect(messages).toHaveLength(4);
+    for (const [, message] of messages) {
+      expect(message).toContain("Thiếu POSTGRES_PASSWORD");
+      expect(message).not.toMatch(/:\s|\s#/);
+    }
+  });
+});
+
 describe("prisma/seed", () => {
   it("parses --demo flag", () => {
     expect(parseSeedArgs([])).toEqual({ demo: false, reset: false });
@@ -642,6 +702,29 @@ describe("prisma/seed", () => {
     expect(accounts).toHaveLength(0);
     expect(shops).toHaveLength(0);
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("without --demo creates only the admin: no shop, dish, set meal or meal", async () => {
+    const fake = createFakeDemoDb();
+    const dir = await mkdtemp(path.join(tmpdir(), "seed-nodemo-"));
+    const result = await seedDatabase({
+      env: { ADMIN_USERNAME: "sysadmin", ADMIN_PASSWORD: "Another$ecret99" },
+      db: fake.db,
+      uploadDir: dir,
+      log: () => {},
+      warn: () => {},
+    });
+    expect(result.demoSeeded).toBe(false);
+    expect(fake.accounts).toHaveLength(1);
+    expect(fake.accounts[0].role).toBe(Role.ADMIN);
+    expect(fake.shops).toHaveLength(0);
+    expect(result.deliveryPointsCount).toBe(0);
+    expect(result.mealWindowsCount).toBe(0);
+    expect(await readdir(dir)).toEqual([]);
+    for (const [key, value] of Object.entries(fake)) {
+      if (key === "db" || key === "accounts") continue;
+      if (Array.isArray(value)) expect(value, key).toHaveLength(0);
+    }
   });
 
   it("refuses --reset without --demo", async () => {
@@ -1080,7 +1163,8 @@ describe("prisma/seed", () => {
 
     expect(dockerfile).toMatch(/^FROM deps AS seed$/m);
     expect(dockerfile).toContain('ENTRYPOINT ["node_modules/.bin/tsx", "prisma/seed.ts"]');
-    expect(dockerfile).toContain('CMD ["--demo"]');
+    // No default CMD: `docker compose run --rm seed` must only create the admin.
+    expect(dockerfile).not.toMatch(/^CMD .*--demo/m);
 
     expect(envExample).toMatch(/^DEMO_SELLER_PASSWORD="change-me-[^"]+"$/m);
 

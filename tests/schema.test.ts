@@ -295,3 +295,50 @@ describe("Dish.unitPriceVnd", () => {
     expect(statements).not.toMatch(/UPDATE|DROP/i);
   });
 });
+
+describe("Order.clientRequestId", () => {
+  it("is an optional column, unique per (shopMeal, phone, key), added by an add-only migration", () => {
+    const f = getField("Order", "clientRequestId");
+    expect(f.type).toBe("String");
+    expect(f.isRequired).toBe(false);
+    const merged = getField("Order", "clientRequestMerged");
+    expect(merged.type).toBe("Boolean");
+    expect(merged.default).toBe(false);
+    const order = dmmfModels.get("Order")!;
+    expect(order.uniqueFields).toContainEqual(["shopMealId", "phoneNormalized", "clientRequestId"]);
+
+    const dirs = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((e) => /^\d{14}_order_client_request_id$/.test(e));
+    expect(dirs).toHaveLength(1);
+    // Chạy sau mọi migration đã có.
+    expect(dirs[0] > "20261219100000").toBe(true);
+    const all = fs.readdirSync(MIGRATIONS_DIR).filter((e) => /^\d{14}_/.test(e)).sort();
+    expect(all).toContain(dirs[0]);
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dirs[0], "migration.sql"), "utf8");
+    expect(sql).toMatch(/ALTER TABLE "Order" ADD COLUMN\s+"clientRequestId" TEXT/);
+    expect(sql).toMatch(/ADD COLUMN\s+"clientRequestMerged" BOOLEAN NOT NULL DEFAULT false/);
+    expect(sql).toMatch(
+      /CREATE UNIQUE INDEX "[^"]+" ON "Order"\("shopMealId", "phoneNormalized", "clientRequestId"\)/,
+    );
+    const statements = sql.replace(/--.*$/gm, "");
+    expect(statements).not.toMatch(/UPDATE|DROP|DELETE/i);
+  });
+});
+
+describe("Order cancel/undo columns", () => {
+  it("are nullable and added by an add-only migration", () => {
+    for (const n of ["cancelledBy", "cancelReason", "prevStatus", "statusChangedAt", "statusChangedBy"]) {
+      expect(getField("Order", n).isRequired).toBe(false);
+    }
+    expect(getField("Order", "cancelledBy").type).toBe("OrderActor");
+    expect(getField("Order", "statusChangedBy").type).toBe("OrderActor");
+    expect(getField("Order", "prevStatus").type).toBe("OrderStatus");
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, "20261221090000_order_cancel_undo", "migration.sql"),
+      "utf8",
+    );
+    expect(sql).toMatch(/CREATE TYPE "OrderActor" AS ENUM \('CUSTOMER', 'SHOP'\)/);
+    expect(sql.replace(/--.*$/gm, "")).not.toMatch(/UPDATE|DROP|DELETE/i);
+  });
+});

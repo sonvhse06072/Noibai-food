@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { PrismaClient, Role } from "@prisma/client";
 import { expect, test, type Page } from "@playwright/test";
 import { hashPassword } from "../src/lib/auth/password";
+import { loginAttemptWhereForUser } from "../src/lib/auth/ratelimit";
 
 const PASSWORD = "mat-khau-thu-nghiem-1";
 
@@ -107,7 +108,9 @@ test.describe("đăng nhập (cần database)", () => {
     if (!prisma) return;
     await prisma.account.deleteMany({ where: { id: { in: createdAccounts } } });
     await prisma.shop.deleteMany({ where: { id: { in: createdShops } } });
-    await prisma.loginAttempt.deleteMany({ where: { identifier: { in: createdUsernames } } });
+    for (const username of createdUsernames) {
+      await prisma.loginAttempt.deleteMany({ where: loginAttemptWhereForUser(username) });
+    }
     await prisma.$disconnect();
   });
 

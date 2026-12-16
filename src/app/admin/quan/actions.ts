@@ -9,6 +9,7 @@ import {
   type ShopFieldErrors,
   type ShopInput,
 } from "@/lib/admin/shops";
+import { adminErrorPath } from "@/lib/admin/flash";
 import { requireRolePage } from "@/lib/auth/page-guard";
 
 export interface ShopFormValues {
@@ -119,7 +120,7 @@ export async function toggleShopLockAction(formData: FormData): Promise<void> {
   const nextLocked = readString(formData, "nextLocked") === "true";
 
   if (!shopId) {
-    redirect(`/admin/quan?loi=${encodeURIComponent("Không tìm thấy quán.")}`);
+    redirect(adminErrorPath("quan", "khong-tim-thay"));
   }
 
   const result = await setShopLocked(shopId, nextLocked);
@@ -127,7 +128,8 @@ export async function toggleShopLockAction(formData: FormData): Promise<void> {
   revalidatePath(`/admin/quan/${shopId}/sua`);
 
   if (!result.ok) {
-    redirect(`/admin/quan?loi=${encodeURIComponent(result.message)}`);
+    // Lỗi duy nhất của setShopLocked là không tìm thấy quán.
+    redirect(adminErrorPath("quan", "khong-tim-thay"));
   }
 
   redirect("/admin/quan");

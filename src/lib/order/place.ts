@@ -14,6 +14,11 @@ import { vnServiceDate } from "@/lib/quan/shop-meal";
 import { getCurrentMeal, type MealType } from "@/lib/time";
 import { publishShopEvent } from "./events";
 import { CUSTOM_PREFIX, formatPortionsAndItems } from "./custom-item";
+import {
+  PLACE_IP_LIMIT_MESSAGE,
+  PLACE_PHONE_LIMIT_MESSAGE,
+  PLACE_PHONE_ORDER_LIMIT,
+} from "./place-limit";
 import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-limits";
 
 /**
@@ -21,11 +26,17 @@ import { checkTierLimits, tierLimitMessage, type TierLimitRule } from "./tier-li
  * khóa theo (ShopMeal, số điện thoại) bằng `pg_advisory_xact_lock`, nên hai lần
  * đặt cùng số gửi song song luôn gộp vào một đơn. Giá lấy từ DB; giá do client
  * gửi lên (nếu có) bị bỏ qua.
+ *
+ * Chống đặt trùng: client gửi `clientRequestId` (UUID mỗi lần bấm "Đặt đơn", giữ
+ * nguyên khi thử lại). Đã có đơn cùng (bữa, số, khóa) thì trả lại kết quả lần trước,
+ * không gộp thêm, không ghi gì.
  */
 
 export const ORDER_MIN_PORTIONS = 1;
 export const ORDER_MAX_PORTIONS = 50;
 export const CUSTOMER_NAME_MAX = 60;
+/** Độ dài tối đa của khóa chống đặt trùng (UUID là 36 ký tự). */
+export const CLIENT_REQUEST_ID_MAX = 64;
 /** Ghi chú tối đa cho mỗi suất (khớp NOTE_MAX của giỏ). */
 export const ORDER_NOTE_MAX = 200;
 /** Số món tối đa của một suất tự chọn (áp dụng cả khi mức giá có giới hạn riêng). */
@@ -55,7 +66,9 @@ export type PlaceOrderErrorCode =
   | "DISH_NOT_PRICED"
   | "PRICED_DISH_IN_CUSTOM"
   | "PRICE_TIER_LIMIT"
-  | "TOO_MANY_PORTIONS";
+  | "TOO_MANY_PORTIONS"
+  | "IP_RATE_LIMIT"
+  | "PHONE_ORDER_LIMIT";
 
 export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   INVALID_INPUT: "Đơn hàng không hợp lệ.",
@@ -75,6 +88,8 @@ export const PLACE_ORDER_ERROR_MESSAGES: Record<PlaceOrderErrorCode, string> = {
   PRICED_DISH_IN_CUSTOM: "Món bán lẻ (có đơn giá) không chọn được trong suất tự chọn. Vui lòng đặt món đó riêng.",
   PRICE_TIER_LIMIT: "Suất tự chọn có nhiều món hơn mức giá cho phép. Vui lòng bỏ bớt món.",
   TOO_MANY_PORTIONS: `Mỗi đơn tối đa ${ORDER_MAX_PORTIONS} suất.`,
+  IP_RATE_LIMIT: PLACE_IP_LIMIT_MESSAGE,
+  PHONE_ORDER_LIMIT: PLACE_PHONE_LIMIT_MESSAGE,
 };
 
 /**
@@ -97,6 +112,11 @@ export interface PlaceOrderInput {
   phone: string;
   deliveryPointId: string;
   lines: PlaceOrderLineInput[];
+  /**
+   * Khóa chống đặt trùng do client tạo (chữ, số, `-`, `_`; tối đa 64 ký tự).
+   * Không gửi thì mỗi lần gọi là một lần đặt mới.
+   */
+  clientRequestId?: string | null;
 }
 
 export type PlaceOrderFailure = {
@@ -116,6 +136,8 @@ export type PlaceOrderResult =
       merged: boolean;
       totalVnd: number;
       deliveryChanged: boolean;
+      /** true khi đây là kết quả lần trước của cùng `clientRequestId` (không ghi gì thêm). */
+      replayed?: boolean;
     }
   | PlaceOrderFailure;
 
@@ -130,7 +152,7 @@ export interface PlaceOrderTx {
   shopPriceTier: Pick<PrismaClient["shopPriceTier"], "findMany">;
   shopTierLimit: Pick<PrismaClient["shopTierLimit"], "findMany">;
   shopDishGroup: Pick<PrismaClient["shopDishGroup"], "findMany">;
-  order: Pick<PrismaClient["order"], "findFirst" | "create" | "updateMany" | "findUniqueOrThrow">;
+  order: Pick<PrismaClient["order"], "findFirst" | "count" | "create" | "updateMany" | "findUniqueOrThrow">;
   orderItem: Pick<PrismaClient["orderItem"], "createMany" | "aggregate">;
   knownPhone: Pick<PrismaClient["knownPhone"], "upsert">;
   notification: Pick<PrismaClient["notification"], "create">;
@@ -148,6 +170,11 @@ export interface PlaceOrderDeps {
   now?: () => Date;
   /** Sinh mã đơn; mặc định 8 ký tự chữ hoa/số dễ đọc. */
   generateCode?: () => string;
+  /**
+   * Lấy một lượt giới hạn theo IP; false thì từ chối (IP_RATE_LIMIT). Chỉ gọi sau khi
+   * loại lần gửi lại cùng `clientRequestId`, nên lần gửi lại không bị tính.
+   */
+  takeIpSlot?: () => boolean;
 }
 
 const DB_MEAL: Record<MealType, DbMealType> = {
@@ -217,6 +244,22 @@ interface ValidInput {
   phone: string;
   deliveryPointId: string;
   lines: ValidLine[];
+  clientRequestId: string | null;
+}
+
+const CLIENT_REQUEST_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+function cleanClientRequestId(value: unknown): { ok: true; id: string | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, id: null };
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > CLIENT_REQUEST_ID_MAX ||
+    !CLIENT_REQUEST_ID_RE.test(value)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, id: value };
 }
 
 function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | PlaceOrderFailure {
@@ -224,6 +267,8 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
   const shopId = cleanId(input.shopId);
   const deliveryPointId = cleanId(input.deliveryPointId);
   if (!shopId || !deliveryPointId || !Array.isArray(input.lines)) return fail("INVALID_INPUT");
+  const clientRequestId = cleanClientRequestId(input.clientRequestId);
+  if (!clientRequestId.ok) return fail("INVALID_INPUT");
 
   const customerName =
     typeof input.customerName === "string" ? input.customerName.trim().replace(/\s+/g, " ") : "";
@@ -285,7 +330,14 @@ function validateInput(raw: PlaceOrderInput): { ok: true; data: ValidInput } | P
 
   return {
     ok: true,
-    data: { shopId, customerName, phone: phone.phone, deliveryPointId, lines },
+    data: {
+      shopId,
+      customerName,
+      phone: phone.phone,
+      deliveryPointId,
+      lines,
+      clientRequestId: clientRequestId.id,
+    },
   };
 }
 
@@ -617,13 +669,49 @@ function isCodeConflict(err: unknown): boolean {
   return Array.isArray(target) ? target.includes("code") : String(target ?? "").includes("code");
 }
 
+const ORDER_RESULT_SELECT = {
+  id: true,
+  code: true,
+  totalVnd: true,
+  deliveryChanged: true,
+  clientRequestMerged: true,
+} as const;
+
+/**
+ * Kết quả lần đặt trước có cùng khóa (cùng quán, số, khóa), hoặc `null`. Đơn có
+ * thể đã đổi sau đó (sửa, gộp tiếp): trả tình trạng hiện tại của đơn đó.
+ */
+async function findReplay(
+  tx: PlaceOrderTx,
+  where: { shopId: string; phoneNormalized: string; clientRequestId: string | null; shopMealId?: string },
+): Promise<PlaceOrderResult | null> {
+  if (!where.clientRequestId) return null;
+  const prev = await tx.order.findFirst({ where, select: ORDER_RESULT_SELECT });
+  if (!prev) return null;
+  return {
+    ok: true,
+    orderId: prev.id,
+    code: prev.code,
+    merged: prev.clientRequestMerged,
+    totalVnd: prev.totalVnd,
+    deliveryChanged: prev.deliveryChanged,
+    replayed: true,
+  };
+}
+
 async function placeInTx(
   tx: PlaceOrderTx,
   input: ValidInput,
   current: Date,
   generateCode: () => string,
+  takeIpSlot?: () => boolean,
 ): Promise<PlaceOrderResult> {
-  const { shopId, customerName, phone, deliveryPointId, lines } = input;
+  const { shopId, customerName, phone, deliveryPointId, lines, clientRequestId } = input;
+
+  // Thử lại cùng khóa (vd. mạng rớt sau khi server đã nhận): trả kết quả cũ, kể cả
+  // khi quán đã khóa hoặc bữa đã đóng.
+  const earlier = await findReplay(tx, { shopId, phoneNormalized: phone, clientRequestId });
+  if (earlier) return earlier;
 
   const shop = await tx.shop.findUnique({
     where: { id: shopId },
@@ -661,6 +749,18 @@ async function placeInTx(
   // Khóa theo (bữa của quán, số): mọi lần đặt cùng số vào cùng bữa chạy lần lượt.
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${shopMeal.id}), hashtext(${phone}))`;
 
+  // Kiểm lại sau khi khóa: hai lần gửi cùng khóa song song chạy lần lượt, lần sau thấy đơn của lần trước.
+  const replay = await findReplay(tx, {
+    shopId,
+    shopMealId: shopMeal.id,
+    phoneNormalized: phone,
+    clientRequestId,
+  });
+  if (replay) return replay;
+
+  // Lượt IP bị tính cả khi lần đặt này thất bại vì lý do khác sau đó (hết món, PHONE_ORDER_LIMIT): chấp nhận được.
+  if (takeIpSlot && !takeIpSlot()) return fail("IP_RATE_LIMIT");
+
   const deliveryPoint = await tx.deliveryPoint.findUnique({
     where: { id: deliveryPointId },
     select: { id: true, isHidden: true },
@@ -694,6 +794,8 @@ async function placeInTx(
       data: {
         totalVnd: { increment: addedVnd },
         ...(moved ? { deliveryPointId, deliveryChanged: true } : {}),
+        // Đơn giữ khóa của lần gộp mới nhất (một cột cho mỗi đơn).
+        ...(clientRequestId ? { clientRequestId, clientRequestMerged: true } : {}),
       },
     });
     if (count === 1) {
@@ -709,7 +811,15 @@ async function placeInTx(
     }
   }
 
-  const orderSelect = { id: true, code: true, totalVnd: true, deliveryChanged: true } as const;
+  if (!merged) {
+    // Đếm dưới cùng khóa (bữa, số) với việc tạo đơn nên không lệch khi đặt song song.
+    const orderCount = await tx.order.count({
+      where: { shopMealId: shopMeal.id, phoneNormalized: phone },
+    });
+    if (orderCount >= PLACE_PHONE_ORDER_LIMIT) return fail("PHONE_ORDER_LIMIT");
+  }
+
+  const orderSelect = ORDER_RESULT_SELECT;
   const order = merged
     ? await tx.order.findUniqueOrThrow({ where: { id: existing!.id }, select: orderSelect })
     : await tx.order.create({
@@ -720,6 +830,7 @@ async function placeInTx(
           deliveryPointId,
           phoneNormalized: phone,
           totalVnd: addedVnd,
+          clientRequestId,
         },
         select: orderSelect,
       });
@@ -773,6 +884,7 @@ async function placeInTx(
     merged,
     totalVnd: order.totalVnd,
     deliveryChanged: order.deliveryChanged,
+    replayed: false,
   };
 }
 
@@ -790,7 +902,13 @@ export async function placeOrder(
     try {
       const placed = await db.$transaction(
         async (tx) => {
-          const result = await placeInTx(tx, validated.data, now(), generateCode);
+          const result = await placeInTx(
+            tx,
+            validated.data,
+            now(),
+            generateCode,
+            deps?.takeIpSlot,
+          );
           // Lỗi sau khi đã khóa: rollback để chắc chắn không ghi gì.
           if (!result.ok) throw new PlaceOrderAbort(result);
           return result;
@@ -798,7 +916,7 @@ export async function placeOrder(
         { maxWait: 10_000, timeout: 15_000 },
       );
       // Đã commit: báo cho trang Đơn của quán đang mở (SSE).
-      if (placed.ok) {
+      if (placed.ok && !placed.replayed) {
         publishShopEvent(
           validated.data.shopId,
           placed.merged ? NOTIFICATION_ORDER_MERGED : NOTIFICATION_ORDER_NEW,
@@ -812,4 +930,35 @@ export async function placeOrder(
       throw err;
     }
   }
+}
+
+/** Fields that are safe to write to the server log when placing an order fails. */
+export interface PlaceOrderErrorLog {
+  /** Error class name, e.g. `PrismaClientKnownRequestError`. */
+  name: string;
+  /** Prisma/driver error code such as `P2002`, when there is one. */
+  code?: string;
+  /** Order code, when the failure happened after it was known. */
+  orderCode?: string;
+}
+
+/**
+ * Reduces a place-order error to its name and code. The message and `meta` of a
+ * Prisma error can echo query arguments (customer phone, name), so neither is
+ * kept. Pass `orderCode` only when the failure concerns an existing order.
+ */
+export function placeOrderErrorLog(err: unknown, orderCode?: string): PlaceOrderErrorLog {
+  const e = (typeof err === "object" && err !== null ? err : {}) as {
+    name?: unknown;
+    code?: unknown;
+    errorCode?: unknown;
+  };
+  const name =
+    typeof e.name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(e.name) ? e.name : typeof err;
+  const rawCode = typeof e.code === "string" ? e.code : typeof e.errorCode === "string" ? e.errorCode : undefined;
+  const code = rawCode && /^[A-Za-z0-9_-]{1,40}$/.test(rawCode) ? rawCode : undefined;
+  const log: PlaceOrderErrorLog = { name };
+  if (code) log.code = code;
+  if (orderCode && /^[A-Za-z0-9-]{1,40}$/.test(orderCode)) log.orderCode = orderCode;
+  return log;
 }

@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { listSellerAccounts } from "@/lib/admin/accounts";
-import { APP_NAME } from "@/lib/app-info";
+import { getAdminFlashError } from "@/lib/admin/flash";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { toggleAccountLockAction } from "./actions";
 
 export const metadata: Metadata = {
-  title: `Tài khoản quán - ${APP_NAME}`,
+  title: "Tài khoản quán",
 };
 
 export const dynamic = "force-dynamic";
@@ -35,8 +35,7 @@ export default async function AdminAccountsPage({
   const noticeKey = firstParam(resolvedParams.tb)?.trim() ?? "";
   const noticeMessage = NOTICE_MESSAGES[noticeKey] ?? null;
 
-  const rawError = firstParam(resolvedParams.loi);
-  const errorMessage = rawError?.trim() ? rawError.trim().slice(0, 200) : null;
+  const errorMessage = getAdminFlashError("tai-khoan", resolvedParams.loi);
 
   const accounts = await listSellerAccounts();
 

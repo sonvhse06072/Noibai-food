@@ -248,6 +248,10 @@ test.describe("admin quản lý điểm giao (cần database)", () => {
     await expect(
       page.getByRole("alert").filter({ hasText: "thong-bao-gia-mao" }),
     ).toHaveCount(0);
+    const forged = "Điểm giao đã đóng, gọi 0900000000";
+    await page.goto(`/admin/diem-giao?loi=${encodeURIComponent(forged)}`);
+    await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText(forged)).toHaveCount(0);
 
     await page.goto("/admin/diem-giao?loi=da-thay-doi");
     await expect(

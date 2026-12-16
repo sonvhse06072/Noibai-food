@@ -89,6 +89,46 @@ describe("bus sự kiện theo quán", () => {
 });
 
 describe("luồng SSE", () => {
+  it("quán đổi trạng thái đơn: luồng SSE của đúng quán nhận ORDER_STATUS, quán khác không", async () => {
+    const { advanceOrderStatus } = await import("@/lib/order/status");
+    const row = { id: "ord-st", shopId: "s-st-a", status: "NEW" };
+    const tx = {
+      order: {
+        findFirst: async ({ where }: { where: { id: string; shopId: string } }) =>
+          where.id === row.id && where.shopId === row.shopId ? { id: row.id, status: row.status } : null,
+        updateMany: async ({ data }: { data: { status: string } }) => {
+          row.status = data.status;
+          return { count: 1 };
+        },
+      },
+    };
+    const db = { $transaction: async <T>(fn: (t: never) => Promise<T>) => fn(tx as never) };
+
+    const acA = new AbortController();
+    const acB = new AbortController();
+    const readerA = createShopEventStream({ shopId: "s-st-a", signal: acA.signal }).getReader();
+    const readerB = createShopEventStream({ shopId: "s-st-b", signal: acB.signal }).getReader();
+    await readBlocks(readerA, 2);
+    await readBlocks(readerB, 2);
+    const gotB = vi.fn();
+    const offB = subscribeShopEvents("s-st-b", gotB);
+
+    const r = await advanceOrderStatus(db, { shopId: "s-st-a", orderId: "ord-st", seenStatus: "NEW" });
+    expect(r).toMatchObject({ ok: true, status: "COOKING" });
+    const [msg] = await readBlocks(readerA, 1);
+    const parsed = parseBlock(msg);
+    expect(parsed.event).toBe("order");
+    expect(parsed.data).toMatchObject({ type: "ORDER_STATUS", orderId: "ord-st" });
+    expect(gotB).not.toHaveBeenCalled();
+
+    offB();
+    acA.abort();
+    acB.abort();
+    await tick();
+    expect(shopListenerCount("s-st-a")).toBe(0);
+    expect(shopListenerCount("s-st-b")).toBe(0);
+  });
+
   it("gửi ready, rồi sự kiện của quán mình; không nhận của quán khác; ngắt thì hủy đăng ký", async () => {
     const ac = new AbortController();
     const stream = createShopEventStream({ shopId: "s-a", signal: ac.signal });

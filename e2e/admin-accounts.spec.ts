@@ -125,6 +125,31 @@ test.describe("admin quản lý tài khoản quán (cần database)", () => {
     await expect(page).toHaveURL(/\/quan\/mon$/);
   });
 
+  test("?loi= chỉ nhận mã cố định: chữ tùy ý không hiện, mã hợp lệ hiện câu tiếng Việt", async ({
+    page,
+  }) => {
+    const admin = await createSeedAccount(Role.ADMIN);
+    await login(page, admin.username, ADMIN_PASSWORD);
+    await expect(page).toHaveURL(/\/admin\/quan$/);
+
+    const forged = "Mật khẩu mới của quán là 123456";
+    for (const bad of [forged, "toString", "__proto__"]) {
+      const res = await page.goto(
+        `/admin/tai-khoan?loi=${encodeURIComponent(bad)}`,
+      );
+      expect(res?.status()).toBe(200);
+      await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+    }
+    await expect(page.getByText(forged)).toHaveCount(0);
+
+    await page.goto("/admin/tai-khoan?loi=khong-tim-thay");
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "Không tìm thấy tài khoản quán." }),
+    ).toBeVisible();
+  });
+
   test("admin tạo quán + tài khoản, quán đăng nhập /quan, đặt lại mật khẩu hủy phiên cũ, khóa/mở tài khoản trên 360px", async ({
     page,
     browser,

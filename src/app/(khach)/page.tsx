@@ -1,8 +1,19 @@
+import type { Metadata } from "next";
 import Link from "next/link";
+import { APP_DESCRIPTION, APP_NAME } from "@/lib/app-info";
 import { listKhachShops } from "@/lib/khach/shops";
+import { openGraphFor } from "@/lib/open-graph";
 import { ShopImage } from "./shop-image";
 
+export const metadata: Metadata = {
+  title: "Chọn quán",
+  openGraph: openGraphFor({ title: APP_NAME, description: APP_DESCRIPTION }),
+};
+
 export const dynamic = "force-dynamic";
+
+/** Số ảnh quán đầu danh sách (thấy ngay khi mở trang) tải ngay; ảnh sau tải lười. */
+const EAGER_IMAGES = 2;
 
 export default async function HomePage() {
   const shops = await listKhachShops();
@@ -16,7 +27,7 @@ export default async function HomePage() {
         </div>
       ) : (
         <ul aria-label="Danh sách quán" className="space-y-3">
-          {shops.map((shop) => {
+          {shops.map((shop, index) => {
             const tel = shop.phone?.replace(/[^\d+]/g, "") ?? "";
             return (
               <li
@@ -32,6 +43,8 @@ export default async function HomePage() {
                     <ShopImage
                       src={shop.imageUrl}
                       name={shop.name}
+                      size={80}
+                      eager={index < EAGER_IMAGES}
                       className="h-20 w-20 shrink-0 rounded-xl"
                     />
                     <div className="min-w-0 flex-1">

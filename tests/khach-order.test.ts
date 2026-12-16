@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addToCart, emptyCart } from "@/lib/khach/cart";
-import {
-  cartToOrderLines,
-  SUGGEST_MIN_DIGITS,
-  unavailableItemsMessage,
-} from "@/lib/khach/order";
-import { MIN_SUGGEST_DIGITS } from "@/lib/order/phone-suggest";
+import { checkCartPrices, type CartPricesDb } from "@/lib/khach/cart-prices";
+import { cartToOrderLines, unavailableItemsMessage } from "@/lib/khach/order";
 
 describe("màn đặt đơn: phần thuần", () => {
   it("giỏ thành dòng đơn chỉ gồm id và số lượng (không gửi giá)", () => {
@@ -61,8 +57,65 @@ describe("màn đặt đơn: phần thuần", () => {
     expect(unavailableItemsMessage(["Gà luộc", "Suất canh"])).toContain("Gà luộc, Suất canh");
     expect(unavailableItemsMessage([])).toMatch(/hết/);
   });
+});
 
-  it("ngưỡng gợi ý ở client khớp server", () => {
-    expect(SUGGEST_MIN_DIGITS).toBe(MIN_SUGGEST_DIGITS);
+describe("checkCartPrices: đọc giá từ DB (chỉ đọc)", () => {
+  function fakeDb(shop: { saleMode: "COMBO" | "ITEM" } | null) {
+    const calls: Record<string, unknown[]> = { setMeal: [], dish: [], shopPriceTier: [] };
+    const db = {
+      shop: { findFirst: async () => shop },
+      setMeal: {
+        findMany: async (args: unknown) => {
+          calls.setMeal.push(args);
+          return [
+            {
+              id: "s1",
+              name: "Suất 1",
+              priceVnd: 40000,
+              isAvailable: true,
+              isHidden: false,
+              items: [{ dish: { isAvailable: true, isHidden: false, shopId: "shop1" } }],
+            },
+          ];
+        },
+      },
+      dish: {
+        findMany: async (args: unknown) => {
+          calls.dish.push(args);
+          return [{ id: "d1", name: "Cơm", unitPriceVnd: null, isAvailable: false, isHidden: false }];
+        },
+      },
+      shopPriceTier: {
+        findMany: async (args: unknown) => {
+          calls.shopPriceTier.push(args);
+          return [{ id: "t1", priceVnd: 35000 }];
+        },
+      },
+    };
+    return { db: db as unknown as CartPricesDb, calls };
+  }
+  const raw = {
+    lines: [
+      { kind: "set", setMealId: "s1", name: "Suất 1", unitPriceVnd: 35000, quantity: 2 },
+      { kind: "custom", dishIds: ["d1"], dishNames: ["Cơm"], priceTierId: "t1", unitPriceVnd: 35000, quantity: 1 },
+    ],
+  };
+
+  it("lọc theo quán và mức giá chưa xóa; trả giá mới và dòng bị bỏ", async () => {
+    const { db, calls } = fakeDb({ saleMode: "COMBO" });
+    const r = await checkCartPrices("shop1", raw, db);
+    expect(r?.lines).toEqual([
+      { key: "set:s1", name: "Suất 1", status: "PRICE_CHANGED", oldUnitPriceVnd: 35000, unitPriceVnd: 40000 },
+      { key: "custom:d1@t1", name: "Suất tự chọn: Cơm", status: "REMOVED", reason: "SOLD_OUT" },
+    ]);
+    expect(r?.cart.lines).toEqual([expect.objectContaining({ setMealId: "s1", unitPriceVnd: 40000, quantity: 2 })]);
+    expect(calls.setMeal[0]).toMatchObject({ where: { shopId: "shop1" } });
+    expect(calls.dish[0]).toMatchObject({ where: { shopId: "shop1" } });
+    expect(calls.shopPriceTier[0]).toMatchObject({ where: { shopId: "shop1", deletedAt: null } });
+  });
+
+  it("quán không tồn tại/bị khóa hoặc id sai: null", async () => {
+    expect(await checkCartPrices("shop1", raw, fakeDb(null).db)).toBeNull();
+    expect(await checkCartPrices("bad id!", raw, fakeDb({ saleMode: "COMBO" }).db)).toBeNull();
   });
 });

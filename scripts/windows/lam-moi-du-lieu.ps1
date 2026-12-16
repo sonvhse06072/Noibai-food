@@ -44,7 +44,7 @@ if (-not (Test-Path -LiteralPath '.env')) {
 }
 
 Write-Host 'Đang làm mới dữ liệu demo...'
-Invoke-Native { & docker compose --profile seed run --rm --build seed --demo --reset | Out-Host } | Out-Null
+Invoke-Native { & docker compose run --rm --build seed --demo --reset | Out-Host } | Out-Null
 if ($script:NativeExit -ne 0) {
     Stop-Loi "Làm mới dữ liệu không thành công (mã $($script:NativeExit)). Chạy 'docker compose logs' để xem chi tiết."
 }

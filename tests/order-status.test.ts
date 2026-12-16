@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { subscribeShopEvents, type ShopEvent } from "@/lib/order/events";
 import {
   ADVANCE_BUTTON_LABELS,
   advanceButtonLabel,
@@ -173,5 +174,52 @@ describe("advanceOrderStatus", () => {
       seenStatus: "BOGUS" as never,
     });
     expect(r).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+  });
+});
+
+describe("advanceOrderStatus phát sự kiện SSE", () => {
+  it("đổi trạng thái thành công phát ORDER_STATUS cho đúng quán, không tới quán khác", async () => {
+    const rows: Row[] = [{ id: "o-ev", shopId: A, status: "NEW" }];
+    const gotA: ShopEvent[] = [];
+    const gotB: ShopEvent[] = [];
+    const offA = subscribeShopEvents(A, (e) => gotA.push(e));
+    const offB = subscribeShopEvents(B, (e) => gotB.push(e));
+    try {
+      const r = await advanceOrderStatus(fakeDb(rows), {
+        shopId: A,
+        orderId: "o-ev",
+        seenStatus: "NEW" as never,
+      });
+      expect(r).toMatchObject({ ok: true, status: "COOKING" });
+      expect(gotA).toHaveLength(1);
+      expect(gotA[0]).toMatchObject({ type: "ORDER_STATUS", orderId: "o-ev" });
+      expect(gotB).toHaveLength(0);
+    } finally {
+      offA();
+      offB();
+    }
+  });
+
+  it("đổi trạng thái thất bại thì không phát sự kiện", async () => {
+    const rows: Row[] = [{ id: "o-ev2", shopId: A, status: "COOKING" }];
+    const got: ShopEvent[] = [];
+    const off = subscribeShopEvents(A, (e) => got.push(e));
+    try {
+      const mismatch = await advanceOrderStatus(fakeDb(rows), {
+        shopId: A,
+        orderId: "o-ev2",
+        seenStatus: "NEW" as never,
+      });
+      expect(mismatch).toMatchObject({ ok: false, code: "STATUS_MISMATCH" });
+      const otherShop = await advanceOrderStatus(fakeDb(rows), {
+        shopId: B,
+        orderId: "o-ev2",
+        seenStatus: "COOKING" as never,
+      });
+      expect(otherShop).toMatchObject({ ok: false, code: "ORDER_NOT_FOUND" });
+      expect(got).toHaveLength(0);
+    } finally {
+      off();
+    }
   });
 });

@@ -59,8 +59,11 @@ test.describe("tiêu đề trang", () => {
 
 const NOINDEX_PAGES = ["/admin", "/quan/mon", "/quan/don", "/quan/qr", "/dang-nhap"];
 
+/** Nội dung thẻ `<meta name="robots">`, hoặc "" khi trang không có thẻ (trang khách được lập chỉ mục). */
 async function robotsMeta(page: Page): Promise<string> {
-  return (await page.locator('meta[name="robots"]').getAttribute("content")) ?? "";
+  const meta = page.locator('meta[name="robots"]');
+  if ((await meta.count()) === 0) return "";
+  return (await meta.first().getAttribute("content")) ?? "";
 }
 
 test.describe("PWA và robots", () => {
@@ -258,7 +261,8 @@ test.describe("Open Graph, noindex và ảnh lazy (cần database)", () => {
   test("khu quản trị và khu quán có noindex", async ({ page, context, baseURL }) => {
     const url = new URL(baseURL!);
     const pages: ["ADMIN" | "SELLER", string][] = [
-      ["ADMIN", "/admin"],
+      // /admin chuyển tiếp sang /admin/quan; dùng trang không chuyển hướng.
+      ["ADMIN", "/admin/quan"],
       ["SELLER", "/quan/mon"],
       ["SELLER", "/quan/don"],
       ["SELLER", "/quan/qr"],

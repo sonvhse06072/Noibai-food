@@ -9,12 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 /**
  * scripts/sao-luu.sh + scripts/khoi-phuc.sh trên Postgres thật: sao lưu một DB tạm có dữ liệu,
  * khôi phục vào một DB tạm khác, so số đơn và số ảnh; kiểm tra giữ N bản và thông báo lỗi.
- * Bỏ qua khi không có DATABASE_URL hoặc máy không có pg_dump/pg_restore/psql.
+ * Bỏ qua chỉ khi không có DATABASE_URL (hoặc thiếu bash/psql/tar). Script tự chọn pg_dump/pg_restore
+ * cùng bản chính với server (vd /usr/lib/postgresql/16/bin khi pg_dump trong PATH là bản 18), nên
+ * test không tự chọn công cụ hộ script.
  */
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const has = (bin: string) => spawnSync("sh", ["-c", `command -v ${bin}`]).status === 0;
 const canRun =
-  Boolean(process.env.DATABASE_URL) && ["bash", "pg_dump", "pg_restore", "psql", "tar"].every(has);
+  Boolean(process.env.DATABASE_URL) && ["bash", "psql", "tar"].every(has);
 
 /** Bỏ ?schema=... (libpq không hiểu) và đổi tên DB trong chuỗi kết nối. */
 function urlFor(dbName: string): string {
@@ -60,8 +62,10 @@ describe.skipIf(!canRun)("sao lưu và khôi phục (scripts/sao-luu.sh, scripts
   let uploads = "";
   let backups = "";
   let restoredUploads = "";
+  let serverMajor = 0;
 
   beforeAll(() => {
+    serverMajor = Math.floor(Number(psql(urlFor("postgres"), "SHOW server_version_num")) / 10000);
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sao-luu-"));
     uploads = path.join(tmp, "uploads");
     backups = path.join(tmp, "backups");
@@ -115,6 +119,7 @@ describe.skipIf(!canRun)("sao lưu và khôi phục (scripts/sao-luu.sh, scripts
       const res = runScript("sao-luu.sh", ["--giu", "2"], baseEnv());
       expect(res.status, res.out).toBe(0);
       expect(res.out).toContain("Đã sao lưu: 5 đơn, 3 ảnh.");
+      expect(res.out).toContain(`Server Postgres bản ${serverMajor}.`);
     }
 
     const files = fs.readdirSync(backups).sort();
@@ -211,7 +216,12 @@ describe.skipIf(!canRun)("sao lưu và khôi phục (scripts/sao-luu.sh, scripts
   it("sao lưu trước không thành công thì dừng, không khôi phục", () => {
     const truoc = stampsIn(backups);
     const fakeDump = path.join(tmp, "pg_dump-hong");
-    fs.writeFileSync(fakeDump, "#!/bin/sh\necho 'pg_dump giả: lỗi' >&2\nexit 1\n", { mode: 0o755 });
+    // Báo đúng bản server để qua bước kiểm tra phiên bản, rồi lỗi khi thật sự sao lưu.
+    fs.writeFileSync(
+      fakeDump,
+      `#!/bin/sh\nif [ "$1" = --version ]; then echo "pg_dump (PostgreSQL) ${serverMajor}.0"; exit 0; fi\necho 'pg_dump giả: lỗi' >&2\nexit 1\n`,
+      { mode: 0o755 },
+    );
 
     const res = runScript("khoi-phuc.sh", ["--yes", truoc[0]], { ...dstEnv(), PG_DUMP: fakeDump });
     expect(res.status).not.toBe(0);
@@ -240,6 +250,56 @@ describe.skipIf(!canRun)("sao lưu và khôi phục (scripts/sao-luu.sh, scripts
     const res2 = runScript("sao-luu.sh", [], { ...baseEnv(), SAO_LUU_DIR: fresh });
     expect(res2.status, res2.out).toBe(0);
     expect(fs.statSync(fresh).mode & 0o777).toBe(0o700);
+  });
+
+  it("pg_dump/pg_restore khác bản chính với server: dừng trước khi ghi gì, báo rõ hai bản", () => {
+    const marker = path.join(tmp, "stub-da-chay");
+    const stub = (ten: string) => {
+      const f = path.join(tmp, `${ten}-99`);
+      fs.writeFileSync(
+        f,
+        `#!/bin/sh\nif [ "$1" = --version ]; then echo "${ten} (PostgreSQL) 99.0"; exit 0; fi\ntouch '${marker}'\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      return f;
+    };
+    const dumpStub = stub("pg_dump");
+    const restoreStub = stub("pg_restore");
+    const expectMismatch = (out: string, ten: string) => {
+      expect(out).toContain(`${ten} không cùng bản với server`);
+      expect(out).toContain(`server Postgres là bản ${serverMajor}`);
+      expect(out).toContain("là bản 99");
+      expect(out).toContain(`postgresql-client-${serverMajor}`);
+      expect(out).toContain("PG_BIN_DIR");
+    };
+
+    // Sao lưu: không tạo thư mục, không tạo tệp nào.
+    const dir = path.join(tmp, "khong-khop");
+    const res = runScript("sao-luu.sh", [], { ...baseEnv(), SAO_LUU_DIR: dir, PG_DUMP: dumpStub });
+    expect(res.status).not.toBe(0);
+    expectMismatch(res.out, "pg_dump");
+    expect(fs.existsSync(dir)).toBe(false);
+
+    // Khôi phục với pg_dump (bước tự sao lưu) khác bản: dừng trước cả bước tự sao lưu.
+    const donTruoc = psql(dstUrl, `SELECT count(*) FROM "Order"`);
+    const anhTruoc = listFiles(restoredUploads);
+    const banTruoc = fs.readdirSync(backups).sort();
+    const r1 = runScript("khoi-phuc.sh", ["--yes"], { ...dstEnv(), PG_DUMP: dumpStub });
+    expect(r1.status).not.toBe(0);
+    expectMismatch(r1.out, "pg_dump");
+
+    // Khôi phục với pg_restore khác bản (kể cả khi bỏ tự sao lưu).
+    const r2 = runScript("khoi-phuc.sh", ["--yes", "--khong-sao-luu-truoc"], {
+      ...dstEnv(),
+      PG_RESTORE: restoreStub,
+    });
+    expect(r2.status).not.toBe(0);
+    expectMismatch(r2.out, "pg_restore");
+
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readdirSync(backups).sort()).toEqual(banTruoc);
+    expect(psql(dstUrl, `SELECT count(*) FROM "Order"`)).toBe(donTruoc);
+    expect(listFiles(restoredUploads)).toEqual(anhTruoc);
   });
 
   it("báo lỗi rõ khi thiếu pg_dump", () => {

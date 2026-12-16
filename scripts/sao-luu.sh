@@ -21,10 +21,10 @@ while [ $# -gt 0 ]; do
 done
 
 nap_cau_hinh
-can_chuong_trinh pg_dump "$PG_DUMP" PG_DUMP
-can_chuong_trinh psql "$PSQL" PSQL
-command -v tar >/dev/null 2>&1 || loi "Không tìm thấy tar."
+# Đọc bản chính của server trước tiên; pg_dump phải cùng bản, khác bản thì dừng trước khi ghi gì.
 kiem_tra_ket_noi
+chuan_bi_cong_cu pg_dump PG_DUMP
+command -v tar >/dev/null 2>&1 || loi "Không tìm thấy tar."
 
 chuan_bi_thu_muc_sao_luu
 chon_moc_moi

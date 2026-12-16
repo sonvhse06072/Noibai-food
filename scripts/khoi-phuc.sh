@@ -30,6 +30,11 @@ while [ $# -gt 0 ]; do
 done
 
 nap_cau_hinh
+# Đọc bản chính của server trước tiên; pg_restore (và pg_dump cho bước tự sao lưu) phải cùng bản,
+# khác bản thì dừng ở đây, trước khi ghi gì.
+kiem_tra_ket_noi
+chuan_bi_cong_cu pg_restore PG_RESTORE
+[ "$SAO_LUU_TRUOC" -eq 0 ] || chuan_bi_cong_cu pg_dump PG_DUMP
 
 # Xác định cặp tệp của bản cần khôi phục (chọn trước khi tự sao lưu, nên bản mới tạo không bị chọn
 # nhầm; lần tự sao lưu này cũng không xóa bản cũ nào).
@@ -54,13 +59,10 @@ ANH="$BAN_DIR/${BACKUP_PREFIX}${STAMP}-anh.tar.gz"
 [ -f "$DUMP" ] || loi "Thiếu tệp cơ sở dữ liệu $DUMP."
 [ -f "$ANH" ] || loi "Thiếu tệp ảnh $ANH."
 
-can_chuong_trinh pg_restore "$PG_RESTORE" PG_RESTORE
-can_chuong_trinh psql "$PSQL" PSQL
-[ "$SAO_LUU_TRUOC" -eq 0 ] || can_chuong_trinh pg_dump "$PG_DUMP" PG_DUMP
 command -v tar >/dev/null 2>&1 || loi "Không tìm thấy tar."
 tar -tzf "$ANH" >/dev/null 2>&1 || loi "Tệp ảnh $ANH bị hỏng hoặc không phải tar.gz."
-"$PG_RESTORE" -l "$DUMP" >/dev/null 2>&1 || loi "Tệp $DUMP bị hỏng hoặc không đọc được bằng $PG_RESTORE (bản pg_restore cũ hơn pg_dump đã tạo?)."
-kiem_tra_ket_noi
+"$PG_RESTORE" -l "$DUMP" >/dev/null 2>&1 ||
+  loi "Tệp $DUMP bị hỏng hoặc không đọc được bằng $PG_RESTORE (bản $SERVER_MAJOR). Có thể tệp được tạo bằng pg_dump bản mới hơn server; khi đó cần khôi phục vào server cùng bản với bản pg_dump đã tạo tệp."
 
 case "$UPLOAD_DIR" in
   / | "$REPO_ROOT" | "$HOME") loi "UPLOAD_DIR=$UPLOAD_DIR không an toàn để ghi đè." ;;

@@ -97,6 +97,10 @@ export default async function SellerSetMealsPage({
                       <img
                         src={setMeal.imageUrl}
                         alt={setMeal.name}
+                        width={64}
+                        height={64}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                     ) : (

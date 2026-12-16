@@ -78,6 +78,10 @@ export default async function AdminShopsPage({
                     <img
                       src={shop.imageUrl}
                       alt={shop.name}
+                      width={56}
+                      height={56}
+                      loading="lazy"
+                      decoding="async"
                       className="h-14 w-14 shrink-0 rounded-xl border border-stone-200 object-cover"
                     />
                   ) : (

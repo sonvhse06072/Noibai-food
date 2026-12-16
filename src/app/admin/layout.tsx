@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { logoutAction } from "@/app/dang-nhap/actions";
-import { APP_NAME } from "@/lib/app-info";
+import { APP_NAME, NOINDEX_ROBOTS } from "@/lib/app-info";
 import { requireRolePage } from "@/lib/auth/page-guard";
 import { AdminNav } from "./admin-nav";
+
+export const metadata: Metadata = { robots: NOINDEX_ROBOTS };
 
 export const dynamic = "force-dynamic";
 

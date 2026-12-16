@@ -194,7 +194,8 @@ export function CustomSetBuilder({
                     <ShopImage
                       src={dish.imageUrl}
                       name={dish.name}
-                      className="block aspect-[4/3] w-full"
+                      size={[400, 300]}
+                      className="block aspect-[4/3] h-auto w-full"
                     />
                   </div>
                   <input

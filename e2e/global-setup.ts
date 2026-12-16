@@ -107,6 +107,8 @@ async function warmUpRoutes(baseURL: string): Promise<void> {
       [cookies.SELLER, "/api/quan/events"],
       ["", `/uploads/${"0".repeat(32)}.png`],
       ["", `/khong-ton-tai-${tag}`],
+      ["", "/manifest.webmanifest"],
+      ["", "/robots.txt"],
     ];
     // Lần lượt từng route: dev server biên dịch tuần tự, gửi song song cũng không nhanh hơn.
     for (const [cookie, route] of routes) {

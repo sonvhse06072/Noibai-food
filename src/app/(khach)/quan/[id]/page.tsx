@@ -8,6 +8,8 @@ import {
   isRetailDish,
   type KhachDish,
 } from "@/lib/khach/menu";
+import { APP_NAME } from "@/lib/app-info";
+import { openGraphFor } from "@/lib/open-graph";
 import { formatPriceVnd } from "@/lib/quan/format";
 import { listShopPriceTiers } from "@/lib/quan/price-tiers";
 import { ShopImage } from "../../shop-image";
@@ -25,7 +27,20 @@ const loadShopMenu = cache((id: string) => getKhachShopMenu(id));
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { id } = await params;
   const menu = await loadShopMenu(id);
-  return { title: menu ? menu.shop.name : "Không tìm thấy quán" };
+  if (!menu) return { title: "Không tìm thấy quán" };
+  const { shop } = menu;
+  const description =
+    shop.description?.trim() || `Xem thực đơn và đặt cơm ${shop.name} trên ${APP_NAME}.`;
+  return {
+    title: shop.name,
+    description,
+    openGraph: openGraphFor({
+      title: shop.name,
+      description,
+      image: shop.imageUrl,
+      imageAlt: shop.name,
+    }),
+  };
 }
 
 const dimmed = "opacity-50 grayscale";
@@ -64,6 +79,7 @@ function RetailDishList({
           <ShopImage
             src={dish.imageUrl}
             name={dish.name}
+            size={64}
             className="row-span-2 h-16 w-16 shrink-0 rounded-lg"
           />
           <div className="min-w-0">
@@ -139,7 +155,13 @@ export default async function KhachShopPage({ params }: Params) {
         ← Tất cả quán
       </Link>
       <header className="flex min-w-0 gap-3">
-        <ShopImage src={shop.imageUrl} name={shop.name} className="h-20 w-20 shrink-0 rounded-xl" />
+        <ShopImage
+          src={shop.imageUrl}
+          name={shop.name}
+          size={80}
+          eager
+          className="h-20 w-20 shrink-0 rounded-xl"
+        />
         <div className="min-w-0 flex-1">
           <h1 className="break-words text-xl font-bold text-stone-900">{shop.name}</h1>
           {isAcceptingOrders ? (
@@ -192,7 +214,8 @@ export default async function KhachShopPage({ params }: Params) {
                   <ShopImage
                     src={sm.imageUrl}
                     name={sm.name}
-                    className="block aspect-[4/3] w-full"
+                    size={[400, 300]}
+                    className="block aspect-[4/3] h-auto w-full"
                   />
                   <div className="min-w-0 p-3">
                     <div className="flex min-w-0 items-start justify-between gap-2">
@@ -312,6 +335,7 @@ export default async function KhachShopPage({ params }: Params) {
                     <ShopImage
                       src={dish.imageUrl}
                       name={dish.name}
+                      size={64}
                       className="h-16 w-16 shrink-0 rounded-lg"
                     />
                     <div className="min-w-0 flex-1">

@@ -221,7 +221,12 @@ export function OrderForm({
             {done.code}
           </span>
         </p>
-        {done.merged ? (
+        {done.splitFromFull ? (
+          <p data-testid="order-done-split" className="text-sm text-stone-700">
+            Đơn chung của số này đã đủ 50 suất, phần của bạn được đặt thành
+            đơn mới mã <span className="font-mono font-bold">{done.code}</span>.
+          </p>
+        ) : done.merged ? (
           <p className="text-sm text-stone-700">
             Lần đặt này được gộp vào đơn bạn đã đặt trước đó ở bữa này.
           </p>

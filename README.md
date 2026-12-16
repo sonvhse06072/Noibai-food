@@ -74,6 +74,32 @@
   }
   ```
 
+## Sao lưu và khôi phục
+
+Mỗi bản sao lưu là một cặp tệp cùng mốc thời gian trong thư mục `backups/` (không commit): `noibai-YYYYMMDD-HHMMSS.dump` (`pg_dump -Fc`) và `noibai-YYYYMMDD-HHMMSS-anh.tar.gz` (thư mục ảnh). Mặc định giữ 7 bản gần nhất, bản cũ hơn bị xóa.
+
+- Linux/macOS (cần `pg_dump`, `pg_restore`, `psql` trên máy; đọc `DATABASE_URL`, `UPLOAD_DIR` từ biến môi trường hoặc `.env`):
+  ```bash
+  scripts/sao-luu.sh --giu 7
+  scripts/khoi-phuc.sh                    # bản mới nhất, hỏi xác nhận KHOIPHUC
+  scripts/khoi-phuc.sh 20261216-213000    # một bản cụ thể
+  scripts/khoi-phuc.sh --khong-sao-luu-truoc   # không tự sao lưu dữ liệu hiện tại trước
+  ```
+  Biến tùy chọn: `SAO_LUU_DIR` (thư mục sao lưu), `SAO_LUU_GIU` (số bản giữ), `PG_BIN_DIR` (thư mục chứa `pg_dump`/`pg_restore`/`psql`). Xem đầu tệp `scripts/sao-luu-chung.sh`.
+
+  **Phiên bản công cụ:** `pg_dump`/`pg_restore` phải cùng bản chính với server Postgres (`docker-compose.yml` dùng bản 16). Script đọc bản server trước, rồi chọn công cụ theo thứ tự: `PG_DUMP`/`PG_RESTORE`/`PSQL` nếu đặt, `PG_BIN_DIR` nếu đặt, `/usr/lib/postgresql/<bản server>/bin` nếu có, còn lại là bản trong `PATH`. Khác bản thì script dừng trước khi ghi gì. Cách sửa: `sudo apt install postgresql-client-16` (máy cài client mới từ apt.postgresql.org thường có `pg_dump` trong `PATH` là bản mới nhất) hoặc đặt `PG_BIN_DIR`.
+- Windows (Docker Desktop, ứng dụng đang chạy; dùng `pg_dump`/`pg_restore` trong container `postgres`, luôn cùng bản với server):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\windows\sao-luu.ps1 -Giu 7
+  powershell -ExecutionPolicy Bypass -File scripts\windows\khoi-phuc.ps1
+  ```
+
+Khôi phục **ghi đè** toàn bộ dữ liệu và ảnh hiện có. Vì vậy, sau khi bạn xác nhận, script tự sao lưu dữ liệu hiện tại vào cùng thư mục sao lưu (cùng dạng tên) rồi mới khôi phục, và in tên bản vừa tạo để có đường quay lại. Sao lưu trước không thành công thì script dừng, không khôi phục. Bỏ bước này bằng `--khong-sao-luu-truoc` (Linux) hoặc `-KhongSaoLuuTruoc` (Windows). Bản tự tạo này không làm xóa bản cũ nào; lần sao lưu thường sau đó mới dọn về N bản.
+
+Bản sao lưu chứa tên và số điện thoại khách:
+- Linux/macOS: script đặt quyền `700` cho thư mục sao lưu và `600` cho tệp `.dump`, `-anh.tar.gz` (`umask 077`).
+- Windows: để thư mục sao lưu trong hồ sơ người dùng (ví dụ `-ThuMuc $env:USERPROFILE\noibai-sao-luu`), không đặt trong thư mục chia sẻ hay thư mục đồng bộ công khai, không chia sẻ cho người khác.
+
 ## Tài liệu chạy thử
 
 - [docs/chay-thu-windows.md](docs/chay-thu-windows.md): chạy bản demo trên Windows bằng Docker Desktop.

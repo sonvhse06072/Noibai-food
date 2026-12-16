@@ -59,7 +59,13 @@ export async function placeOrderAction(raw: PlaceOrderPayload): Promise<PlaceOrd
       clientRequestId: input.clientRequestId,
     }, { takeIpSlot: ipSlotTaker(ip) });
     if (result.ok) {
-      return { ok: true, code: result.code, totalVnd: result.totalVnd, merged: result.merged };
+      return {
+        ok: true,
+        code: result.code,
+        totalVnd: result.totalVnd,
+        merged: result.merged,
+        splitFromFull: result.splitFromFull,
+      };
     }
     const message =
       result.code === "ITEM_UNAVAILABLE"

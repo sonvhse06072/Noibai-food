@@ -21,7 +21,14 @@ export interface PlaceOrderPayload {
 }
 
 export type PlaceOrderActionResult =
-  | { ok: true; code: string; totalVnd: number; merged: boolean }
+  | {
+      ok: true;
+      code: string;
+      totalVnd: number;
+      merged: boolean;
+      /** true khi đơn chung của số này đã đủ 50 suất nên lần đặt thành đơn mới. */
+      splitFromFull: boolean;
+    }
   | { ok: false; code: string; message: string; itemNames: string[] };
 
 export function cartToOrderLines(cart: Cart): OrderLinePayload[] {
